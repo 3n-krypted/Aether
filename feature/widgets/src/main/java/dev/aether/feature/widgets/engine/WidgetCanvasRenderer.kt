@@ -61,7 +61,8 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
     private var cachedSnapshotAtMs: Long = 0L
     @Volatile
     private var cachedToggleStates: Map<String, Boolean> = emptyMap()
-    private var pendingClipNextPath: Path? = null
+    private data class PendingMask(val path: Path, val invert: Boolean)
+    private var pendingClipNext: PendingMask? = null
 
     private fun getSnapshot(toggleStates: Map<String, Boolean>, allowCache: Boolean): SystemSnapshot {
         val now = SystemClock.elapsedRealtime()
@@ -168,27 +169,39 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 continue
             }
 
-            if (layer is ShapeLayer && !layer.maskMode.equals("none", ignoreCase = true)) {
-                val maskPath = buildTransformedShapeMaskPath(layer, snapshot, globals, virtualW, virtualH, effectiveCornerRadius)
-                if (maskPath != null) {
-                    if (layer.maskMode.equals("clip_all", ignoreCase = true)) {
-                        canvas.save()
-                        canvas.clipPath(maskPath)
-                        clipAllSaves++
-                        continue
-                    } else if (layer.maskMode.equals("clip_next", ignoreCase = true)) {
-                        // Clip only the next visible layer (handled below)
-                        pendingClipNextPath = maskPath
-                        continue
-                    }
+            val maskSpec: PendingMask? = when {
+                layer is ShapeLayer && !layer.maskMode.equals("none", ignoreCase = true) -> {
+                    val p = buildTransformedShapeMaskPath(layer, snapshot, globals, virtualW, virtualH, effectiveCornerRadius)
+                    p?.let { PendingMask(it, invert = layer.maskMode.startsWith("invert", ignoreCase = true)) }
+                }
+                layer is TextLayer && !layer.maskMode.equals("none", ignoreCase = true) -> {
+                    val p = buildTransformedTextMaskPath(layer, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride)
+                    p?.let { PendingMask(it, invert = layer.maskMode.startsWith("invert", ignoreCase = true)) }
+                }
+                else -> null
+            }
+            val maskModeStr = when (layer) {
+                is ShapeLayer -> layer.maskMode
+                is TextLayer -> layer.maskMode
+                else -> "none"
+            }
+            if (maskSpec != null) {
+                if (maskModeStr.endsWith("_all", ignoreCase = true)) {
+                    canvas.save()
+                    if (maskSpec.invert) canvas.clipOutPath(maskSpec.path) else canvas.clipPath(maskSpec.path)
+                    clipAllSaves++
+                    continue
+                } else if (maskModeStr.endsWith("_next", ignoreCase = true)) {
+                    pendingClipNext = maskSpec
+                    continue
                 }
             }
 
-            val nextMask = pendingClipNextPath
-            pendingClipNextPath = null
+            val nextMask = pendingClipNext
+            pendingClipNext = null
             if (nextMask != null) {
                 canvas.save()
-                canvas.clipPath(nextMask)
+                if (nextMask.invert) canvas.clipOutPath(nextMask.path) else canvas.clipPath(nextMask.path)
             }
 
             val isOuterFrame = layer is ShapeLayer && isOuterFrameBorder(layer, virtualW, virtualH)
@@ -258,7 +271,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 canvas.restore()
             }
         }
-        pendingClipNextPath = null
+        pendingClipNext = null
         repeat(clipAllSaves) { canvas.restore() }
 
         if (hasCustomBorder) {
@@ -319,10 +332,11 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         applyFlip(canvas, layer)
         canvas.translate(layer.x, layer.y)
 
-        var groupClipNext: Path? = null
+        var groupClipNext: PendingMask? = null
         var groupClipAllSaves = 0
 
-        for (rawChild in layer.children) {
+        val layoutChildren = computeAutoStackChildren(layer)
+        for (rawChild in layoutChildren) {
             if (!tokenResolver.resolveVisibility(rawChild.visibleWhen, snapshot, globals, virtualW, virtualH)) {
                 continue
             }
@@ -350,18 +364,31 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 }
             } else rawChild
 
-            if (child is ShapeLayer && !child.maskMode.equals("none", ignoreCase = true)) {
-                val maskPath = buildTransformedShapeMaskPath(child, snapshot, globals, virtualW, virtualH, effectiveCornerRadius)
-                if (maskPath != null) {
-                    if (child.maskMode.equals("clip_all", ignoreCase = true)) {
-                        canvas.save()
-                        canvas.clipPath(maskPath)
-                        groupClipAllSaves++
-                        continue
-                    } else if (child.maskMode.equals("clip_next", ignoreCase = true)) {
-                        groupClipNext = maskPath
-                        continue
-                    }
+            val childMaskSpec: PendingMask? = when {
+                child is ShapeLayer && !child.maskMode.equals("none", ignoreCase = true) -> {
+                    val p = buildTransformedShapeMaskPath(child, snapshot, globals, virtualW, virtualH, effectiveCornerRadius)
+                    p?.let { PendingMask(it, invert = child.maskMode.startsWith("invert", ignoreCase = true)) }
+                }
+                child is TextLayer && !child.maskMode.equals("none", ignoreCase = true) -> {
+                    val p = buildTransformedTextMaskPath(child, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride)
+                    p?.let { PendingMask(it, invert = child.maskMode.startsWith("invert", ignoreCase = true)) }
+                }
+                else -> null
+            }
+            val childMaskModeStr = when (child) {
+                is ShapeLayer -> child.maskMode
+                is TextLayer -> child.maskMode
+                else -> "none"
+            }
+            if (childMaskSpec != null) {
+                if (childMaskModeStr.endsWith("_all", ignoreCase = true)) {
+                    canvas.save()
+                    if (childMaskSpec.invert) canvas.clipOutPath(childMaskSpec.path) else canvas.clipPath(childMaskSpec.path)
+                    groupClipAllSaves++
+                    continue
+                } else if (childMaskModeStr.endsWith("_next", ignoreCase = true)) {
+                    groupClipNext = childMaskSpec
+                    continue
                 }
             }
 
@@ -369,7 +396,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             groupClipNext = null
             if (nextMask != null) {
                 canvas.save()
-                canvas.clipPath(nextMask)
+                if (nextMask.invert) canvas.clipOutPath(nextMask.path) else canvas.clipPath(nextMask.path)
             }
 
             when (child) {
@@ -664,6 +691,113 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         return basePath
     }
 
+    private fun computeAutoStackChildren(group: GroupLayer): List<WidgetLayer> {
+        val mode = group.layoutMode.lowercase(Locale.US)
+        if (mode != "row" && mode != "column") return group.children
+        val gap = group.spacing.coerceAtLeast(0f)
+        val crossSize = if (mode == "row") {
+            group.children.maxOfOrNull { it.height } ?: group.height
+        } else {
+            group.children.maxOfOrNull { it.width } ?: group.width
+        }
+        var cursor = 0f
+        return group.children.map { child ->
+            val nx: Float
+            val ny: Float
+            if (mode == "row") {
+                nx = cursor
+                ny = when (group.alignItems.lowercase(Locale.US)) {
+                    "start" -> 0f
+                    "end" -> (crossSize - child.height).coerceAtLeast(0f)
+                    else -> (crossSize - child.height) * 0.5f
+                }
+                cursor += child.width + gap
+            } else {
+                ny = cursor
+                nx = when (group.alignItems.lowercase(Locale.US)) {
+                    "start" -> 0f
+                    "end" -> (crossSize - child.width).coerceAtLeast(0f)
+                    else -> (crossSize - child.width) * 0.5f
+                }
+                cursor += child.height + gap
+            }
+            when (child) {
+                is ShapeLayer -> child.copy(x = nx, y = ny)
+                is PathLayer -> child.copy(x = nx, y = ny)
+                is TextLayer -> child.copy(x = nx, y = ny)
+                is ImageLayer -> child.copy(x = nx, y = ny)
+                is GroupLayer -> child.copy(x = nx, y = ny)
+            }
+        }
+    }
+
+    private fun buildTransformedTextMaskPath(
+        layer: TextLayer,
+        bundleDir: File,
+        snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float,
+        styleOverride: WidgetStyleOverride
+    ): Path? {
+        val rawResolved = tokenResolver.resolveTemplate(layer.text, snapshot, globals, virtualW, virtualH, styleOverride.use12HourClock)
+        val resolved = when (styleOverride.textCasePreset) {
+            WidgetTextCasePreset.DEFAULT -> if (layer.uppercase) rawResolved.uppercase(Locale.getDefault()) else rawResolved
+            WidgetTextCasePreset.UPPER -> rawResolved.uppercase(Locale.getDefault())
+            WidgetTextCasePreset.NORMAL -> rawResolved
+        }
+        if (resolved.isEmpty()) return null
+        val resolvedSize = layer.fontSize.coerceAtLeast(4f)
+        val resolvedLetterSpacing = (layer.letterSpacing + styleOverride.letterSpacingDelta).coerceIn(-0.15f, 0.45f)
+        val resolvedTypeface = resolveTypeface(bundleDir, layer.font, layer.fontWeight, styleOverride)
+        val paint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+            textSize = resolvedSize
+            letterSpacing = resolvedLetterSpacing
+            typeface = resolvedTypeface
+        }
+        val alignment = when (layer.align.lowercase(Locale.US)) {
+            "center" -> Layout.Alignment.ALIGN_CENTER
+            "right" -> Layout.Alignment.ALIGN_OPPOSITE
+            else -> Layout.Alignment.ALIGN_NORMAL
+        }
+        val layoutWidth = layer.width.roundToInt().coerceAtLeast(1)
+        val layout = StaticLayout.Builder
+            .obtain(resolved, 0, resolved.length, paint, layoutWidth)
+            .setAlignment(alignment)
+            .setIncludePad(false)
+            .setEllipsize(TextUtils.TruncateAt.END)
+            .setLineSpacing(0f, layer.lineSpacingMultiplier.coerceAtLeast(0.5f))
+            .setMaxLines(layer.maxLines.coerceAtLeast(1))
+            .build()
+        val dy = when (layer.verticalAlign.lowercase(Locale.US)) {
+            "center" -> ((layer.height - layout.height) * 0.5f).coerceAtLeast(0f)
+            "bottom" -> (layer.height - layout.height).coerceAtLeast(0f)
+            else -> 0f
+        }
+        val combined = Path()
+        val linePath = Path()
+        for (i in 0 until layout.lineCount) {
+            val start = layout.getLineStart(i)
+            val end = layout.getLineEnd(i)
+            val lineStr = resolved.substring(start, end).trimEnd('\n', '\r')
+            if (lineStr.isEmpty()) continue
+            linePath.reset()
+            paint.getTextPath(lineStr, 0, lineStr.length, layout.getLineLeft(i), layout.getLineBaseline(i).toFloat(), linePath)
+            combined.addPath(linePath)
+        }
+        val matrix = Matrix()
+        matrix.postTranslate(layer.x, layer.y + dy)
+        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
+        if (layer.flipX || layer.flipY) {
+            matrix.postScale(if (layer.flipX) -1f else 1f, if (layer.flipY) -1f else 1f, layer.x + layer.width * 0.5f, layer.y + layer.height * 0.5f)
+        }
+        if (rotDeg != 0f) {
+            matrix.postRotate(rotDeg, layer.x + layer.width * layer.pivotX, layer.y + layer.height * layer.pivotY)
+        }
+        combined.transform(matrix)
+        return combined
+    }
+
     private fun drawShape(
         canvas: Canvas,
         layer: ShapeLayer,
@@ -875,6 +1009,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                     shapePath
                 }
 
+                var drewFillImage = false
                 if (!layer.fillImage.isNullOrBlank()) {
                     val pseudoImg = ImageLayer(
                         x = layer.x,
@@ -919,12 +1054,13 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                             canvas.clipPath(clipPath)
                             canvas.drawBitmap(processed, m, bmpPaint)
                             canvas.restore()
+                            drewFillImage = true
                         }
                     }
                 }
 
-                val fillShader = buildGradientShader(resolvedGradientSpec, rect, accentOverride)
-                if (fillShader != null || !resolvedSolidColor.isNullOrBlank()) {
+                val fillShader = if (!drewFillImage) buildGradientShader(resolvedGradientSpec, rect, accentOverride) else null
+                if (!drewFillImage && (fillShader != null || !resolvedSolidColor.isNullOrBlank())) {
                     val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.FILL
                         if (fillShader != null) {
@@ -1285,7 +1421,8 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
 
         val dynColor = resolveDynamicColorStr(layer.color, snapshot, globals, virtualW, virtualH)
         val baseColor = parseColor(dynColor, Color.WHITE)
-        val hasFill = Color.alpha(baseColor) > 0 && layer.alpha > 0.004f
+        val hasGradientFill = layer.fillGradient != null && layer.fillGradient.colors.size >= 2
+        val hasFill = (hasGradientFill || Color.alpha(baseColor) > 0) && layer.alpha > 0.004f
         val dynStrokeColor = resolveDynamicColorStr(layer.strokeColor, snapshot, globals, virtualW, virtualH)
         val strokeBaseColor = parseOptionalColor(dynStrokeColor)
         val hasStroke = strokeBaseColor != null &&
@@ -1392,7 +1529,15 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
 
             val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                 style = Paint.Style.FILL
-                color = finalColor
+                val textGradShader = if (hasGradientFill) {
+                    buildGradientShader(layer.fillGradient, RectF(0f, 0f, layer.width, layer.height), accentOverride)
+                } else null
+                if (textGradShader != null) {
+                    shader = textGradShader
+                    alpha = (layer.alpha * textOpacity * 255f).roundToInt().coerceIn(0, 255)
+                } else {
+                    color = finalColor
+                }
                 textSize = resolvedSize
                 letterSpacing = resolvedLetterSpacing
                 typeface = resolvedTypeface
@@ -1464,7 +1609,15 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             if (hasFill) {
                 val fp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
                     style = Paint.Style.FILL
-                    color = applyAlpha(textColorOverride ?: baseColor, layer.alpha * textOpacity)
+                    val curvedGradShader = if (hasGradientFill) {
+                        buildGradientShader(layer.fillGradient, RectF(layer.x, layer.y, layer.x + layer.width, layer.y + layer.height), accentOverride)
+                    } else null
+                    if (curvedGradShader != null) {
+                        shader = curvedGradShader
+                        alpha = (layer.alpha * textOpacity * 255f).roundToInt().coerceIn(0, 255)
+                    } else {
+                        color = applyAlpha(textColorOverride ?: baseColor, layer.alpha * textOpacity)
+                    }
                     textSize = resolvedSize
                     letterSpacing = resolvedLetterSpacing
                     typeface = resolvedTypeface

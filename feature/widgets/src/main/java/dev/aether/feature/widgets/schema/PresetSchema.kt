@@ -105,7 +105,7 @@ data class ShapeLayer(
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
     override val visibleWhen: String? = null,
-    val maskMode: String = "none", // "none" | "clip_next" | "clip_all"
+    val maskMode: String = "none", // "none" | "clip_next" | "clip_all" | "invert_next" | "invert_all"
     val fillImage: String? = null,
     val fillImageScaleType: String = "crop",
     val fillImageBlur: Float = 0f,
@@ -156,6 +156,7 @@ data class TextLayer(
     val fontSize: Float = 18f,
     val fontWeight: String = "normal",
     val color: String = "#FFFFFF",
+    val fillGradient: GradientSpec? = null,
     val strokeColor: String? = null,
     val strokeWidth: Float = 0f,
     val align: String = "left",
@@ -173,7 +174,8 @@ data class TextLayer(
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
     override val visibleWhen: String? = null,
-    val curveRadius: Float = 0f
+    val curveRadius: Float = 0f,
+    val maskMode: String = "none" // "none" | "clip_next" | "clip_all" | "invert_next" | "invert_all"
 ) : WidgetLayer
 
 @Serializable
@@ -218,6 +220,9 @@ data class GroupLayer(
     val tintColor: String? = null,
     val sharedStrokeColor: String? = null,
     val sharedStrokeWidth: Float? = null,
+    val layoutMode: String = "free", // "free" | "row" | "column"
+    val spacing: Float = 0f,
+    val alignItems: String = "center", // "start" | "center" | "end"
     override val locked: Boolean = false,
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,

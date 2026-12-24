@@ -146,6 +146,7 @@ internal fun IllustratorFloatingToolDock(
 internal fun ShapeQuickPickerSheet(
     visible: Boolean,
     onPickShape: (String) -> Unit,
+    onPickBlock: (BuilderBlockKind) -> Unit = {},
     onDismiss: () -> Unit
 ) {
     val haptics = rememberAetherHaptics()
@@ -166,7 +167,7 @@ internal fun ShapeQuickPickerSheet(
 
     IosModalSheet(
         visible = visible,
-        title = "Add Shape",
+        title = "Add Shape or Block",
         onDismiss = onDismiss
     ) {
         FlowRow(
@@ -193,6 +194,42 @@ internal fun ShapeQuickPickerSheet(
                         style = AetherTypography.BodyMedium.copy(
                             color = AetherColors.LabelPrimary,
                             fontSize = 13.sp
+                        ),
+                        maxLines = 1
+                    )
+                }
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        BasicText(
+            text = "SMART BLOCKS",
+            style = AetherTypography.SectionTitle,
+            modifier = Modifier.padding(horizontal = 2.dp, vertical = 6.dp)
+        )
+        FlowRow(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BuilderBlockKind.entries.forEach { block ->
+                Box(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AetherColors.SelectionTint)
+                        .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .tactileClick(pressedScale = 0.94f) {
+                            haptics.confirm()
+                            onPickBlock(block)
+                            onDismiss()
+                        }
+                        .padding(horizontal = 14.dp, vertical = 11.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = block.label,
+                        style = AetherTypography.BodyMedium.copy(
+                            color = AetherColors.LabelPrimary,
+                            fontSize = 12.5.sp
                         ),
                         maxLines = 1
                     )

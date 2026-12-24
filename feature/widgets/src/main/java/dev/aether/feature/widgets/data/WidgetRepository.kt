@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.ImageDecoder
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -24,6 +25,7 @@ import dev.aether.core.storage.SafeZipExtractor
 import dev.aether.core.storage.ZipLimits
 import dev.aether.feature.widgets.engine.RemoteViewsDispatcher
 import dev.aether.feature.widgets.engine.TokenResolver
+import dev.aether.feature.widgets.engine.WeatherStateStore
 import dev.aether.feature.widgets.engine.WidgetCanvasRenderer
 import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.model.WidgetEngineConfig
@@ -59,6 +61,12 @@ sealed interface PinWidgetResult {
 data class WidgetImportOutcome(
     val record: WidgetBundleRecord,
     val summaryMessage: String
+)
+
+data class ImportedImageAsset(
+    val relativePath: String,
+    val width: Int,
+    val height: Int
 )
 
 class WidgetRepository(
@@ -276,7 +284,12 @@ class WidgetRepository(
     suspend fun importBundleImageAsset(
         bundleId: String,
         uri: Uri
-    ): Result<String> = withContext(Dispatchers.IO) {
+    ): Result<String> = importBundleImageAssetWithSize(bundleId, uri).map { it.relativePath }
+
+    suspend fun importBundleImageAssetWithSize(
+        bundleId: String,
+        uri: Uri
+    ): Result<ImportedImageAsset> = withContext(Dispatchers.IO) {
         runCatching {
             val current = bundles.first()
             val target = current.firstOrNull { it.id == bundleId }
@@ -285,6 +298,8 @@ class WidgetRepository(
             val decoded = decodeDownscaledImageFromUri(uri, MAX_IMAGE_ASSET_DIM_PX)
                 ?: error("Could not decode selected image")
 
+            val outW = decoded.width.coerceAtLeast(1)
+            val outH = decoded.height.coerceAtLeast(1)
             val assetsDir = File(target.bundleDirPath, "assets").apply { mkdirs() }
             val fileName = "img_${System.currentTimeMillis()}.png"
             val destFile = File(assetsDir, fileName)
@@ -299,7 +314,11 @@ class WidgetRepository(
                 if (!decoded.isRecycled) decoded.recycle()
             }
 
-            "assets/$fileName"
+            ImportedImageAsset(
+                relativePath = "assets/$fileName",
+                width = outW,
+                height = outH
+            )
         }
     }
 
@@ -355,11 +374,35 @@ class WidgetRepository(
     }
 
     private fun decodeDownscaledImageFromUri(uri: Uri, maxDimPx: Int): Bitmap? {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        appContext.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, bounds)
-        } ?: return null
+        // Prefer ImageDecoder (API 28+, minSdk=29): single-pass, handles HEIC/AVIF/WebP + EXIF rotation.
+        val viaDecoder = runCatching {
+            val source = ImageDecoder.createSource(appContext.contentResolver, uri)
+            ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
+                decoder.allocator = ImageDecoder.ALLOCATOR_SOFTWARE
+                decoder.isMutableRequired = false
+                val srcW = info.size.width
+                val srcH = info.size.height
+                val longEdge = max(srcW, srcH)
+                if (longEdge > maxDimPx && srcW > 0 && srcH > 0) {
+                    val scale = maxDimPx.toFloat() / longEdge.toFloat()
+                    val dstW = (srcW * scale).roundToInt().coerceAtLeast(1)
+                    val dstH = (srcH * scale).roundToInt().coerceAtLeast(1)
+                    decoder.setTargetSize(dstW, dstH)
+                }
+            }
+        }.getOrNull()
+        if (viaDecoder != null && viaDecoder.width > 0 && viaDecoder.height > 0) {
+            return viaDecoder
+        }
 
+        // Fallback: read stream ONCE into memory so single-use content providers never return empty on 2nd open.
+        val bytes = runCatching {
+            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+        }.getOrNull() ?: return null
+        if (bytes.isEmpty()) return null
+
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
         val srcW = bounds.outWidth
         val srcH = bounds.outHeight
         if (srcW <= 0 || srcH <= 0) return null
@@ -373,9 +416,7 @@ class WidgetRepository(
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        val sampled = appContext.contentResolver.openInputStream(uri)?.use { stream ->
-            BitmapFactory.decodeStream(stream, null, decodeOpts)
-        } ?: return null
+        val sampled = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, decodeOpts) ?: return null
 
         val longEdge = max(sampled.width, sampled.height)
         if (longEdge <= maxDimPx) return sampled
@@ -1016,6 +1057,7 @@ class WidgetRepository(
 
     suspend fun refreshAllWidgets(overrideConfig: WidgetEngineConfig? = null) =
         withContext(Dispatchers.IO) {
+            runCatching { WeatherStateStore.refreshIfStale(appContext) }
             val allBundles = bundles.first()
             val cfg = overrideConfig ?: config.first()
             dispatcher.updateAllInstances(allBundles, cfg)

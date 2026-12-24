@@ -40,6 +40,15 @@ internal enum class BuilderLayerKind(val label: String) {
     SVG_ICON("SVG Icon")
 }
 
+internal enum class BuilderBlockKind(val label: String) {
+    BATTERY_RING("Battery Ring"),
+    ANALOG_CLOCK("Analog Clock"),
+    MEDIA_PILL("Media Pill"),
+    DATE_BADGE("Date Badge"),
+    WEATHER_CARD("Weather Card"),
+    AGENDA_CARD("Agenda Card")
+}
+
 internal enum class BuilderAnchor9(
     val shortLabel: String,
     val xFactor: Float,
@@ -725,6 +734,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             val updated = preset.layers + newLayer
             preset = preset.copy(layers = updated)
             selectedLayerIndex = updated.lastIndex
+            selectedChildIndex = null
         }
     }
 
@@ -740,7 +750,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 mutableChildren[childIdx] = mutableChildren[target]
                 mutableChildren[target] = item
                 val mutableLayers = preset.layers.toMutableList()
-                mutableLayers[index] = rootLayer.copy(children = mutableChildren)
+                mutableLayers[index] = applyGroupLayout(rootLayer.copy(children = mutableChildren))
                 preset = preset.copy(layers = mutableLayers)
                 selectedChildIndex = target
             }
@@ -776,7 +786,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 mutableChildren[childIdx] = mutableChildren[target]
                 mutableChildren[target] = item
                 val mutableLayers = preset.layers.toMutableList()
-                mutableLayers[index] = rootLayer.copy(children = mutableChildren)
+                mutableLayers[index] = applyGroupLayout(rootLayer.copy(children = mutableChildren))
                 preset = preset.copy(layers = mutableLayers)
                 selectedChildIndex = target
             }
@@ -1011,7 +1021,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 val updatedChildren = currentRoot.children.toMutableList()
                 updatedChildren[childIdx] = nextChild
                 val updatedLayers = preset.layers.toMutableList()
-                updatedLayers[index] = currentRoot.copy(children = updatedChildren)
+                updatedLayers[index] = applyGroupLayout(currentRoot.copy(children = updatedChildren))
                 preset = preset.copy(layers = updatedLayers)
             }
             return
@@ -1063,7 +1073,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 val updatedChildren = currentRoot.children.toMutableList()
                 updatedChildren[childIndex] = withBounds(currentChild, safeX, safeY, safeW, safeH)
                 val updatedLayers = preset.layers.toMutableList()
-                updatedLayers[index] = currentRoot.copy(children = updatedChildren)
+                updatedLayers[index] = applyGroupLayout(currentRoot.copy(children = updatedChildren))
                 preset = preset.copy(layers = updatedLayers)
             }
             return
@@ -1373,6 +1383,43 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             }
             preset = preset.copy(layers = preset.layers + layer)
             selectedLayerIndex = preset.layers.lastIndex
+            selectedChildIndex = null
+        }
+    }
+
+    fun addImportedImageLayer(relativePath: String, imgWidth: Int, imgHeight: Int) {
+        if (relativePath.isBlank()) return
+        commitMutation {
+            val cw = preset.canvas.width.coerceAtLeast(40f)
+            val ch = preset.canvas.height.coerceAtLeast(40f)
+            val aspect = (imgWidth.coerceAtLeast(1).toFloat() / imgHeight.coerceAtLeast(1).toFloat())
+                .coerceIn(0.25f, 4f)
+            val maxW = (cw * 0.72f).coerceAtLeast(32f)
+            val maxH = (ch * 0.72f).coerceAtLeast(32f)
+            val lw: Float
+            val lh: Float
+            if (maxW / maxH > aspect) {
+                lh = maxH
+                lw = maxH * aspect
+            } else {
+                lw = maxW
+                lh = maxW / aspect
+            }
+            val safeW = roundHalf(lw.coerceAtLeast(24f))
+            val safeH = roundHalf(lh.coerceAtLeast(24f))
+            val layer = ImageLayer(
+                x = roundHalf((cw - safeW) * 0.5f),
+                y = roundHalf((ch - safeH) * 0.5f),
+                width = safeW,
+                height = safeH,
+                src = relativePath,
+                scaleType = "crop",
+                cornerRadius = 16f
+            )
+            val updated = preset.layers + layer
+            preset = preset.copy(layers = updated)
+            selectedLayerIndex = updated.lastIndex
+            selectedChildIndex = null
         }
     }
 
@@ -1397,6 +1444,472 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             preset = preset.copy(layers = preset.layers + layer)
             selectedLayerIndex = preset.layers.lastIndex
+            selectedChildIndex = null
+        }
+    }
+
+    fun applyGroupLayout(group: GroupLayer): GroupLayer {
+        val mode = group.layoutMode.lowercase(Locale.US)
+        if ((mode != "row" && mode != "column") || group.children.isEmpty()) return group
+        val gap = group.spacing.coerceAtLeast(0f)
+        val crossSize = if (mode == "row") {
+            group.children.maxOf { it.height }.coerceAtLeast(12f)
+        } else {
+            group.children.maxOf { it.width }.coerceAtLeast(12f)
+        }
+        var cursor = 0f
+        val laidOut = group.children.map { child ->
+            val nx: Float
+            val ny: Float
+            if (mode == "row") {
+                nx = roundHalf(cursor)
+                ny = roundHalf(
+                    when (group.alignItems.lowercase(Locale.US)) {
+                        "start" -> 0f
+                        "end" -> (crossSize - child.height).coerceAtLeast(0f)
+                        else -> (crossSize - child.height) * 0.5f
+                    }
+                )
+                cursor += child.width + gap
+            } else {
+                ny = roundHalf(cursor)
+                nx = roundHalf(
+                    when (group.alignItems.lowercase(Locale.US)) {
+                        "start" -> 0f
+                        "end" -> (crossSize - child.width).coerceAtLeast(0f)
+                        else -> (crossSize - child.width) * 0.5f
+                    }
+                )
+                cursor += child.height + gap
+            }
+            withBounds(child, nx, ny, child.width, child.height)
+        }
+        val mainSize = (cursor - gap).coerceAtLeast(12f)
+        val nextW = roundHalf(if (mode == "row") mainSize else crossSize)
+        val nextH = roundHalf(if (mode == "row") crossSize else mainSize)
+        return group.copy(children = laidOut, width = nextW, height = nextH)
+    }
+
+    fun updateSelectedGroupLayout(
+        layoutMode: String? = null,
+        spacing: Float? = null,
+        alignItems: String? = null,
+        inGesture: Boolean = false
+    ) {
+        updateSelectedLayer(inGesture = inGesture) { current ->
+            if (current !is GroupLayer) return@updateSelectedLayer current
+            val next = current.copy(
+                layoutMode = layoutMode ?: current.layoutMode,
+                spacing = spacing?.coerceIn(0f, 48f) ?: current.spacing,
+                alignItems = alignItems ?: current.alignItems
+            )
+            applyGroupLayout(next)
+        }
+    }
+
+    fun alignMultiSelected(mode: String) {
+        val indices = multiSelectedIndices.filter { it in preset.layers.indices }
+        if (indices.size < 2) return
+        commitMutation {
+            val targets = indices.map { preset.layers[it] }
+            val minX = targets.minOf { it.x }
+            val minY = targets.minOf { it.y }
+            val maxR = targets.maxOf { it.x + it.width }
+            val maxB = targets.maxOf { it.y + it.height }
+            val midX = (minX + maxR) * 0.5f
+            val midY = (minY + maxB) * 0.5f
+            val mutable = preset.layers.toMutableList()
+            indices.forEach { idx ->
+                val l = mutable[idx]
+                val nx = when (mode) {
+                    "left" -> minX
+                    "center_h" -> midX - l.width * 0.5f
+                    "right" -> maxR - l.width
+                    else -> l.x
+                }
+                val ny = when (mode) {
+                    "top" -> minY
+                    "center_v" -> midY - l.height * 0.5f
+                    "bottom" -> maxB - l.height
+                    else -> l.y
+                }
+                mutable[idx] = withBounds(l, roundHalf(nx), roundHalf(ny), l.width, l.height)
+            }
+            preset = preset.copy(layers = mutable)
+        }
+    }
+
+    fun distributeMultiSelected(horizontal: Boolean) {
+        val indices = multiSelectedIndices.filter { it in preset.layers.indices }
+        if (indices.size < 3) return
+        commitMutation {
+            val sorted = indices.sortedBy { idx ->
+                val l = preset.layers[idx]
+                if (horizontal) l.x else l.y
+            }
+            val first = preset.layers[sorted.first()]
+            val last = preset.layers[sorted.last()]
+            val mutable = preset.layers.toMutableList()
+            if (horizontal) {
+                val totalSpan = (last.x + last.width) - first.x
+                val totalItems = sorted.sumOf { preset.layers[it].width.toDouble() }.toFloat()
+                val gap = (totalSpan - totalItems) / (sorted.size - 1)
+                var cursor = first.x
+                sorted.forEach { idx ->
+                    val l = mutable[idx]
+                    mutable[idx] = withBounds(l, roundHalf(cursor), l.y, l.width, l.height)
+                    cursor += l.width + gap
+                }
+            } else {
+                val totalSpan = (last.y + last.height) - first.y
+                val totalItems = sorted.sumOf { preset.layers[it].height.toDouble() }.toFloat()
+                val gap = (totalSpan - totalItems) / (sorted.size - 1)
+                var cursor = first.y
+                sorted.forEach { idx ->
+                    val l = mutable[idx]
+                    mutable[idx] = withBounds(l, l.x, roundHalf(cursor), l.width, l.height)
+                    cursor += l.height + gap
+                }
+            }
+            preset = preset.copy(layers = mutable)
+        }
+    }
+
+    fun addPresetBlock(kind: BuilderBlockKind) {
+        commitMutation {
+            val cw = preset.canvas.width.coerceAtLeast(60f)
+            val ch = preset.canvas.height.coerceAtLeast(60f)
+            val group: GroupLayer = when (kind) {
+                BuilderBlockKind.BATTERY_RING -> {
+                    val s = roundHalf(min(cw, ch) * 0.56f).coerceIn(56f, 120f)
+                    GroupLayer(
+                        name = "Battery Ring",
+                        x = roundHalf((cw - s) * 0.5f),
+                        y = roundHalf((ch - s) * 0.5f),
+                        width = s,
+                        height = s,
+                        children = listOf(
+                            ShapeLayer(
+                                shape = "arc",
+                                x = 0f,
+                                y = 0f,
+                                width = s,
+                                height = s,
+                                strokeColor = "#FF30D158",
+                                trackColor = "#33FFFFFF",
+                                strokeWidth = roundHalf(s * 0.09f).coerceAtLeast(5f),
+                                startAngle = -90f,
+                                sweepAngle = 360f,
+                                progressToken = "{{battery_pct}}"
+                            ),
+                            TextLayer(
+                                x = 0f,
+                                y = roundHalf(s * 0.28f),
+                                width = s,
+                                height = roundHalf(s * 0.30f),
+                                text = "{{battery_full}}",
+                                fontSize = roundHalf(s * 0.23f).coerceAtLeast(12f),
+                                fontWeight = "bold",
+                                color = "#FFE1E0DC",
+                                align = "center",
+                                verticalAlign = "center"
+                            ),
+                            TextLayer(
+                                x = 0f,
+                                y = roundHalf(s * 0.56f),
+                                width = s,
+                                height = roundHalf(s * 0.20f),
+                                text = "{{charging_symbol}} BATT",
+                                fontSize = roundHalf(s * 0.11f).coerceAtLeast(8f),
+                                fontWeight = "semibold",
+                                color = "#99E1E0DC",
+                                align = "center",
+                                verticalAlign = "center"
+                            )
+                        )
+                    )
+                }
+                BuilderBlockKind.ANALOG_CLOCK -> {
+                    val s = roundHalf(min(cw, ch) * 0.72f).coerceIn(68f, 140f)
+                    val r = s * 0.5f
+                    val handW = roundHalf(max(2f, s * 0.032f))
+                    val hourLen = roundHalf(s * 0.28f)
+                    val minLen = roundHalf(s * 0.39f)
+                    GroupLayer(
+                        name = "Analog Clock",
+                        x = roundHalf((cw - s) * 0.5f),
+                        y = roundHalf((ch - s) * 0.5f),
+                        width = s,
+                        height = s,
+                        children = listOf(
+                            ShapeLayer(
+                                shape = "circle",
+                                x = 0f,
+                                y = 0f,
+                                width = s,
+                                height = s,
+                                fillColor = "#1FFFFFFF",
+                                strokeColor = "#44FFFFFF",
+                                strokeWidth = 1.5f
+                            ),
+                            ShapeLayer(
+                                shape = "pill",
+                                x = roundHalf(r - handW * 0.5f),
+                                y = roundHalf(r - hourLen),
+                                width = handW,
+                                height = hourLen,
+                                fillColor = "#FFFFFFFF",
+                                rotation = "{{hour_angle}}",
+                                pivotX = 0.5f,
+                                pivotY = 1f
+                            ),
+                            ShapeLayer(
+                                shape = "pill",
+                                x = roundHalf(r - handW * 0.4f),
+                                y = roundHalf(r - minLen),
+                                width = roundHalf(max(1.5f, handW * 0.8f)),
+                                height = minLen,
+                                fillColor = "#FF5AC8FA",
+                                rotation = "{{minute_angle}}",
+                                pivotX = 0.5f,
+                                pivotY = 1f
+                            ),
+                            ShapeLayer(
+                                shape = "circle",
+                                x = roundHalf(r - 4f),
+                                y = roundHalf(r - 4f),
+                                width = 8f,
+                                height = 8f,
+                                fillColor = "#FFFFFFFF"
+                            )
+                        )
+                    )
+                }
+                BuilderBlockKind.MEDIA_PILL -> {
+                    val w = roundHalf(min(cw * 0.86f, 260f)).coerceAtLeast(140f)
+                    val h = 58f
+                    GroupLayer(
+                        name = "Media Pill",
+                        x = roundHalf((cw - w) * 0.5f),
+                        y = roundHalf((ch - h) * 0.5f),
+                        width = w,
+                        height = h,
+                        children = listOf(
+                            ShapeLayer(
+                                shape = "pill",
+                                x = 0f,
+                                y = 0f,
+                                width = w,
+                                height = h,
+                                fillColor = "#CC1C1C22",
+                                strokeColor = "#2EFFFFFF",
+                                strokeWidth = 1f
+                            ),
+                            ImageLayer(
+                                x = 8f,
+                                y = 8f,
+                                width = 42f,
+                                height = 42f,
+                                src = "{{media_art}}",
+                                scaleType = "crop",
+                                cornerRadius = 21f
+                            ),
+                            TextLayer(
+                                x = 60f,
+                                y = 11f,
+                                width = roundHalf((w - 102f).coerceAtLeast(40f)),
+                                height = 20f,
+                                text = "{{media_title}}",
+                                fontSize = 13f,
+                                fontWeight = "semibold",
+                                color = "#FFFFFFFF",
+                                align = "left",
+                                verticalAlign = "center"
+                            ),
+                            TextLayer(
+                                x = 60f,
+                                y = 30f,
+                                width = roundHalf((w - 102f).coerceAtLeast(40f)),
+                                height = 18f,
+                                text = "{{media_artist}}",
+                                fontSize = 11f,
+                                fontWeight = "normal",
+                                color = "#AAE1E0DC",
+                                align = "left",
+                                verticalAlign = "center"
+                            ),
+                            TextLayer(
+                                x = roundHalf(w - 40f),
+                                y = 15f,
+                                width = 28f,
+                                height = 28f,
+                                text = "{{media_play_icon}}",
+                                fontSize = 14f,
+                                fontWeight = "bold",
+                                color = "#FFFFFFFF",
+                                align = "center",
+                                verticalAlign = "center"
+                            )
+                        )
+                    )
+                }
+                BuilderBlockKind.DATE_BADGE -> {
+                    val w = 78f
+                    val h = 78f
+                    GroupLayer(
+                        name = "Date Badge",
+                        x = roundHalf((cw - w) * 0.5f),
+                        y = roundHalf((ch - h) * 0.5f),
+                        width = w,
+                        height = h,
+                        children = listOf(
+                            ShapeLayer(
+                                shape = "rect",
+                                x = 0f,
+                                y = 0f,
+                                width = w,
+                                height = h,
+                                cornerRadius = 20f,
+                                fillColor = "#E61C1C22",
+                                strokeColor = "#2EFFFFFF",
+                                strokeWidth = 1f
+                            ),
+                            TextLayer(
+                                x = 0f,
+                                y = 11f,
+                                width = w,
+                                height = 18f,
+                                text = "{{day_short}}",
+                                fontSize = 11f,
+                                fontWeight = "bold",
+                                color = "#FFFF453A",
+                                align = "center",
+                                verticalAlign = "center"
+                            ),
+                            TextLayer(
+                                x = 0f,
+                                y = 26f,
+                                width = w,
+                                height = 38f,
+                                text = "{{day_num}}",
+                                fontSize = 30f,
+                                fontWeight = "bold",
+                                color = "#FFFFFFFF",
+                                align = "center",
+                                verticalAlign = "center"
+                            )
+                        )
+                    )
+                }
+                BuilderBlockKind.WEATHER_CARD -> {
+                    val w = roundHalf(min(cw * 0.72f, 180f)).coerceAtLeast(120f)
+                    val h = 72f
+                    GroupLayer(
+                        name = "Weather Card",
+                        x = roundHalf((cw - w) * 0.5f),
+                        y = roundHalf((ch - h) * 0.5f),
+                        width = w,
+                        height = h,
+                        children = listOf(
+                            ShapeLayer(
+                                shape = "rect",
+                                x = 0f,
+                                y = 0f,
+                                width = w,
+                                height = h,
+                                cornerRadius = 20f,
+                                fillColor = "#CC1C1C22",
+                                strokeColor = "#2EFFFFFF",
+                                strokeWidth = 1f
+                            ),
+                            TextLayer(
+                                x = 14f,
+                                y = 10f,
+                                width = roundHalf(w * 0.55f),
+                                height = 34f,
+                                text = "{{weather_icon}} {{weather_temp}}",
+                                fontSize = 24f,
+                                fontWeight = "bold",
+                                color = "#FFFFFFFF",
+                                align = "left",
+                                verticalAlign = "center"
+                            ),
+                            TextLayer(
+                                x = 14f,
+                                y = 44f,
+                                width = roundHalf(w - 28f),
+                                height = 18f,
+                                text = "{{weather_city}} · {{weather_cond}}",
+                                fontSize = 11f,
+                                fontWeight = "medium",
+                                color = "#B8E1E0DC",
+                                align = "left",
+                                verticalAlign = "center"
+                            )
+                        )
+                    )
+                }
+                BuilderBlockKind.AGENDA_CARD -> {
+                    val w = roundHalf(min(cw * 0.84f, 220f)).coerceAtLeast(140f)
+                    val h = 60f
+                    GroupLayer(
+                        name = "Agenda Card",
+                        x = roundHalf((cw - w) * 0.5f),
+                        y = roundHalf((ch - h) * 0.5f),
+                        width = w,
+                        height = h,
+                        children = listOf(
+                            ShapeLayer(
+                                shape = "rect",
+                                x = 0f,
+                                y = 0f,
+                                width = w,
+                                height = h,
+                                cornerRadius = 18f,
+                                fillColor = "#CC1C1C22",
+                                strokeColor = "#2EFFFFFF",
+                                strokeWidth = 1f
+                            ),
+                            ShapeLayer(
+                                shape = "pill",
+                                x = 12f,
+                                y = 14f,
+                                width = 4f,
+                                height = 32f,
+                                fillColor = "#FF5AC8FA"
+                            ),
+                            TextLayer(
+                                x = 24f,
+                                y = 12f,
+                                width = roundHalf(w - 36f),
+                                height = 20f,
+                                text = "{{cal_title}}",
+                                fontSize = 13f,
+                                fontWeight = "semibold",
+                                color = "#FFFFFFFF",
+                                align = "left",
+                                verticalAlign = "center"
+                            ),
+                            TextLayer(
+                                x = 24f,
+                                y = 32f,
+                                width = roundHalf(w - 36f),
+                                height = 18f,
+                                text = "{{cal_time}} · {{cal_countdown}}",
+                                fontSize = 11f,
+                                fontWeight = "medium",
+                                color = "#AAE1E0DC",
+                                align = "left",
+                                verticalAlign = "center"
+                            )
+                        )
+                    )
+                }
+            }
+            val updated = preset.layers + group
+            preset = preset.copy(layers = updated)
+            selectedLayerIndex = updated.lastIndex
+            selectedChildIndex = null
         }
     }
 
@@ -1432,6 +1945,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             is TextLayer -> LayerStyleClipboard(
                 fillColor = layer.color,
+                fillGradient = layer.fillGradient,
                 strokeColor = layer.strokeColor,
                 strokeWidth = layer.strokeWidth,
                 alpha = layer.alpha,
@@ -1486,6 +2000,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 )
                 is TextLayer -> layer.copy(
                     color = clip.fillColor ?: layer.color,
+                    fillGradient = clip.fillGradient,
                     strokeColor = clip.strokeColor,
                     strokeWidth = clip.strokeWidth,
                     alpha = clip.alpha,

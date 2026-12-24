@@ -71,6 +71,7 @@ class AetherMediaListenerService : NotificationListenerService() {
             manager?.addOnActiveSessionsChangedListener(sessionsChangedListener, component)
         }
         scanActiveMediaNotifications()
+        updateNotificationStats()
         rebindActiveSessions()
         syncAndScheduleRefresh()
     }
@@ -78,20 +79,26 @@ class AetherMediaListenerService : NotificationListenerService() {
     override fun onNotificationPosted(sbn: StatusBarNotification?) {
         super.onNotificationPosted(sbn)
         val notif = sbn?.notification ?: return
-        if (!isMediaNotification(notif)) return
-
-        cacheNotificationLargeIcon(sbn.packageName, notif)
-        rebindActiveSessions()
-        syncAndScheduleRefresh()
+        if (isMediaNotification(notif)) {
+            cacheNotificationLargeIcon(sbn.packageName, notif)
+            rebindActiveSessions()
+            syncAndScheduleRefresh()
+        } else {
+            updateNotificationStats()
+            scheduleNonMediaRefresh()
+        }
     }
 
     override fun onNotificationRemoved(sbn: StatusBarNotification?) {
         super.onNotificationRemoved(sbn)
         val notif = sbn?.notification ?: return
-        if (!isMediaNotification(notif)) return
-
-        rebindActiveSessions()
-        syncAndScheduleRefresh()
+        if (isMediaNotification(notif)) {
+            rebindActiveSessions()
+            syncAndScheduleRefresh()
+        } else {
+            updateNotificationStats()
+            scheduleNonMediaRefresh()
+        }
     }
 
     override fun onListenerDisconnected() {
@@ -117,6 +124,47 @@ class AetherMediaListenerService : NotificationListenerService() {
         val extras = notif.extras
         val hasSessionToken = extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
         return hasSessionToken || notif.category == Notification.CATEGORY_TRANSPORT
+    }
+
+    private fun updateNotificationStats() {
+        runCatching {
+            val active = activeNotifications ?: return
+            val filtered = active.filter { sbn ->
+                val n = sbn.notification ?: return@filter false
+                if (isMediaNotification(n)) return@filter false
+                if (sbn.isOngoing) return@filter false
+                if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return@filter false
+                if (sbn.packageName == applicationContext.packageName) return@filter false
+                true
+            }.sortedByDescending { it.postTime }
+
+            val latest = filtered.firstOrNull()
+            val latestTitle = latest?.notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)
+                ?.toString().orEmpty().trim()
+            val latestApp = latest?.packageName?.let { pkg ->
+                runCatching {
+                    val info = applicationContext.packageManager.getApplicationInfo(pkg, 0)
+                    applicationContext.packageManager.getApplicationLabel(info).toString()
+                }.getOrDefault(pkg)
+            }.orEmpty()
+
+            MediaStateStore.saveNotificationSnapshot(
+                applicationContext,
+                NotificationSnapshot(
+                    count = filtered.size,
+                    latestTitle = latestTitle,
+                    latestApp = latestApp
+                )
+            )
+        }
+    }
+
+    private fun scheduleNonMediaRefresh() {
+        refreshDebounceJob?.cancel()
+        refreshDebounceJob = serviceScope.launch {
+            delay(400L)
+            repository.refreshAllWidgets()
+        }
     }
 
     private fun scanActiveMediaNotifications() {

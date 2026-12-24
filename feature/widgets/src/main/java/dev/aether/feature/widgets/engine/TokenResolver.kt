@@ -18,6 +18,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import dev.aether.feature.widgets.media.MediaPlaybackSnapshot
 import dev.aether.feature.widgets.media.MediaStateStore
+import dev.aether.feature.widgets.media.NotificationSnapshot
 import dev.aether.feature.widgets.schema.WidgetGlobal
 import java.text.SimpleDateFormat
 import java.util.Calendar
@@ -56,7 +57,10 @@ data class SystemSnapshot(
     val networkType: String = "Offline",
     val wifiConnected: Boolean = false,
     val airplaneMode: Boolean = false,
-    val uptimeMs: Long = 0L
+    val uptimeMs: Long = 0L,
+    val weather: WeatherSnapshot = WeatherSnapshot(),
+    val calendar: CalendarEventSnapshot = CalendarEventSnapshot(),
+    val notifications: NotificationSnapshot = NotificationSnapshot()
 )
 
 class TokenResolver(context: Context) {
@@ -197,6 +201,9 @@ class TokenResolver(context: Context) {
         }.getOrDefault("Offline")
 
         val uptimeMs = runCatching { SystemClock.elapsedRealtime() }.getOrDefault(0L)
+        val weather = runCatching { WeatherStateStore.readCached(appContext) }.getOrDefault(WeatherSnapshot())
+        val calendar = runCatching { CalendarStateReader.readNextEvent(appContext) }.getOrDefault(CalendarEventSnapshot())
+        val notifications = runCatching { MediaStateStore.readNotificationSnapshot(appContext) }.getOrDefault(NotificationSnapshot())
 
         return SystemSnapshot(
             now = Date(),
@@ -227,7 +234,10 @@ class TokenResolver(context: Context) {
             networkType = networkType,
             wifiConnected = wifiConnected,
             airplaneMode = airplaneMode,
-            uptimeMs = uptimeMs
+            uptimeMs = uptimeMs,
+            weather = weather,
+            calendar = calendar,
+            notifications = notifications
         )
     }
 
@@ -470,6 +480,35 @@ class TokenResolver(context: Context) {
             "network_type" -> s.networkType
             "wifi_state" -> if (s.wifiConnected) "Connected" else "Off"
             "airplane_mode" -> if (s.airplaneMode) "On" else "Off"
+            "weather_temp" -> WeatherStateStore.formatTempC(s.weather.tempC)
+            "weather_temp_f" -> WeatherStateStore.formatTempF(s.weather.tempC)
+            "weather_feels" -> WeatherStateStore.formatTempC(s.weather.feelsLikeC)
+            "weather_cond" -> s.weather.condition
+            "weather_icon" -> s.weather.icon
+            "weather_hi" -> WeatherStateStore.formatTempC(s.weather.highC)
+            "weather_lo" -> WeatherStateStore.formatTempC(s.weather.lowC)
+            "weather_humidity" -> s.weather.humidityPct?.let { "$it%" } ?: "—"
+            "weather_wind" -> s.weather.windKmh?.let { "${it.roundToInt()} km/h" } ?: "—"
+            "weather_city" -> s.weather.city.ifBlank { "Local" }
+            "cal_title" -> when {
+                !s.calendar.hasPermission -> "Grant Calendar"
+                s.calendar.title.isNotBlank() -> s.calendar.title
+                else -> "No events"
+            }
+            "cal_time" -> if (s.calendar.startMs > 0L) {
+                val pat = if (use12HourClock == true) "h:mm a" else "HH:mm"
+                formatDate(Date(s.calendar.startMs), pat)
+            } else "—"
+            "cal_date" -> if (s.calendar.startMs > 0L) {
+                formatDate(Date(s.calendar.startMs), "EEE, MMM d")
+            } else "—"
+            "cal_location" -> s.calendar.location
+            "cal_countdown" -> formatEventCountdown(s.calendar.startMs, s.now.time)
+            "notif_count" -> s.notifications.count.toString()
+            "notif_title" -> s.notifications.latestTitle.ifBlank {
+                if (s.notifications.count > 0) "${s.notifications.count} unread" else "No notifications"
+            }
+            "notif_app" -> s.notifications.latestApp
             "media_title" -> m.title.ifBlank { "Not Playing" }
             "media_artist" -> m.artist.ifBlank { if (m.hasSession) "Unknown Artist" else "Tap play to resume" }
             "media_album" -> m.album.ifBlank { "—" }
@@ -525,6 +564,18 @@ class TokenResolver(context: Context) {
             days > 0L -> "${days}d ${hours}h"
             hours > 0L -> "${hours}h ${mins}m"
             else -> "${mins}m"
+        }
+    }
+
+    private fun formatEventCountdown(startMs: Long, nowMs: Long): String {
+        if (startMs <= 0L) return "—"
+        val diffMin = ((startMs - nowMs) / 60_000L)
+        return when {
+            diffMin <= 0L -> "Now"
+            diffMin < 60L -> "in ${diffMin}m"
+            diffMin < 24L * 60L -> "in ${diffMin / 60L}h"
+            diffMin < 48L * 60L -> "Tomorrow"
+            else -> "in ${diffMin / (24L * 60L)}d"
         }
     }
 

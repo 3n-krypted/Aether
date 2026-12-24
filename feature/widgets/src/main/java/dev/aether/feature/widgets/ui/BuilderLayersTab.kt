@@ -357,6 +357,91 @@ internal fun BuilderLayersTab(
                 }
             }
 
+            // Multi-select Align & Distribute bar
+            AnimatedVisibility(
+                visible = isMultiSelectMode && state.multiSelectedIndices.size >= 2,
+                enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
+                    expandVertically(AetherMotion.expressiveSpatialSpring()),
+                exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
+                    shrinkVertically(AetherMotion.expressiveSpatialSpring())
+            ) {
+                val canDistribute = state.multiSelectedIndices.size >= 3
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AetherColors.SurfaceElevated)
+                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
+                        .padding(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(5.dp)
+                    ) {
+                        listOf(
+                            "L" to "left",
+                            "H•" to "center_h",
+                            "R" to "right",
+                            "T" to "top",
+                            "V•" to "center_v",
+                            "B" to "bottom"
+                        ).forEach { (label, mode) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(AetherColors.SurfaceSecondary)
+                                    .tactileClick(pressedScale = 0.92f) {
+                                        haptics.tick()
+                                        state.alignMultiSelected(mode)
+                                    }
+                                    .padding(vertical = 7.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = label,
+                                    style = AetherTypography.Caption.copy(
+                                        color = AetherColors.LabelPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        listOf("Distribute H" to true, "Distribute V" to false).forEach { (label, horiz) ->
+                            Box(
+                                modifier = Modifier
+                                    .weight(1f)
+                                    .clip(RoundedCornerShape(9.dp))
+                                    .background(AetherColors.SurfaceSecondary)
+                                    .alpha(if (canDistribute) 1f else 0.35f)
+                                    .tactileClick(enabled = canDistribute, pressedScale = 0.94f) {
+                                        haptics.tick()
+                                        state.distributeMultiSelected(horiz)
+                                    }
+                                    .padding(vertical = 6.dp),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = label,
+                                    style = AetherTypography.Caption.copy(
+                                        color = AetherColors.LabelPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()

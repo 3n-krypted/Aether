@@ -147,6 +147,39 @@ private val TokenSections: List<TokenSection> = listOf(
         )
     ),
     TokenSection(
+        title = "Weather",
+        items = listOf(
+            TokenChipItem("Temp °C", "{{weather_temp}}"),
+            TokenChipItem("Temp °F", "{{weather_temp_f}}"),
+            TokenChipItem("Feels Like", "{{weather_feels}}"),
+            TokenChipItem("Condition", "{{weather_cond}}"),
+            TokenChipItem("Weather Icon", "{{weather_icon}}"),
+            TokenChipItem("High", "{{weather_hi}}"),
+            TokenChipItem("Low", "{{weather_lo}}"),
+            TokenChipItem("Humidity", "{{weather_humidity}}"),
+            TokenChipItem("Wind", "{{weather_wind}}"),
+            TokenChipItem("City", "{{weather_city}}")
+        )
+    ),
+    TokenSection(
+        title = "Calendar",
+        items = listOf(
+            TokenChipItem("Next Event", "{{cal_title}}"),
+            TokenChipItem("Event Time", "{{cal_time}}"),
+            TokenChipItem("Event Date", "{{cal_date}}"),
+            TokenChipItem("Location", "{{cal_location}}"),
+            TokenChipItem("Countdown", "{{cal_countdown}}")
+        )
+    ),
+    TokenSection(
+        title = "Notifications",
+        items = listOf(
+            TokenChipItem("Unread Count", "{{notif_count}}"),
+            TokenChipItem("Latest Title", "{{notif_title}}"),
+            TokenChipItem("Latest App", "{{notif_app}}")
+        )
+    ),
+    TokenSection(
         title = "Live Media",
         items = listOf(
             TokenChipItem("Title", "{{media_title}}"),
@@ -202,11 +235,18 @@ private val TokenSections: List<TokenSection> = listOf(
 @Composable
 internal fun TokenPickerSheet(
     visible: Boolean,
+    weatherCity: String = "",
+    calendarGranted: Boolean = false,
+    onSetWeatherCity: (String) -> Unit = {},
+    onRefreshWeather: () -> Unit = {},
+    onRequestCalendarPermission: () -> Unit = {},
     onInsertToken: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
     val haptics = rememberAetherHaptics()
     var query by remember(visible) { mutableStateOf("") }
+    var cityDraft by remember(visible, weatherCity) { mutableStateOf(weatherCity) }
+    var showCityEditor by remember(visible) { mutableStateOf(false) }
     val trimmed = query.trim()
     val filteredSections = remember(trimmed) {
         if (trimmed.isEmpty()) {
@@ -283,6 +323,121 @@ internal fun TokenPickerSheet(
                             .size(16.dp)
                             .tactileClick(pressedScale = 0.88f) { query = "" }
                     )
+                }
+            }
+
+            // Live Data Setup pill row (Weather City + Calendar Permission)
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (showCityEditor) AetherColors.Accent else AetherColors.SurfaceSecondary)
+                        .border(0.5.dp, if (showCityEditor) AetherColors.Accent else AetherColors.Hairline, CircleShape)
+                        .tactileClick(pressedScale = 0.94f) {
+                            haptics.tick()
+                            showCityEditor = !showCityEditor
+                        }
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    BasicText(
+                        text = if (weatherCity.isNotBlank()) "Weather · $weatherCity" else "Set Weather City",
+                        style = AetherTypography.Caption.copy(
+                            color = if (showCityEditor) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        ),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis
+                    )
+                }
+                if (!calendarGranted) {
+                    Box(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(AetherColors.SurfaceSecondary)
+                            .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.55f), CircleShape)
+                            .tactileClick(pressedScale = 0.94f) {
+                                haptics.tick()
+                                onRequestCalendarPermission()
+                            }
+                            .padding(horizontal = 12.dp, vertical = 6.dp)
+                    ) {
+                        BasicText(
+                            text = "Grant Calendar",
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.Accent,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.sp
+                            ),
+                            maxLines = 1
+                        )
+                    }
+                }
+            }
+
+            if (showCityEditor) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicTextField(
+                        value = cityDraft,
+                        onValueChange = { cityDraft = it },
+                        singleLine = true,
+                        textStyle = AetherTypography.Body.copy(
+                            color = AetherColors.LabelPrimary,
+                            fontSize = 13.sp
+                        ),
+                        cursorBrush = SolidColor(AetherColors.Accent),
+                        decorationBox = { inner ->
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .clip(RoundedCornerShape(10.dp))
+                                    .background(AetherColors.SurfaceSecondary)
+                                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
+                                    .padding(horizontal = 10.dp, vertical = 8.dp)
+                            ) {
+                                if (cityDraft.isEmpty()) {
+                                    BasicText(
+                                        text = "e.g. Manila, Tokyo, London",
+                                        style = AetherTypography.Body.copy(
+                                            color = AetherColors.LabelTertiary,
+                                            fontSize = 12.5.sp
+                                        )
+                                    )
+                                }
+                                inner()
+                            }
+                        },
+                        modifier = Modifier.weight(1f)
+                    )
+                    Box(
+                        modifier = Modifier
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AetherColors.Accent)
+                            .tactileClick(pressedScale = 0.94f) {
+                                haptics.confirm()
+                                if (cityDraft.isNotBlank()) onSetWeatherCity(cityDraft.trim())
+                                else onRefreshWeather()
+                                showCityEditor = false
+                            }
+                            .padding(horizontal = 12.dp, vertical = 8.dp)
+                    ) {
+                        BasicText(
+                            text = if (cityDraft.isNotBlank()) "Save" else "Refresh",
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.OnAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp
+                            )
+                        )
+                    }
                 }
             }
 

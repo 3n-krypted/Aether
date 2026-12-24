@@ -14,7 +14,11 @@ import android.graphics.BitmapFactory
 import android.media.MediaMetadataRetriever
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
+import android.Manifest
+import dev.aether.feature.widgets.engine.CalendarStateReader
+import dev.aether.feature.widgets.engine.WeatherStateStore
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.core.animateDpAsState
@@ -146,6 +150,7 @@ import dev.aether.feature.widgets.model.WidgetTapOverride
 import dev.aether.feature.widgets.model.WidgetTextCasePreset
 import dev.aether.feature.widgets.model.WidgetTextShadowPreset
 import dev.aether.feature.widgets.schema.ImageLayer
+import dev.aether.feature.widgets.schema.ShapeLayer
 import dev.aether.feature.widgets.schema.PresetDecodeReport
 import dev.aether.feature.widgets.schema.TextLayer
 import dev.aether.feature.widgets.schema.PresetJson
@@ -178,6 +183,12 @@ private enum class BuilderTab(val label: String) {
     EDIT("Edit"),
     POSITION("Pos"),
     TOUCH("Touch")
+}
+
+private enum class ImagePickTarget {
+    NEW_IMAGE_LAYER,
+    SELECTED_IMAGE_LAYER,
+    SELECTED_SHAPE_FILL
 }
 
 private val CURATED_ACCENTS = listOf(
@@ -263,6 +274,9 @@ fun WidgetStudioScreen(
     var inspectorDetent by remember(bundle.id) { mutableStateOf(InspectorDetent.HALF) }
     var showShapePicker by remember(bundle.id) { mutableStateOf(false) }
     var showSvgPicker by remember(bundle.id) { mutableStateOf(false) }
+    var imagePickTarget by remember(bundle.id) { mutableStateOf(ImagePickTarget.SELECTED_IMAGE_LAYER) }
+    var weatherCity by remember { mutableStateOf(WeatherStateStore.readCached(context).city) }
+    var calendarGranted by remember { mutableStateOf(CalendarStateReader.hasPermission(context)) }
     var selectedPinSlot by remember(bundle.id) { mutableStateOf(recommendedSlot) }
     var displayName by remember(bundle.id, bundle.name) { mutableStateOf(bundle.name) }
 
@@ -347,6 +361,11 @@ fun WidgetStudioScreen(
     }
 
     LaunchedEffect(Unit) {
+        val weatherRes = WeatherStateStore.refreshIfStale(context)
+        weatherRes.onSuccess { snap ->
+            weatherCity = snap.city
+            renderTick++
+        }
         while (true) {
             delay(15_000L)
             renderTick++
@@ -459,20 +478,54 @@ fun WidgetStudioScreen(
     }
 
     val imageAssetPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
+            val target = imagePickTarget
             scope.launch {
-                val res = repository.importBundleImageAsset(bundle.id, uri)
-                res.onSuccess { relPath ->
-                    builderState.updateSelectedLayer { layer ->
-                        if (layer is ImageLayer) layer.copy(src = relPath) else layer
+                val res = repository.importBundleImageAssetWithSize(bundle.id, uri)
+                res.onSuccess { asset ->
+                    when (target) {
+                        ImagePickTarget.NEW_IMAGE_LAYER -> {
+                            builderState.addImportedImageLayer(asset.relativePath, asset.width, asset.height)
+                            activeBuilderTab = BuilderTab.EDIT
+                            inspectorDetent = InspectorDetent.HALF
+                        }
+                        ImagePickTarget.SELECTED_IMAGE_LAYER -> {
+                            builderState.updateSelectedLayer { layer ->
+                                if (layer is ImageLayer) layer.copy(src = asset.relativePath) else layer
+                            }
+                        }
+                        ImagePickTarget.SELECTED_SHAPE_FILL -> {
+                            builderState.updateSelectedLayer { layer ->
+                                if (layer is ShapeLayer) {
+                                    layer.copy(
+                                        fillImage = asset.relativePath,
+                                        fillColor = null,
+                                        fillGradient = null
+                                    )
+                                } else layer
+                            }
+                        }
                     }
-                    onBanner("Image imported to widget", AetherBannerTone.SUCCESS)
+                    renderTick++
+                    onBanner("Photo imported to widget", AetherBannerTone.SUCCESS)
                 }.onFailure { err ->
                     onBanner(err.message ?: "Failed to import image", AetherBannerTone.ERROR)
                 }
             }
+        }
+    }
+
+    val calendarPermissionLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.RequestPermission()
+    ) { granted ->
+        calendarGranted = granted
+        if (granted) {
+            renderTick++
+            onBanner("Calendar access granted", AetherBannerTone.SUCCESS)
+        } else {
+            onBanner("Calendar permission denied", AetherBannerTone.INFO)
         }
     }
 
@@ -822,8 +875,44 @@ fun WidgetStudioScreen(
                                     state = builderState,
                                     isParentScrolling = controlsScrollState.isScrollInProgress,
                                     wallpaperColors = wallpaperSwatchHexes,
-                                    onPickImage = { imageAssetPicker.launch(arrayOf("image/*")) },
+                                    onPickImage = {
+                                        imagePickTarget = ImagePickTarget.SELECTED_IMAGE_LAYER
+                                        imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    onPickShapeImage = {
+                                        imagePickTarget = ImagePickTarget.SELECTED_SHAPE_FILL
+                                        imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
                                     onPickFont = { builderFontPicker.launch(arrayOf("*/*")) },
+                                    weatherCity = weatherCity,
+                                    calendarGranted = calendarGranted,
+                                    onSetWeatherCity = { city ->
+                                        scope.launch {
+                                            val res = WeatherStateStore.setCityAndRefresh(context, city)
+                                            res.onSuccess { snap ->
+                                                weatherCity = snap.city
+                                                renderTick++
+                                                onBanner("Weather updated · ${snap.city}", AetherBannerTone.SUCCESS)
+                                            }.onFailure { err ->
+                                                onBanner(err.message ?: "City not found", AetherBannerTone.ERROR)
+                                            }
+                                        }
+                                    },
+                                    onRefreshWeather = {
+                                        scope.launch {
+                                            val res = WeatherStateStore.refreshIfStale(context, force = true)
+                                            res.onSuccess { snap ->
+                                                weatherCity = snap.city
+                                                renderTick++
+                                                onBanner("Weather refreshed", AetherBannerTone.SUCCESS)
+                                            }.onFailure { err ->
+                                                onBanner(err.message ?: "Weather refresh failed", AetherBannerTone.ERROR)
+                                            }
+                                        }
+                                    },
+                                    onRequestCalendarPermission = {
+                                        calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                                    },
                                     hasQuickStyleOverride = !draftOverride.isDefault(),
                                     onClearQuickStyle = {
                                         haptics.confirm()
@@ -862,10 +951,8 @@ fun WidgetStudioScreen(
                                     }
                                     IllustratorTool.SVG -> showSvgPicker = true
                                     IllustratorTool.IMAGE -> {
-                                        builderState.addLayer(BuilderLayerKind.IMAGE)
-                                        activeBuilderTab = BuilderTab.EDIT
-                                        inspectorDetent = InspectorDetent.HALF
-                                        imageAssetPicker.launch(arrayOf("image/*"))
+                                        imagePickTarget = ImagePickTarget.NEW_IMAGE_LAYER
+                                        imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                         activeTool = IllustratorTool.SELECT
                                     }
                                 }
@@ -995,6 +1082,12 @@ fun WidgetStudioScreen(
             visible = showShapePicker,
             onPickShape = { shapeKind ->
                 builderState.addShapeLayer(shapeKind)
+                activeBuilderTab = BuilderTab.EDIT
+                inspectorDetent = InspectorDetent.HALF
+                activeTool = IllustratorTool.SELECT
+            },
+            onPickBlock = { block ->
+                builderState.addPresetBlock(block)
                 activeBuilderTab = BuilderTab.EDIT
                 inspectorDetent = InspectorDetent.HALF
                 activeTool = IllustratorTool.SELECT

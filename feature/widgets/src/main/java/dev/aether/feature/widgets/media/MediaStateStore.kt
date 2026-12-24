@@ -40,6 +40,12 @@ data class MediaPlaybackSnapshot(
         get() = if (durationMs > 0L) (positionMs.toFloat() / durationMs.toFloat()).coerceIn(0f, 1f) else 0f
 }
 
+data class NotificationSnapshot(
+    val count: Int = 0,
+    val latestTitle: String = "",
+    val latestApp: String = ""
+)
+
 object MediaStateStore {
 
     private const val PREFS_NAME = "aether_media_cache_v1"
@@ -50,6 +56,9 @@ object MediaStateStore {
     private const val KEY_ART_PATH = "art_path"
     private const val KEY_DURATION = "duration"
     private const val KEY_POSITION = "position"
+    private const val KEY_NOTIF_COUNT = "notif_count"
+    private const val KEY_NOTIF_TITLE = "notif_title"
+    private const val KEY_NOTIF_APP = "notif_app"
 
     private val POPULAR_MEDIA_PACKAGES = listOf(
         "com.spotify.music",
@@ -557,6 +566,32 @@ object MediaStateStore {
                 .putLong(KEY_POSITION, snap.positionMs)
                 .apply()
         }
+    }
+
+    @Volatile
+    private var cachedNotifications: NotificationSnapshot? = null
+
+    fun saveNotificationSnapshot(context: Context, snapshot: NotificationSnapshot) {
+        cachedNotifications = snapshot
+        runCatching {
+            context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE).edit()
+                .putInt(KEY_NOTIF_COUNT, snapshot.count)
+                .putString(KEY_NOTIF_TITLE, snapshot.latestTitle)
+                .putString(KEY_NOTIF_APP, snapshot.latestApp)
+                .apply()
+        }
+    }
+
+    fun readNotificationSnapshot(context: Context): NotificationSnapshot {
+        cachedNotifications?.let { return it }
+        return runCatching {
+            val prefs = context.applicationContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            NotificationSnapshot(
+                count = prefs.getInt(KEY_NOTIF_COUNT, 0),
+                latestTitle = prefs.getString(KEY_NOTIF_TITLE, "").orEmpty(),
+                latestApp = prefs.getString(KEY_NOTIF_APP, "").orEmpty()
+            ).also { cachedNotifications = it }
+        }.getOrDefault(NotificationSnapshot())
     }
 
     private fun dispatchControllerKey(controller: MediaController, keyCode: Int) {
