@@ -1,5 +1,6 @@
 package dev.aether.feature.widgets.ui
 
+import android.os.Build
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
@@ -18,7 +19,9 @@ fun WidgetEngineSheet(
     visible: Boolean,
     config: WidgetEngineConfig,
     mediaAccessEnabled: Boolean,
+    exactAlarmEnabled: Boolean = true,
     onLiveTickChange: (Boolean) -> Unit,
+    onOpenExactAlarm: () -> Unit = {},
     onOpenMediaAccess: () -> Unit,
     onOpenAutostart: () -> Unit,
     onCreateNewWidget: () -> Unit = {},
@@ -49,6 +52,16 @@ fun WidgetEngineSheet(
                 checked = config.liveTickEnabled,
                 onCheckedChange = onLiveTickChange
             )
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Exact Clock Alarm",
+                    labelColor = AetherColors.LabelPrimary,
+                    trailingText = if (exactAlarmEnabled) "Enabled" else "Enable",
+                    showChevron = true,
+                    onClick = onOpenExactAlarm
+                )
+            }
             HairlineDivider(startIndent = true)
             IosActionRow(
                 label = "Now Playing Access",

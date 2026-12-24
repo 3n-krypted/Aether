@@ -84,6 +84,7 @@ import dev.aether.feature.widgets.media.MediaStateStore
 import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.model.WidgetEngineConfig
 import dev.aether.feature.widgets.model.WidgetStyleOverride
+import dev.aether.feature.widgets.provider.WidgetUpdateScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
@@ -120,6 +121,7 @@ fun WidgetsScreen(
     var isCreatingWidget by remember { mutableStateOf(false) }
     var renderTick by remember { mutableLongStateOf(0L) }
     var mediaAccessEnabled by remember { mutableStateOf(MediaStateStore.isListenerEnabled(context)) }
+    var exactAlarmEnabled by remember { mutableStateOf(WidgetUpdateScheduler.canScheduleExactAlarms(context)) }
     var hasMusicWidgets by remember { mutableStateOf(false) }
     LaunchedEffect(bundles) {
         hasMusicWidgets = withContext(Dispatchers.IO) {
@@ -138,8 +140,12 @@ fun WidgetsScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 mediaAccessEnabled = MediaStateStore.isListenerEnabled(context)
+                exactAlarmEnabled = WidgetUpdateScheduler.canScheduleExactAlarms(context)
                 if (mediaAccessEnabled) {
                     MediaStateStore.requestRebindIfEnabled(context)
+                }
+                if (exactAlarmEnabled && repository.lastConfig.liveTickEnabled) {
+                    WidgetUpdateScheduler.syncMinuteAlarm(context, repository.dispatcher.hasAnyActiveWidgets())
                 }
                 renderTick++
                 scope.launch {
@@ -460,8 +466,13 @@ fun WidgetsScreen(
             visible = showEngineSheet,
             config = config,
             mediaAccessEnabled = mediaAccessEnabled,
+            exactAlarmEnabled = exactAlarmEnabled,
             onLiveTickChange = { enabled ->
                 scope.launch { repository.setLiveTickEnabled(enabled) }
+            },
+            onOpenExactAlarm = {
+                showEngineSheet = false
+                WidgetUpdateScheduler.openExactAlarmSettings(context)
             },
             onOpenMediaAccess = {
                 showEngineSheet = false

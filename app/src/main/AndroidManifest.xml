@@ -7,6 +7,7 @@
     <uses-permission android:name="android.permission.READ_CALENDAR" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.SCHEDULE_EXACT_ALARM" />
     <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
 
     <queries>
@@ -103,7 +104,7 @@
                 <data android:mimeType="application/x-mtz" />
                 <data android:mimeType="application/miui-mtz" />
             </intent-filter>
-            <!-- Share fallback for apps sending opaque content:// URIs (e.g. Telegram / HyperOS File Manager) -->
+            <!-- Share intent restricted to explicit MIUI / MTZ theme MIME types -->
             <intent-filter>
                 <action android:name="android.intent.action.SEND" />
                 <category android:name="android.intent.category.DEFAULT" />
@@ -112,8 +113,6 @@
                 <data android:mimeType="application/mtz" />
                 <data android:mimeType="application/x-mtz" />
                 <data android:mimeType="application/miui-mtz" />
-                <data android:mimeType="application/octet-stream" />
-                <data android:mimeType="application/zip" />
             </intent-filter>
         </activity>
 

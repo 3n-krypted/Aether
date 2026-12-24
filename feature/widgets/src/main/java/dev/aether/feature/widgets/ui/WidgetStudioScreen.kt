@@ -3,21 +3,21 @@ package dev.aether.feature.widgets.ui
 import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
 import dev.aether.core.designsystem.components.DiscardChangesSheet
 import androidx.compose.foundation.ScrollState
+import android.app.WallpaperManager
 import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
-import android.app.WallpaperManager
 import android.graphics.Bitmap
+import android.os.Handler
+import android.os.Looper
 import android.graphics.Canvas as AndroidCanvas
-import android.graphics.drawable.BitmapDrawable
-import android.graphics.BitmapFactory
-import android.media.MediaMetadataRetriever
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import android.Manifest
 import dev.aether.feature.widgets.engine.CalendarStateReader
+import dev.aether.feature.widgets.engine.QuickStyleBaker
 import dev.aether.feature.widgets.engine.WeatherStateStore
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -86,10 +86,13 @@ import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -121,6 +124,9 @@ import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherIcon
@@ -236,6 +242,8 @@ fun WidgetStudioScreen(
     onClose: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     onRevealSystemWallpaperChange: (Boolean) -> Unit = {},
+    onFetchSystemWallpaperFile: (suspend () -> File?)? = null,
+    wallpaperRefreshKey: Int = 0,
     onDirtyChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -270,6 +278,9 @@ fun WidgetStudioScreen(
     var activeBuilderTab by remember(bundle.id) { mutableStateOf(BuilderTab.LAYERS) }
     var activeTool by remember(bundle.id) { mutableStateOf(IllustratorTool.SELECT) }
     var inspectorDetent by remember(bundle.id) { mutableStateOf(InspectorDetent.HALF) }
+    var previewQuickStyleInBuild by remember(bundle.id) { mutableStateOf(false) }
+    var preBakePreset by remember(bundle.id) { mutableStateOf<WidgetPreset?>(null) }
+    var preBakeOverride by remember(bundle.id) { mutableStateOf<WidgetStyleOverride?>(null) }
     var showShapePicker by remember(bundle.id) { mutableStateOf(false) }
     var showSvgPicker by remember(bundle.id) { mutableStateOf(false) }
     var imagePickTarget by remember(bundle.id) { mutableStateOf(ImagePickTarget.SELECTED_IMAGE_LAYER) }
@@ -365,43 +376,108 @@ fun WidgetStudioScreen(
         }
     }
 
-    var wallpaperBitmap by remember(activeWallpaperPath, activeWallpaperIsVideo) { mutableStateOf<Bitmap?>(null) }
-    var backdropLoadDone by remember(activeWallpaperPath, activeWallpaperIsVideo) { mutableStateOf(false) }
-    LaunchedEffect(activeWallpaperPath, activeWallpaperIsVideo) {
-        backdropLoadDone = false
-        val loaded = withContext(Dispatchers.IO) {
-            if (!activeWallpaperPath.isNullOrBlank()) {
-                val file = File(activeWallpaperPath)
-                if (file.exists()) {
-                    return@withContext if (activeWallpaperIsVideo) {
-                        loadVideoBackdropFrame(file)
-                    } else {
-                        loadPhotoBackdrop(file)
+    val lifecycleOwner = LocalLifecycleOwner.current
+    var wallpaperRefreshTick by remember { mutableIntStateOf(0) }
+    var pausedSinceMount by remember { mutableStateOf(false) }
+    DisposableEffect(lifecycleOwner) {
+        val observer = LifecycleEventObserver { _, event ->
+            when (event) {
+                Lifecycle.Event.ON_PAUSE -> pausedSinceMount = true
+                Lifecycle.Event.ON_RESUME -> {
+                    if (pausedSinceMount) {
+                        pausedSinceMount = false
+                        wallpaperRefreshTick++
                     }
                 }
+                else -> Unit
             }
-            loadSystemWallpaperBitmap(context)
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
+    }
+    DisposableEffect(context) {
+        val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }.getOrNull()
+        val handler = Handler(Looper.getMainLooper())
+        val debouncedBump = Runnable { wallpaperRefreshTick++ }
+        val listener = WallpaperManager.OnColorsChangedListener { _, which ->
+            if ((which and WallpaperManager.FLAG_SYSTEM) != 0) {
+                handler.removeCallbacks(debouncedBump)
+                handler.postDelayed(debouncedBump, 350L)
+            }
+        }
+        if (wm != null) {
+            runCatching { wm.addOnColorsChangedListener(listener, handler) }
+        }
+        onDispose {
+            handler.removeCallbacks(debouncedBump)
+            if (wm != null) {
+                runCatching { wm.removeOnColorsChangedListener(listener) }
+            }
+        }
+    }
+
+    var wallpaperBitmap by remember(activeWallpaperPath, activeWallpaperIsVideo) { mutableStateOf<Bitmap?>(null) }
+    var backdropLoadDone by remember(activeWallpaperPath, activeWallpaperIsVideo) { mutableStateOf(false) }
+    LaunchedEffect(activeWallpaperPath, activeWallpaperIsVideo, wallpaperRefreshTick, wallpaperRefreshKey) {
+        // Keep the existing preview backdrop visible during resume/system refreshes to avoid flicker.
+        val loaded = withContext(Dispatchers.IO) {
+            WallpaperPaletteExtractor.loadBackdropBitmap(
+                context = context,
+                activeWallpaperPath = activeWallpaperPath,
+                activeWallpaperIsVideo = activeWallpaperIsVideo
+            )
         }
         val old = wallpaperBitmap
         wallpaperBitmap = loaded
         backdropLoadDone = true
-        old?.takeUnless { it.isRecycled }?.recycle()
+        old?.takeUnless { it.isRecycled || it === loaded }?.recycle()
     }
 
     val colorMatrixKey = remember(activeWallpaperColorMatrix) {
         activeWallpaperColorMatrix?.contentHashCode() ?: 0
     }
     var wallpaperPalette by remember { mutableStateOf(WallpaperColorPalette()) }
-    LaunchedEffect(wallpaperBitmap, backdropLoadDone, colorMatrixKey) {
+    LaunchedEffect(
+        wallpaperBitmap,
+        backdropLoadDone,
+        colorMatrixKey,
+        activeWallpaperPath,
+        activeWallpaperIsVideo,
+        wallpaperRefreshTick,
+        wallpaperRefreshKey
+    ) {
         if (!backdropLoadDone) return@LaunchedEffect
-        val bmp = wallpaperBitmap
-        wallpaperPalette = withContext(Dispatchers.Default) {
-            WallpaperPaletteExtractor.extract(
-                context = context,
-                wallpaperBitmap = bmp,
-                colorMatrixValues = activeWallpaperColorMatrix
-            )
+        val previewBmp = wallpaperBitmap
+        val nextPalette = if (previewBmp != null && !previewBmp.isRecycled) {
+            withContext(Dispatchers.Default) {
+                WallpaperPaletteExtractor.extract(
+                    context = context,
+                    wallpaperBitmap = previewBmp,
+                    colorMatrixValues = activeWallpaperColorMatrix
+                )
+            }
+        } else {
+            val sampledBmp = withContext(Dispatchers.IO) {
+                WallpaperPaletteExtractor.loadPaletteBitmap(
+                    context = context,
+                    activeWallpaperPath = activeWallpaperPath,
+                    activeWallpaperIsVideo = activeWallpaperIsVideo,
+                    onFetchSystemWallpaperFile = onFetchSystemWallpaperFile
+                )
+            }
+            try {
+                withContext(Dispatchers.Default) {
+                    WallpaperPaletteExtractor.extract(
+                        context = context,
+                        wallpaperBitmap = sampledBmp,
+                        colorMatrixValues = activeWallpaperColorMatrix
+                    )
+                }
+            } finally {
+                sampledBmp?.takeUnless { it.isRecycled }?.recycle()
+            }
         }
+        wallpaperPalette = nextPalette
     }
     val useLiveSystemWallpaper = wallpaperBitmap == null && backdropLoadDone
     LaunchedEffect(useLiveSystemWallpaper) {
@@ -444,9 +520,18 @@ fun WidgetStudioScreen(
         }
         previewBitmap = next
     }
-    LaunchedEffect(bundle.id, studioMode, builderState.preset, config.toggleStates, renderTick) {
+    LaunchedEffect(
+        bundle.id,
+        studioMode,
+        builderState.preset,
+        config.toggleStates,
+        renderTick,
+        previewQuickStyleInBuild,
+        draftOverride
+    ) {
         if (studioMode != StudioMode.BUILD) return@LaunchedEffect
         val p = builderState.preset
+        val activeBuildOverride = if (previewQuickStyleInBuild) draftOverride else WidgetStyleOverride()
         val next = withContext(Dispatchers.Default) {
             val aspect = (p.canvas.width.coerceAtLeast(1f) / p.canvas.height.coerceAtLeast(1f))
                 .coerceIn(0.45f, 4.2f)
@@ -458,7 +543,7 @@ fun WidgetStudioScreen(
                 targetWidthPx = targetW,
                 targetHeightPx = targetH,
                 toggleStates = config.toggleStates,
-                styleOverride = WidgetStyleOverride(),
+                styleOverride = activeBuildOverride,
                 fillTargetBounds = false,
                 useCachedSnapshot = true
             )
@@ -589,6 +674,11 @@ fun WidgetStudioScreen(
             repository.saveStyleOverride(bundle.id, draftOverride)
         }
 
+        if (ok) {
+            preBakePreset = null
+            preBakeOverride = null
+        }
+
         if (ok && showBanner) {
             val msg = when {
                 hadPresetChanges && pinnedCount > 0 -> "Saved widget & updated pinned"
@@ -609,15 +699,24 @@ fun WidgetStudioScreen(
 
     val runAutoMatch: () -> Unit = {
         haptics.confirm()
+        val hasBorderEnabled = (draftOverride.borderWidthDp ?: 0f) > 0.05f ||
+            !draftOverride.borderColorHex.isNullOrBlank()
         draftOverride = draftOverride.copy(
             surfaceTintHex = wallpaperPalette.surfaceTints.firstOrNull()?.hex ?: draftOverride.surfaceTintHex,
             accentHex = wallpaperPalette.accents.firstOrNull()?.hex ?: draftOverride.accentHex,
             textColorHex = wallpaperPalette.textColors.firstOrNull()?.hex ?: draftOverride.textColorHex,
-            borderColorHex = wallpaperPalette.borderColors.firstOrNull()?.hex ?: draftOverride.borderColorHex,
-            borderWidthDp = draftOverride.borderWidthDp ?: 1.2f,
-            borderOpacity = if (draftOverride.borderWidthDp == null && draftOverride.borderColorHex == null) 0.32f else draftOverride.borderOpacity
+            borderColorHex = if (hasBorderEnabled) {
+                wallpaperPalette.borderColors.firstOrNull()?.hex ?: draftOverride.borderColorHex
+            } else {
+                draftOverride.borderColorHex
+            }
         )
-        onBanner("Matched palette to active wallpaper", AetherBannerTone.SUCCESS)
+        val bannerText = when (wallpaperPalette.tone) {
+            WallpaperPaletteTone.MONOCHROME -> "Matched monochrome palette"
+            WallpaperPaletteTone.NEUTRAL_ACCENT -> "Matched neutral palette with accent"
+            WallpaperPaletteTone.COLORFUL -> "Matched palette to active wallpaper"
+        }
+        onBanner(bannerText, AetherBannerTone.SUCCESS)
     }
 
     Box(
@@ -762,6 +861,12 @@ fun WidgetStudioScreen(
                             onUndo = {
                                 haptics.tick()
                                 builderState.undo()
+                                if (preBakePreset != null && preBakeOverride != null && builderState.preset == preBakePreset) {
+                                    draftOverride = preBakeOverride!!
+                                    preBakePreset = null
+                                    preBakeOverride = null
+                                    onBanner("Restored Quick Style override", AetherBannerTone.INFO)
+                                }
                             },
                             onRedo = {
                                 haptics.tick()
@@ -787,6 +892,46 @@ fun WidgetStudioScreen(
 
                 if (studioMode == StudioMode.BUILD) {
                     if (inspectorDetent != InspectorDetent.PEEK) {
+                        if (draftOverride.hasAnyVisualOverride()) {
+                            QuickStyleActiveStrip(
+                                isPreviewing = previewQuickStyleInBuild,
+                                canBake = draftOverride.hasBakeableVisualOverride(),
+                                onTogglePreview = {
+                                    val next = !previewQuickStyleInBuild
+                                    haptics.toggle(next)
+                                    previewQuickStyleInBuild = next
+                                },
+                                onBake = {
+                                    haptics.confirm()
+                                    val snapshotPreset = builderState.preset
+                                    val snapshotOverride = draftOverride
+                                    scope.launch {
+                                        val bakeResult = withContext(Dispatchers.IO) {
+                                            QuickStyleBaker.bake(
+                                                preset = snapshotPreset,
+                                                styleOverride = snapshotOverride,
+                                                bundleDir = File(bundle.bundleDirPath)
+                                            )
+                                        }
+                                        preBakePreset = snapshotPreset
+                                        preBakeOverride = snapshotOverride
+                                        builderState.replacePresetUndoable(bakeResult.preset)
+                                        draftOverride = bakeResult.remainingOverride
+                                        previewQuickStyleInBuild = false
+                                        renderTick++
+                                        val keptNote = bakeResult.keptInQuickStyle
+                                            .takeIf { it.isNotEmpty() }
+                                            ?.joinToString("/")
+                                        val msg = if (keptNote != null) {
+                                            "Baked · $keptNote kept in Quick Style"
+                                        } else {
+                                            "Baked Quick Style to layers"
+                                        }
+                                        onBanner(msg, AetherBannerTone.SUCCESS)
+                                    }
+                                }
+                            )
+                        }
                         StudioSegmentedBar(
                             tabs = BuilderTab.entries,
                             selected = activeBuilderTab,
@@ -2350,8 +2495,10 @@ private fun WidgetJsonEditorOverlay(
     var liveBitmap by remember { mutableStateOf<Bitmap?>(null) }
     var isSaving by remember { mutableStateOf(false) }
     var showRevertConfirm by remember { mutableStateOf(false) }
+    var previewStyled by remember { mutableStateOf(false) }
+    val hasVisualOverride = remember(styleOverride) { styleOverride.hasAnyVisualOverride() }
 
-    LaunchedEffect(jsonDraft, styleOverride, toggleStates, slotAspect) {
+    LaunchedEffect(jsonDraft, styleOverride, toggleStates, slotAspect, previewStyled) {
         delay(220L)
         val result = withContext(Dispatchers.Default) {
             runCatching { PresetJson.decodeWithRepair(jsonDraft) }
@@ -2370,7 +2517,7 @@ private fun WidgetJsonEditorOverlay(
                     targetWidthPx = targetW,
                     targetHeightPx = targetH,
                     toggleStates = toggleStates,
-                    styleOverride = styleOverride,
+                    styleOverride = if (previewStyled) styleOverride else WidgetStyleOverride(),
                     fillTargetBounds = false,
                     useCachedSnapshot = true
                 )
@@ -2489,6 +2636,36 @@ private fun WidgetJsonEditorOverlay(
                         .fillMaxSize()
                         .padding(horizontal = 24.dp, vertical = 14.dp)
                 )
+            }
+            if (hasVisualOverride) {
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(horizontal = if (useLiveSystemWallpaper) 24.dp else 10.dp, vertical = 10.dp)
+                        .clip(CircleShape)
+                        .background(Color(0xD9161619))
+                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                        .tactileClick(pressedScale = 0.94f) {
+                            haptics.toggle(!previewStyled)
+                            previewStyled = !previewStyled
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = if (previewStyled) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                        tint = if (previewStyled) AetherColors.Accent else AetherColors.LabelSecondary,
+                        modifier = Modifier.size(12.dp)
+                    )
+                    BasicText(
+                        text = if (previewStyled) "Styled" else "Raw",
+                        style = AetherTypography.TabLabel.copy(
+                            color = if (previewStyled) AetherColors.Accent else AetherColors.LabelSecondary,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                }
             }
         }
 
@@ -2652,6 +2829,82 @@ private fun EditorActionPill(
 }
 
 @Composable
+private fun QuickStyleActiveStrip(
+    isPreviewing: Boolean,
+    canBake: Boolean,
+    onTogglePreview: () -> Unit,
+    onBake: () -> Unit
+) {
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(AetherColors.SurfaceSecondary)
+            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
+            .padding(horizontal = 11.dp, vertical = 7.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        Row(
+            modifier = Modifier.weight(1f),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            AetherIcon(
+                imageVector = Icons.Rounded.AutoAwesome,
+                tint = if (isPreviewing) AetherColors.Accent else AetherColors.LabelSecondary,
+                modifier = Modifier.size(13.dp)
+            )
+            BasicText(
+                text = if (isPreviewing) "Previewing Quick Style" else "Quick Style active · Raw",
+                style = AetherTypography.TabLabel.copy(
+                    color = if (isPreviewing) AetherColors.LabelPrimary else AetherColors.LabelSecondary,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+        }
+
+        Row(
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            Box(
+                modifier = Modifier
+                    .size(28.dp)
+                    .clip(CircleShape)
+                    .background(if (isPreviewing) AetherColors.Accent.copy(alpha = 0.18f) else AetherColors.SurfaceTertiary)
+                    .tactileClick(pressedScale = 0.92f, onClick = onTogglePreview),
+                contentAlignment = Alignment.Center
+            ) {
+                AetherIcon(
+                    imageVector = if (isPreviewing) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                    tint = if (isPreviewing) AetherColors.Accent else AetherColors.LabelPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+            }
+            if (canBake) {
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(AetherColors.Accent)
+                        .tactileClick(pressedScale = 0.94f, onClick = onBake)
+                        .padding(horizontal = 11.dp, vertical = 5.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "Bake",
+                        style = AetherTypography.TabLabel.copy(
+                            color = AetherColors.OnAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun WallpaperAutoMatchCard(
     palette: WallpaperColorPalette,
     onAutoMatch: () -> Unit
@@ -2663,6 +2916,16 @@ private fun WallpaperAutoMatchCard(
             palette.textColors.firstOrNull()?.color,
             palette.borderColors.firstOrNull()?.color
         )
+    }
+    val metaLabel = remember(palette.source, palette.tone) {
+        when {
+            palette.source == WallpaperPaletteSource.SYSTEM_FALLBACK &&
+                palette.tone == WallpaperPaletteTone.MONOCHROME -> "Monochrome · System"
+            palette.source == WallpaperPaletteSource.SYSTEM_FALLBACK -> "System fallback"
+            palette.tone == WallpaperPaletteTone.MONOCHROME -> "Monochrome"
+            palette.tone == WallpaperPaletteTone.NEUTRAL_ACCENT -> "Neutral + Accent"
+            else -> "Sampled"
+        }
     }
     Row(
         modifier = Modifier
@@ -2682,16 +2945,28 @@ private fun WallpaperAutoMatchCard(
                     fontWeight = FontWeight.SemiBold
                 )
             )
-            Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
-                previewDots.forEach { dotCol ->
-                    Box(
-                        modifier = Modifier
-                            .size(13.dp)
-                            .clip(CircleShape)
-                            .background(dotCol)
-                            .border(0.5.dp, Color(0x40FFFFFF), CircleShape)
-                    )
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(horizontalArrangement = Arrangement.spacedBy(5.dp)) {
+                    previewDots.forEach { dotCol ->
+                        Box(
+                            modifier = Modifier
+                                .size(13.dp)
+                                .clip(CircleShape)
+                                .background(dotCol)
+                                .border(0.5.dp, Color(0x40FFFFFF), CircleShape)
+                        )
+                    }
                 }
+                BasicText(
+                    text = metaLabel,
+                    style = AetherTypography.TabLabel.copy(
+                        color = AetherColors.LabelSecondary,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
             }
         }
 
@@ -3340,66 +3615,4 @@ private fun normalizeHex(input: String): String? {
     if (trimmed.length != 6 && trimmed.length != 8) return null
     if (!trimmed.all { it in '0'..'9' || it in 'A'..'F' || it in 'a'..'f' }) return null
     return "#${trimmed.uppercase()}"
-}
-
-private fun loadSystemWallpaperBitmap(context: Context): Bitmap? {
-    return runCatching {
-        val wm = WallpaperManager.getInstance(context.applicationContext)
-        // If a live wallpaper is active (e.g. HyperOS Super Wallpaper), return null so FLAG_SHOW_WALLPAPER renders it live
-        if (wm.wallpaperInfo != null) return@runCatching null
-        val drawable = wm.drawable ?: return@runCatching null
-        val maxDim = 1080
-        if (drawable is BitmapDrawable) {
-            val src = drawable.bitmap ?: return@runCatching null
-            if (src.isRecycled) return@runCatching null
-            val w = src.width.coerceAtLeast(1)
-            val h = src.height.coerceAtLeast(1)
-            val scale = if (maxOf(w, h) > maxDim) maxDim.toFloat() / maxOf(w, h).toFloat() else 1f
-            val outW = (w * scale).roundToInt().coerceAtLeast(1)
-            val outH = (h * scale).roundToInt().coerceAtLeast(1)
-            if (outW == w && outH == h) {
-                src.copy(Bitmap.Config.ARGB_8888, false)
-            } else {
-                Bitmap.createScaledBitmap(src, outW, outH, true)
-            }
-        } else {
-            val rawW = drawable.intrinsicWidth.takeIf { it > 0 } ?: 720
-            val rawH = drawable.intrinsicHeight.takeIf { it > 0 } ?: 1280
-            val scale = if (maxOf(rawW, rawH) > maxDim) maxDim.toFloat() / maxOf(rawW, rawH).toFloat() else 1f
-            val outW = (rawW * scale).roundToInt().coerceAtLeast(1)
-            val outH = (rawH * scale).roundToInt().coerceAtLeast(1)
-            Bitmap.createBitmap(outW, outH, Bitmap.Config.ARGB_8888).also { created ->
-                val canvas = AndroidCanvas(created)
-                drawable.setBounds(0, 0, outW, outH)
-                drawable.draw(canvas)
-            }
-        }
-    }.getOrNull()
-}
-
-private fun loadPhotoBackdrop(file: File): Bitmap? {
-    return runCatching {
-        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        BitmapFactory.decodeFile(file.absolutePath, bounds)
-        val maxDim = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
-        var sample = 1
-        while (maxDim / sample > 1280) {
-            sample *= 2
-        }
-        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
-        BitmapFactory.decodeFile(file.absolutePath, opts)
-    }.getOrNull()
-}
-
-private fun loadVideoBackdropFrame(file: File): Bitmap? {
-    val retriever = MediaMetadataRetriever()
-    return try {
-        retriever.setDataSource(file.absolutePath)
-        retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-            ?: retriever.getFrameAtTime(0L)
-    } catch (_: Throwable) {
-        null
-    } finally {
-        runCatching { retriever.release() }
-    }
 }

@@ -91,7 +91,18 @@ class ThemeRepository(
             val displayName = queryDisplayName(uri) ?: "$id.mtz"
             appContext.contentResolver.openInputStream(uri)?.use { input ->
                 FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output, bufferSize = 32 * 1024)
+                    val buffer = ByteArray(32 * 1024)
+                    var total = 0L
+                    while (true) {
+                        val read = input.read(buffer)
+                        if (read == -1) break
+                        total += read
+                        if (total > MAX_MTZ_BYTES) {
+                            error("Theme file exceeds 250 MB limit")
+                        }
+                        output.write(buffer, 0, read)
+                    }
+                    output.flush()
                 }
             } ?: error("Cannot open selected .mtz file")
 
@@ -371,6 +382,7 @@ class ThemeRepository(
 
     companion object {
         private const val NO_PREVIEW_MARKER = ".no_preview"
+        private const val MAX_MTZ_BYTES = 250L * 1024L * 1024L
         private val KEY_THEMES = stringPreferencesKey("themes_packages_v1")
         private val KEY_CONFIG = stringPreferencesKey("themes_config_v1")
     }

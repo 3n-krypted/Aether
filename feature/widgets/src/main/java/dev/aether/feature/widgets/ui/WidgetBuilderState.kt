@@ -333,6 +333,12 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         }
     }
 
+    fun replacePresetUndoable(newPreset: WidgetPreset) {
+        commitMutation {
+            preset = newPreset
+        }
+    }
+
     fun syncFromExternal(newPreset: WidgetPreset, resetDirty: Boolean = true) {
         inTransaction = false
         transactionStartSnapshot = null

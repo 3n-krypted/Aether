@@ -117,6 +117,52 @@ data class WidgetStyleOverride(
     fun hasCustomBorder(): Boolean =
         borderWidthDp != null || !borderColorHex.isNullOrBlank() || borderOpacity < 0.995f
 
+    /** True when at least one visual override can be flattened directly into preset.json layers/canvas. */
+    fun hasBakeableVisualOverride(): Boolean =
+        surfacePreset == WidgetSurfacePreset.AMOLED ||
+            !surfaceTintHex.isNullOrBlank() ||
+            backgroundOpacity < 0.995f ||
+            !accentHex.isNullOrBlank() ||
+            cornerRadius != null ||
+            hasCustomBorder() ||
+            (fontPreset != WidgetFontPreset.DEFAULT &&
+                (fontPreset != WidgetFontPreset.CUSTOM || !customFontPath.isNullOrBlank())) ||
+            !textColorHex.isNullOrBlank() ||
+            textOpacity < 0.995f ||
+            textShadowPreset != WidgetTextShadowPreset.DEFAULT ||
+            abs(letterSpacingDelta) >= 0.002f
+
+    /** True when any visual style override differs from preset defaults (bakeable or Quick-Style-only). */
+    fun hasAnyVisualOverride(): Boolean =
+        hasBakeableVisualOverride() ||
+            surfacePreset != WidgetSurfacePreset.DEFAULT ||
+            textCasePreset != WidgetTextCasePreset.DEFAULT ||
+            secondaryTextDim < 0.995f ||
+            textContrast !in 0.99f..1.01f
+
+    /** Clears visual fields that QuickStyleBaker writes into preset.json, preserving layout/tap/procedural effects. */
+    fun clearBakedVisuals(): WidgetStyleOverride = copy(
+        surfacePreset = if (surfacePreset == WidgetSurfacePreset.AMOLED) WidgetSurfacePreset.DEFAULT else surfacePreset,
+        surfaceTintHex = null,
+        backgroundOpacity = 1f,
+        accentHex = null,
+        cornerRadius = null,
+        borderWidthDp = null,
+        borderColorHex = null,
+        borderOpacity = 1f,
+        fontPreset = if (fontPreset != WidgetFontPreset.CUSTOM || !customFontPath.isNullOrBlank()) {
+            WidgetFontPreset.DEFAULT
+        } else {
+            fontPreset
+        },
+        customFontPath = if (fontPreset == WidgetFontPreset.CUSTOM && !customFontPath.isNullOrBlank()) null else customFontPath,
+        customFontName = if (fontPreset == WidgetFontPreset.CUSTOM && !customFontPath.isNullOrBlank()) null else customFontName,
+        textColorHex = null,
+        textOpacity = 1f,
+        textShadowPreset = WidgetTextShadowPreset.DEFAULT,
+        letterSpacingDelta = 0f
+    )
+
     /**
      * Copies visual styling (surface, border, colors, typography, clock format) while preserving
      * this widget's own layout placement, scale, and tap actions.

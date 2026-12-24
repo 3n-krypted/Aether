@@ -6,8 +6,10 @@ import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.net.Uri
 import android.os.Build
 import android.os.PowerManager
+import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
 import androidx.work.ExistingPeriodicWorkPolicy
@@ -61,6 +63,25 @@ object WidgetUpdateScheduler {
         )
     }
 
+    fun canScheduleExactAlarms(context: Context): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return true
+        val alarmManager = context.applicationContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
+            ?: return false
+        return runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
+    }
+
+    fun openExactAlarmSettings(context: Context) {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) return
+        val pkgUri = Uri.parse("package:${context.packageName}")
+        val exactIntent = Intent(Settings.ACTION_REQUEST_SCHEDULE_EXACT_ALARM, pkgUri)
+            .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        runCatching { context.startActivity(exactIntent) }.onFailure {
+            val fallback = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, pkgUri)
+                .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+            runCatching { context.startActivity(fallback) }
+        }
+    }
+
     fun syncMinuteAlarm(context: Context, enabled: Boolean) {
         val appContext = context.applicationContext
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
@@ -73,11 +94,7 @@ object WidgetUpdateScheduler {
 
         val now = System.currentTimeMillis()
         val nextMinuteMs = ((now / 60_000L) + 1L) * 60_000L + 150L
-        val canExact = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-            runCatching { alarmManager.canScheduleExactAlarms() }.getOrDefault(false)
-        } else {
-            true
-        }
+        val canExact = canScheduleExactAlarms(appContext)
 
         runCatching {
             if (canExact) {

@@ -783,20 +783,24 @@ class ThemeStagingEngine(
         removeAllAetherInstalled: Boolean,
         removeTitleMatch: String? = null
     ): Int {
-        // 1. Always delete legacy broken Aether entries (990*, aether_*, empty v1 folders)
+        // 1. Delete legacy Aether-owned entries (aether_* prefix, or 990* ONLY when tagged with INSTALLER_TAG)
         val legacyCmd =
             "if [ -d ${shellQuote(dataRoot)} ]; then " +
                 "rm -rf ${shellQuote("$dataRoot/meta")}/*/aether_*.mrm " +
                 "${shellQuote("$dataRoot/content")}/*/aether_* " +
                 "${shellQuote("$dataRoot/rights")}/*/aether_*.mra " +
-                "${shellQuote("$dataRoot/preview")}/*/aether_* " +
-                "${shellQuote("$dataRoot/meta")}/*/990*.mrm " +
-                "${shellQuote("$dataRoot/content")}/*/990* " +
-                "${shellQuote("$dataRoot/rights")}/*/990*.mra " +
-                "${shellQuote("$dataRoot/preview")}/*/990* " +
-                "${shellQuote("$dataRoot/rights/icons")} " +
-                "${shellQuote("$dataRoot/rights/lockscreen")} " +
-                "${shellQuote("$dataRoot/rights/wallpaper")} 2>/dev/null; " +
+                "${shellQuote("$dataRoot/preview")}/*/aether_* 2>/dev/null; " +
+                "for f in ${shellQuote("$dataRoot/meta")}/*/990*.mrm; do " +
+                "[ -f \"\$f\" ] || continue; " +
+                "if grep -q ${shellQuote(INSTALLER_TAG)} \"\$f\" 2>/dev/null; then " +
+                "base=\$(basename \"\$f\" .mrm); " +
+                "sub=\$(basename \"\$(dirname \"\$f\")\"); " +
+                "rm -rf \"\$f\" " +
+                "${shellQuote("$dataRoot/content")}/\"\$sub\"/\"\$base\"* " +
+                "${shellQuote("$dataRoot/rights")}/\"\$sub\"/\"\$base\".mra " +
+                "${shellQuote("$dataRoot/preview")}/\"\$sub\"/\"\$base\"* 2>/dev/null; " +
+                "fi; " +
+                "done; " +
                 "fi; true"
         shizuku.execShell(legacyCmd)
 

@@ -2,6 +2,8 @@ package dev.aether.app.update
 
 import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
+import android.content.pm.SigningInfo
 import android.net.Uri
 import android.provider.Settings
 import androidx.core.content.FileProvider
@@ -319,25 +321,42 @@ class AppUpdateManager(
                 )
             }
 
-            if (!release.sha256Url.isNullOrBlank()) {
-                _state.value = UpdateUiState.Verifying(release)
-                val expectedSha = fetchExpectedSha256(release.sha256Url)
-                if (expectedSha == null) {
-                    partFile.delete()
-                    _state.value = UpdateUiState.Available(
-                        release = release,
-                        errorMessage = "Could not fetch SHA-256 checksum file."
-                    )
-                    return@withContext
-                }
-                if (!expectedSha.equals(sha256Hex, ignoreCase = true)) {
-                    partFile.delete()
-                    _state.value = UpdateUiState.Available(
-                        release = release,
-                        errorMessage = "Checksum mismatch. Download deleted for safety."
-                    )
-                    return@withContext
-                }
+            if (release.sha256Url.isNullOrBlank()) {
+                partFile.delete()
+                _state.value = UpdateUiState.Available(
+                    release = release,
+                    errorMessage = "Release is missing SHA-256 checksum file. Update blocked for safety."
+                )
+                return@withContext
+            }
+
+            _state.value = UpdateUiState.Verifying(release)
+            val expectedSha = fetchExpectedSha256(release.sha256Url)
+            if (expectedSha == null) {
+                partFile.delete()
+                _state.value = UpdateUiState.Available(
+                    release = release,
+                    errorMessage = "Could not fetch SHA-256 checksum file."
+                )
+                return@withContext
+            }
+            if (!expectedSha.equals(sha256Hex, ignoreCase = true)) {
+                partFile.delete()
+                _state.value = UpdateUiState.Available(
+                    release = release,
+                    errorMessage = "Checksum mismatch. Download deleted for safety."
+                )
+                return@withContext
+            }
+
+            val pkgSigError = verifyApkIdentityAndSignature(partFile)
+            if (pkgSigError != null) {
+                partFile.delete()
+                _state.value = UpdateUiState.Available(
+                    release = release,
+                    errorMessage = pkgSigError
+                )
+                return@withContext
             }
 
             if (!partFile.renameTo(finalFile)) {
@@ -365,6 +384,17 @@ class AppUpdateManager(
             _state.value = UpdateUiState.Available(
                 release = release,
                 errorMessage = "Downloaded APK is missing. Please retry."
+            )
+            return@withContext
+        }
+
+        val identityError = verifyApkIdentityAndSignature(apkFile)
+        if (identityError != null) {
+            runCatching { apkFile.delete() }
+            verifiedApkFile = null
+            _state.value = UpdateUiState.Available(
+                release = release,
+                errorMessage = identityError
             )
             return@withContext
         }
@@ -423,6 +453,46 @@ class AppUpdateManager(
                 cachedApkPath = apkFile.absolutePath
             )
         }
+    }
+
+    private fun verifyApkIdentityAndSignature(apkFile: File): String? {
+        val pm = appContext.packageManager
+        val archiveInfo = runCatching {
+            @Suppress("DEPRECATION")
+            pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
+        }.getOrNull() ?: return "Downloaded APK is corrupted or unreadable."
+
+        if (archiveInfo.packageName != appContext.packageName) {
+            return "Update package (${archiveInfo.packageName}) does not match Aether."
+        }
+
+        val installedInfo = runCatching {
+            pm.getPackageInfo(appContext.packageName, PackageManager.GET_SIGNING_CERTIFICATES)
+        }.getOrNull() ?: return "Could not verify installed Aether signature."
+
+        val installedDigests = extractSignerDigests(installedInfo.signingInfo)
+        val archiveDigests = extractSignerDigests(archiveInfo.signingInfo)
+        if (installedDigests.isEmpty() || archiveDigests.isEmpty()) {
+            return "Update signature metadata is missing. Update blocked for safety."
+        }
+        if (installedDigests.intersect(archiveDigests).isEmpty()) {
+            return "Update signature does not match installed Aether build."
+        }
+        return null
+    }
+
+    private fun extractSignerDigests(signingInfo: SigningInfo?): Set<String> {
+        if (signingInfo == null) return emptySet()
+        val sigs = if (signingInfo.hasMultipleSigners()) {
+            signingInfo.apkContentsSigners
+        } else {
+            signingInfo.signingCertificateHistory
+        } ?: return emptySet()
+
+        return sigs.map { sig ->
+            val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
+            digest.joinToString("") { "%02x".format(it) }
+        }.toSet()
     }
 
     private suspend fun tryInstallViaShizuku(apkFile: File): Boolean = withContext(Dispatchers.IO) {

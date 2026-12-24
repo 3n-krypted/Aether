@@ -48,6 +48,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
 import java.io.InputStream
@@ -131,11 +132,10 @@ class WidgetRepository(
         runCatching {
             val displayName = queryDisplayName(uri)
             val bytes = appContext.contentResolver.openInputStream(uri)?.use { stream ->
-                stream.readBytes()
+                readBytesLimited(stream, MAX_IMPORT_BYTES)
             } ?: error("Cannot open selected widget file")
 
             if (bytes.isEmpty()) error("Selected file is empty")
-            if (bytes.size > MAX_IMPORT_BYTES) error("File exceeds 40 MB limit")
 
             if (isZipHeader(bytes)) {
                 importZipStreamWithReport(ByteArrayInputStream(bytes), displayName).getOrThrow()
@@ -227,7 +227,7 @@ class WidgetRepository(
                     runCatching { PresetJson.prettyPrint(cleaned) }
                         .getOrElse { PresetJson.prettySerializer.encodeToString(preset) }
                 }
-                File(bundleDir, "preset.json").writeText(formatted, Charsets.UTF_8)
+                writeTextAtomic(File(bundleDir, "preset.json"), formatted)
 
                 val record = WidgetBundleRecord(
                     id = id,
@@ -267,7 +267,7 @@ class WidgetRepository(
                     name = cleanName
                 )
                 val formatted = PresetJson.prettySerializer.encodeToString(finalPreset)
-                File(bundleDir, "preset.json").writeText(formatted, Charsets.UTF_8)
+                writeTextAtomic(File(bundleDir, "preset.json"), formatted)
 
                 val record = WidgetBundleRecord(
                     id = id,
@@ -451,7 +451,7 @@ class WidgetRepository(
 
             val presetFile = File(target.bundleDirPath, "preset.json")
             val toWrite = PresetJson.sanitizeJsonText(candidate)
-            presetFile.writeText(toWrite, Charsets.UTF_8)
+            writeTextAtomic(presetFile, toWrite)
             presetCache.remove(presetFile.absolutePath)
 
             val updated = target.copy(
@@ -626,7 +626,7 @@ class WidgetRepository(
                     } else {
                         rawPresetText
                     }
-                    canonicalPresetFile.writeText(outText, Charsets.UTF_8)
+                    writeTextAtomic(canonicalPresetFile, outText)
                 }
 
                 val missingAssets = countMissingStaticAssets(preset, bundleRoot)
@@ -727,7 +727,7 @@ class WidgetRepository(
                 if (presetFile.exists()) {
                     val raw = presetFile.readText(Charsets.UTF_8)
                     val updatedRaw = updateJsonTitleField(raw, trimmed)
-                    presetFile.writeText(updatedRaw, Charsets.UTF_8)
+                    writeTextAtomic(presetFile, updatedRaw)
                     presetCache.remove(presetFile.absolutePath)
                 }
 
@@ -757,7 +757,7 @@ class WidgetRepository(
                 val presetFile = File(destDir, "preset.json")
                 if (presetFile.exists()) {
                     val raw = presetFile.readText(Charsets.UTF_8)
-                    presetFile.writeText(updateJsonTitleField(raw, copyName), Charsets.UTF_8)
+                    writeTextAtomic(presetFile, updateJsonTitleField(raw, copyName))
                 }
 
                 val record = WidgetBundleRecord(
@@ -1085,6 +1085,44 @@ class WidgetRepository(
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
         }.getOrNull()
+    }
+
+    private fun readBytesLimited(input: InputStream, maxBytes: Int): ByteArray {
+        val out = ByteArrayOutputStream()
+        val buffer = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buffer)
+            if (read == -1) break
+            total += read
+            if (total > maxBytes) {
+                error("File exceeds ${maxBytes / (1024 * 1024)} MB limit")
+            }
+            out.write(buffer, 0, read)
+        }
+        return out.toByteArray()
+    }
+
+    private fun writeTextAtomic(target: File, content: String) {
+        val parent = target.parentFile
+        if (parent != null && !parent.exists()) {
+            parent.mkdirs()
+        }
+        val tmpFile = File(parent ?: File("."), ".${target.name}.${UUID.randomUUID()}.tmp")
+        try {
+            FileOutputStream(tmpFile).use { out ->
+                out.write(content.toByteArray(Charsets.UTF_8))
+                out.flush()
+                runCatching { out.fd.sync() }
+            }
+            if (!tmpFile.renameTo(target)) {
+                tmpFile.copyTo(target, overwrite = true)
+                tmpFile.delete()
+            }
+        } catch (t: Throwable) {
+            runCatching { tmpFile.delete() }
+            throw t
+        }
     }
 
     private fun isZipHeader(bytes: ByteArray): Boolean {

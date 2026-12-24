@@ -31,6 +31,8 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
+import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.app.AppContainer
 import androidx.compose.runtime.DisposableEffect
@@ -93,8 +95,14 @@ fun AetherRoot(
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var showShizukuSheet by remember { mutableStateOf(false) }
     var previewWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
+    var lastPreviewWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
+    if (previewWallpaper != null) lastPreviewWallpaper = previewWallpaper
     var studioWidget by remember { mutableStateOf<WidgetBundleRecord?>(null) }
+    var lastStudioWidget by remember { mutableStateOf<WidgetBundleRecord?>(null) }
+    if (studioWidget != null) lastStudioWidget = studioWidget
     var mtzStudioTarget by remember { mutableStateOf<MtzStudioTarget?>(null) }
+    var lastMtzStudioTarget by remember { mutableStateOf<MtzStudioTarget?>(null) }
+    if (mtzStudioTarget != null) lastMtzStudioTarget = mtzStudioTarget
     var isSelectionModeActive by remember { mutableStateOf(false) }
     val wallpaperImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val widgetImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
@@ -365,7 +373,7 @@ fun AetherRoot(
                 animationSpec = AetherMotion.standardSpring()
             )
         ) {
-            previewWallpaper?.let { item ->
+            lastPreviewWallpaper?.let { item ->
                 WallpaperPreviewScreen(
                     item = item,
                     config = wallpaperConfig,
@@ -389,7 +397,8 @@ fun AetherRoot(
                 animationSpec = AetherMotion.standardSpring()
             )
         ) {
-            studioWidget?.let { bundle ->
+            lastStudioWidget?.let { bundle ->
+                val appContext = LocalContext.current.applicationContext
                 WidgetStudioScreen(
                     bundle = bundle,
                     repository = container.widgets,
@@ -406,6 +415,26 @@ fun AetherRoot(
                     onRevealSystemWallpaperChange = { show ->
                         revealSystemWallpaper = show
                         onRevealSystemWallpaperChange(show)
+                    },
+                    wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
+                    onFetchSystemWallpaperFile = {
+                        if (shizukuState !is ShizukuState.Connected) return@WidgetStudioScreen null
+                        val cacheRoot = appContext.externalCacheDir ?: return@WidgetStudioScreen null
+                        val tmpOut = File(cacheRoot, "aether_wp_palette_tmp.img")
+                        val candidates = listOf(
+                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
+                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.png",
+                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpeg",
+                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp"
+                        )
+                        for (src in candidates) {
+                            val res = container.shizuku.copyFile(src, tmpOut.absolutePath)
+                            if (res.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
+                                return@WidgetStudioScreen tmpOut
+                            }
+                        }
+                        runCatching { tmpOut.delete() }
+                        null
                     }
                 )
             }
@@ -424,7 +453,7 @@ fun AetherRoot(
                 animationSpec = AetherMotion.standardSpring()
             )
         ) {
-            mtzStudioTarget?.let { target ->
+            lastMtzStudioTarget?.let { target ->
                 MtzStudioScreen(
                     sourceTheme = (target as? MtzStudioTarget.Edit)?.theme,
                     repository = container.themes,
