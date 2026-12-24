@@ -3,6 +3,7 @@ package dev.aether.app.update
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
+import android.content.pm.Signature
 import android.content.pm.SigningInfo
 import android.net.Uri
 import android.provider.Settings
@@ -29,12 +30,16 @@ import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.Json
 import java.io.BufferedInputStream
+import java.io.ByteArrayInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.security.MessageDigest
+import java.security.cert.CertificateFactory
+import java.security.cert.X509Certificate
+import javax.security.auth.x500.X500Principal
 
 class AppUpdateManager(
     context: Context,
@@ -286,6 +291,14 @@ class AppUpdateManager(
         val finalFile = File(updatesDir, safeName)
 
         try {
+            if (release.sha256Url.isNullOrBlank()) {
+                _state.value = UpdateUiState.Available(
+                    release = release,
+                    errorMessage = "Release is missing SHA-256 checksum file. Update blocked for safety."
+                )
+                return@withContext
+            }
+
             // Remove older APKs before downloading the new one
             updatesDir.listFiles()?.forEach { file ->
                 if (file.isFile && file.name != safeName && (file.name.endsWith(".apk") || file.name.endsWith(".part"))) {
@@ -321,15 +334,6 @@ class AppUpdateManager(
                 )
             }
 
-            if (release.sha256Url.isNullOrBlank()) {
-                partFile.delete()
-                _state.value = UpdateUiState.Available(
-                    release = release,
-                    errorMessage = "Release is missing SHA-256 checksum file. Update blocked for safety."
-                )
-                return@withContext
-            }
-
             _state.value = UpdateUiState.Verifying(release)
             val expectedSha = fetchExpectedSha256(release.sha256Url)
             if (expectedSha == null) {
@@ -352,6 +356,7 @@ class AppUpdateManager(
             val pkgSigError = verifyApkIdentityAndSignature(partFile)
             if (pkgSigError != null) {
                 partFile.delete()
+                verifiedApkFile = null
                 _state.value = UpdateUiState.Available(
                     release = release,
                     errorMessage = pkgSigError
@@ -476,20 +481,53 @@ class AppUpdateManager(
             return "Update signature metadata is missing. Update blocked for safety."
         }
         if (installedDigests.intersect(archiveDigests).isEmpty()) {
-            return "Update signature does not match installed Aether build."
+            return buildSignatureMismatchMessage(installedInfo.signingInfo, archiveInfo.signingInfo)
         }
         return null
     }
 
-    private fun extractSignerDigests(signingInfo: SigningInfo?): Set<String> {
-        if (signingInfo == null) return emptySet()
+    private fun buildSignatureMismatchMessage(
+        installed: SigningInfo?,
+        archive: SigningInfo?
+    ): String {
+        val installedIsDebug = isDebugSigned(installed)
+        val archiveIsDebug = isDebugSigned(archive)
+        return when {
+            installedIsDebug && !archiveIsDebug ->
+                "Installed Aether uses a Debug signature, which cannot receive GitHub OTA updates. Back up your data, uninstall Aether once, and install the official release APK."
+            !installedIsDebug && archiveIsDebug ->
+                "Downloaded update uses a Debug signature and was blocked for safety."
+            else ->
+                "Update signature does not match installed Aether build. Update blocked for safety."
+        }
+    }
+
+    private fun isDebugSigned(signingInfo: SigningInfo?): Boolean {
+        val sigs = signingInfo?.apkContentsSigners?.takeIf { it.isNotEmpty() }
+            ?: extractSigners(signingInfo)
+        if (sigs.isEmpty()) return false
+        val factory = runCatching { CertificateFactory.getInstance("X.509") }.getOrNull() ?: return false
+        return sigs.any { sig ->
+            runCatching {
+                val cert = factory.generateCertificate(ByteArrayInputStream(sig.toByteArray())) as? X509Certificate
+                val rfc2253 = cert?.subjectX500Principal?.getName(X500Principal.RFC2253).orEmpty()
+                DEBUG_CN_REGEX.containsMatchIn(rfc2253)
+            }.getOrDefault(false)
+        }
+    }
+
+    private fun extractSigners(signingInfo: SigningInfo?): Array<Signature> {
+        if (signingInfo == null) return emptyArray()
         val sigs = if (signingInfo.hasMultipleSigners()) {
             signingInfo.apkContentsSigners
         } else {
             signingInfo.signingCertificateHistory
-        } ?: return emptySet()
+        }
+        return sigs ?: emptyArray()
+    }
 
-        return sigs.map { sig ->
+    private fun extractSignerDigests(signingInfo: SigningInfo?): Set<String> {
+        return extractSigners(signingInfo).map { sig ->
             val digest = MessageDigest.getInstance("SHA-256").digest(sig.toByteArray())
             digest.joinToString("") { "%02x".format(it) }
         }.toSet()
@@ -511,16 +549,28 @@ class AppUpdateManager(
 
             val qStaged = shellQuote(stagedFile.absolutePath)
             val qTmp = shellQuote(tmpPath)
+            val relaunchCmd = shellQuote("sleep 1; am start -n ${appContext.packageName}/.MainActivity")
 
-            // Stream into cmd package install; fallback to /data/local/tmp if needed
+            // Stream into cmd package install; fallback to /data/local/tmp only when stdin install fails
+            // (not on deterministic PM errors). Schedule detached relaunch in the same shell call so it
+            // does not race with Shizuku tearing down the user service after package replacement.
             val installScript = buildString {
                 append("OUT=$(cmd package install -r -S $sizeBytes < $qStaged 2>&1); RC=\$?; ")
                 append("if [ \$RC -ne 0 ] || ! printf '%s' \"\$OUT\" | grep -qi 'Success'; then ")
+                append("if ! printf '%s' \"\$OUT\" | grep -qiE 'Failure \\[(INSTALL_FAILED_|INSTALL_PARSE_FAILED_)'; then ")
                 append("cp -f $qStaged $qTmp && chmod 644 $qTmp && ")
                 append("OUT=$(pm install -r $qTmp 2>&1); RC=\$?; ")
                 append("rm -f $qTmp; ")
                 append("fi; ")
+                append("fi; ")
                 append("rm -f $qStaged; ")
+                append("if [ \$RC -eq 0 ] && printf '%s' \"\$OUT\" | grep -qi 'Success'; then ")
+                append("if command -v setsid >/dev/null 2>&1; then ")
+                append("setsid sh -c $relaunchCmd </dev/null >/dev/null 2>&1 & ")
+                append("else ")
+                append("(sleep 1; am start -n ${appContext.packageName}/.MainActivity) </dev/null >/dev/null 2>&1 & ")
+                append("fi; ")
+                append("fi; ")
                 append("printf '%s' \"\$OUT\"; ")
                 append("exit \$RC")
             }
@@ -532,10 +582,6 @@ class AppUpdateManager(
             if (ok) {
                 runCatching { apkFile.delete() }
                 verifiedApkFile = null
-                // Relaunch Aether shortly after package replacement completes
-                shizuku.execShell(
-                    "(sleep 1; am start -n ${appContext.packageName}/.MainActivity </dev/null >/dev/null 2>&1) &"
-                )
             }
             ok
         } catch (_: Throwable) {
@@ -738,6 +784,7 @@ class AppUpdateManager(
         private const val MAX_REDIRECTS = 5
 
         private val SHA256_REGEX = Regex("[0-9a-fA-F]{64}")
+        private val DEBUG_CN_REGEX = Regex("(?:^|,)\\s*CN=Android Debug\\s*(?:,|$)", RegexOption.IGNORE_CASE)
 
         private val KEY_LAST_CHECK_MILLIS = longPreferencesKey("ota_last_check_millis_v1")
         private val KEY_LAST_ETAG = stringPreferencesKey("ota_last_etag_v1")

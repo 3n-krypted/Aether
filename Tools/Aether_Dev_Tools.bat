@@ -360,21 +360,25 @@ if errorlevel 1 (
   goto MENU
 )
 if not exist "%CD%\output" mkdir "%CD%\output"
-if exist "%LOCALAPPDATA%\AetherBuild\app\outputs\apk\release\app-release-unsigned.apk" (
-  copy /y "%LOCALAPPDATA%\AetherBuild\app\outputs\apk\release\app-release-unsigned.apk" "%CD%\output\Aether-release-unsigned.apk" >nul
-  echo [OK] Release APK ready: %CD%\output\Aether-release-unsigned.apk
-  echo [INFO] Note: Sign with a keystore before installing release builds on Android.
-) else if exist "%LOCALAPPDATA%\AetherBuild\app\outputs\apk\release\app-release.apk" (
-  copy /y "%LOCALAPPDATA%\AetherBuild\app\outputs\apk\release\app-release.apk" "%CD%\output\Aether-release.apk" >nul
-  echo [OK] Signed Release APK ready: %CD%\output\Aether-release.apk
-) else if exist "%CD%\app\build\outputs\apk\release\app-release-unsigned.apk" (
-  copy /y "%CD%\app\build\outputs\apk\release\app-release-unsigned.apk" "%CD%\output\Aether-release-unsigned.apk" >nul
-  echo [OK] Release APK ready: %CD%\output\Aether-release-unsigned.apk
-  echo [INFO] Note: Sign with a keystore before installing release builds on Android.
-) else if exist "%CD%\app\build\outputs\apk\release\app-release.apk" (
-  copy /y "%CD%\app\build\outputs\apk\release\app-release.apk" "%CD%\output\Aether-release.apk" >nul
-  echo [OK] Signed Release APK ready: %CD%\output\Aether-release.apk
+set "REL_PICK="
+for /f "usebackq delims=" %%L in (`powershell -NoProfile -Command "$dirs=@(); if($env:LOCALAPPDATA){$dirs+=(Join-Path $env:LOCALAPPDATA 'AetherBuild\app\outputs\apk\release')}; $dirs+=(Join-Path (Get-Location).Path 'app\build\outputs\apk\release'); foreach($d in $dirs){ if(-not(Test-Path -LiteralPath $d)){continue}; $s=Join-Path $d 'app-release.apk'; $u=Join-Path $d 'app-release-unsigned.apk'; $hs=Test-Path -LiteralPath $s; $hu=Test-Path -LiteralPath $u; if($hs -and (-not $hu -or (Get-Item -LiteralPath $s).LastWriteTimeUtc -ge (Get-Item -LiteralPath $u).LastWriteTimeUtc)){ 'SIGNED|' + $s; break }; if($hu){ 'UNSIGNED|' + $u; break } }"`) do set "REL_PICK=%%L"
+if defined REL_PICK (
+  for /f "tokens=1,* delims=|" %%A in ("%REL_PICK%") do (
+    if "%%A"=="SIGNED" (
+      copy /y "%%B" "%CD%\output\Aether-release.apk" >nul
+      if exist "%CD%\output\Aether-release-unsigned.apk" del /f /q "%CD%\output\Aether-release-unsigned.apk" >nul
+      echo [OK] Signed Release APK ready: %CD%\output\Aether-release.apk
+    ) else (
+      copy /y "%%B" "%CD%\output\Aether-release-unsigned.apk" >nul
+      if exist "%CD%\output\Aether-release.apk" del /f /q "%CD%\output\Aether-release.apk" >nul
+      echo [OK] Release APK ready: %CD%\output\Aether-release-unsigned.apk
+      echo [INFO] Note: Sign with a keystore before installing release builds on Android.
+    )
+  )
+) else (
+  echo [WARNING] Build finished, but no release APK was found.
 )
+set "REL_PICK="
 echo.
 pause
 goto MENU

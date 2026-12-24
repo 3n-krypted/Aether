@@ -134,6 +134,38 @@ function Ensure-DebugKeystore([string]$javaHome) {
     return $ks
 }
 
+function Get-ApkSignerCertInfo($signer, [string]$javaHome, [string]$apkPath) {
+    if (-not $signer -or -not (Test-Path -LiteralPath $apkPath)) { return $null }
+    $prevPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    try {
+        if ($signer.Kind -eq 'jar') {
+            $javaExe = Join-Path $javaHome 'bin\java.exe'
+            $raw = & $javaExe -jar $signer.Path verify --print-certs $apkPath 2>&1
+        } else {
+            $raw = & $signer.Path verify --print-certs $apkPath 2>&1
+        }
+        $code = $LASTEXITCODE
+    } finally {
+        $ErrorActionPreference = $prevPref
+    }
+    $lines = @($raw | ForEach-Object { "$_" })
+    $dnLines = @($lines | Where-Object { $_ -match 'Signer #\d+ certificate DN:' })
+    $allDns = @($dnLines | ForEach-Object { ($_ -replace '^.*Signer #\d+ certificate DN:\s*', '').Trim() } | Where-Object { $_ })
+    $shaLine = $lines | Where-Object { $_ -match 'Signer #1 certificate SHA-256 digest:' } | Select-Object -First 1
+    $dn = if ($allDns.Count -gt 0) { $allDns[0] } else { '' }
+    $sha = if ($shaLine) { ($shaLine -replace '^.*Signer #1 certificate SHA-256 digest:\s*', '').Trim() } else { '' }
+    $isDebug = (@($allDns | Where-Object { $_ -match '(?i)(?:^|,)\s*CN=Android Debug\s*(?:,|$)' }).Count -gt 0)
+    return @{
+        Valid   = ($code -eq 0)
+        Dn      = $dn
+        AllDns  = $allDns
+        IsDebug = $isDebug
+        Sha256  = $sha
+        Raw     = ($lines -join [Environment]::NewLine)
+    }
+}
+
 function Find-BuiltReleaseApk([string]$projectRoot) {
     $searchDirs = @()
     if ($env:LOCALAPPDATA) {
@@ -143,15 +175,21 @@ function Find-BuiltReleaseApk([string]$projectRoot) {
 
     foreach ($dir in $searchDirs) {
         if (-not (Test-Path -LiteralPath $dir)) { continue }
-        $unsigned = Join-Path $dir 'app-release-unsigned.apk'
-        if (Test-Path -LiteralPath $unsigned) {
-            return @{ Path = $unsigned; IsSigned = $false }
-        }
         $signed = Join-Path $dir 'app-release.apk'
-        if (Test-Path -LiteralPath $signed) {
+        $unsigned = Join-Path $dir 'app-release-unsigned.apk'
+        $hasSigned = Test-Path -LiteralPath $signed
+        $hasUnsigned = Test-Path -LiteralPath $unsigned
+
+        if ($hasSigned -and (-not $hasUnsigned -or (Get-Item -LiteralPath $signed).LastWriteTimeUtc -ge (Get-Item -LiteralPath $unsigned).LastWriteTimeUtc)) {
             return @{ Path = $signed; IsSigned = $true }
         }
-        $anyApk = Get-ChildItem -LiteralPath $dir -Filter '*.apk' -ErrorAction SilentlyContinue | Sort-Object LastWriteTime -Descending | Select-Object -First 1
+        if ($hasUnsigned) {
+            return @{ Path = $unsigned; IsSigned = $false }
+        }
+        $anyApk = Get-ChildItem -LiteralPath $dir -Filter '*.apk' -ErrorAction SilentlyContinue |
+            Where-Object { $_.Name -ne 'Aether-release-local-signed.apk' } |
+            Sort-Object LastWriteTimeUtc -Descending |
+            Select-Object -First 1
         if ($anyApk) {
             return @{ Path = $anyApk.FullName; IsSigned = ($anyApk.Name -notmatch 'unsigned') }
         }
@@ -186,29 +224,61 @@ if (-not $apkInfo) {
 }
 
 $apkOutDir = Split-Path -Path $apkInfo.Path -Parent
-$signedApk = Join-Path $apkOutDir 'Aether-release-local-signed.apk'
-
-# 3. Sign with local debug.keystore so adb install -r upgrades cleanly over existing Debug Aether (no data loss)
+$staleLocalSigned = Join-Path $apkOutDir 'Aether-release-local-signed.apk'
 $signer = Find-ApkSigner $sdkDir
-if (-not $signer) {
-    throw "apksigner not found under Android SDK build-tools ($sdkDir\build-tools). Install Android SDK Build-Tools."
-}
-$keystore = Ensure-DebugKeystore $javaHome
+$installApk = $apkInfo.Path
+$installIsDebugSigned = $false
 
+# 3. Preserve Gradle's release keystore signature when present (required for GitHub OTA updates).
+#    Only fall back to local debug.keystore when app/build.gradle.kts produced an unsigned APK.
 Write-Host ""
-Write-Host "[SIGN] Signing Release APK with local debug.keystore (build-tools $($signer.Version))..." -ForegroundColor Cyan
-if ($signer.Kind -eq 'jar') {
-    $javaExe = Join-Path $javaHome 'bin\java.exe'
-    & $javaExe -jar $signer.Path sign --ks $keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $signedApk $apkInfo.Path
+if ($apkInfo.IsSigned) {
+    if ($signer) {
+        $certInfo = Get-ApkSignerCertInfo $signer $javaHome $apkInfo.Path
+        if (-not $certInfo -or -not $certInfo.Valid) {
+            $rawOut = if ($certInfo) { $certInfo.Raw } else { 'apksigner returned no result.' }
+            throw "Built Release APK failed signature verification:`n$rawOut"
+        }
+        Write-Host "[SIGN] Keeping Gradle-signed Release APK (build-tools $($signer.Version))." -ForegroundColor Green
+        if ($certInfo.Dn) { Write-Host "[CERT] DN: $($certInfo.Dn)" -ForegroundColor Gray }
+        if ($certInfo.Sha256) { Write-Host "[CERT] SHA-256: $($certInfo.Sha256)" -ForegroundColor Gray }
+        if ($certInfo.IsDebug) {
+            $installIsDebugSigned = $true
+            Write-Host "[WARN] This APK is signed with Android Debug key - GitHub OTA updates will NOT install over it." -ForegroundColor Yellow
+        }
+    } else {
+        Write-Host "[SIGN] Keeping Gradle-signed Release APK (apksigner not found to print cert)." -ForegroundColor Green
+    }
+    if (Test-Path -LiteralPath $staleLocalSigned) {
+        Remove-Item -LiteralPath $staleLocalSigned -Force -ErrorAction SilentlyContinue
+    }
 } else {
-    & $signer.Path sign --ks $keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $signedApk $apkInfo.Path
-}
-if ($LASTEXITCODE -ne 0 -or -not (Test-Path -LiteralPath $signedApk)) {
-    throw "Failed to sign Release APK (exit code $LASTEXITCODE)."
+    if (-not $signer) {
+        throw "apksigner not found under Android SDK build-tools ($sdkDir\build-tools). Install Android SDK Build-Tools."
+    }
+    $keystore = Ensure-DebugKeystore $javaHome
+    $installIsDebugSigned = $true
+    Write-Host "[WARN] No local release keystore configured - Gradle built an unsigned APK." -ForegroundColor Yellow
+    Write-Host "[WARN] Fallback debug.keystore signing breaks GitHub OTA updates (signature mismatch)." -ForegroundColor Yellow
+    Write-Host "[SIGN] Signing unsigned Release APK with local debug.keystore (build-tools $($signer.Version))..." -ForegroundColor Cyan
+    $prevSignPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    if ($signer.Kind -eq 'jar') {
+        $javaExe = Join-Path $javaHome 'bin\java.exe'
+        & $javaExe -jar $signer.Path sign --ks $keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $staleLocalSigned $apkInfo.Path
+    } else {
+        & $signer.Path sign --ks $keystore --ks-key-alias androiddebugkey --ks-pass pass:android --key-pass pass:android --out $staleLocalSigned $apkInfo.Path
+    }
+    $signExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevSignPref
+    if ($signExit -ne 0 -or -not (Test-Path -LiteralPath $staleLocalSigned)) {
+        throw "Failed to sign Release APK (exit code $signExit)."
+    }
+    $installApk = $staleLocalSigned
 }
 
-$sizeMb = [Math]::Round((Get-Item -LiteralPath $signedApk).Length / 1MB, 2)
-Write-Host "[OK] Signed Release APK ready: $signedApk ($sizeMb MB)" -ForegroundColor Green
+$sizeMb = [Math]::Round((Get-Item -LiteralPath $installApk).Length / 1MB, 2)
+Write-Host "[OK] Ready to install: $installApk ($sizeMb MB)" -ForegroundColor Green
 
 # 4. Zero-prompt ADB install, ART AOT speed compilation, and launch
 $adbPath = Find-AdbPath $sdkDir
@@ -232,9 +302,21 @@ foreach ($line in $onlineDevices) {
     $serial = ($line -split '\s+')[0]
     Write-Host ""
     Write-Host "[INSTALL] Installing R8 Release APK on $serial (keeping app data)..." -ForegroundColor Cyan
-    & $adbPath -s $serial install -r -d $signedApk
-    if ($LASTEXITCODE -ne 0) {
-        throw "adb install failed on $serial (exit code $LASTEXITCODE). If a different keystore was previously used, uninstall Aether first."
+    $prevInstallPref = $ErrorActionPreference
+    $ErrorActionPreference = 'Continue'
+    $installOut = & $adbPath -s $serial install -r -d $installApk 2>&1
+    $installExit = $LASTEXITCODE
+    $ErrorActionPreference = $prevInstallPref
+    $installOut | ForEach-Object { Write-Host "$_" }
+    if ($installExit -ne 0) {
+        $joinedInstall = ($installOut | ForEach-Object { "$_" }) -join "`n"
+        if ($joinedInstall -match 'INSTALL_FAILED_UPDATE_INCOMPATIBLE') {
+            if ($installIsDebugSigned) {
+                throw "Signature mismatch on $serial - this APK is signed with Android Debug key, while installed Aether uses a different signing key (likely an official release build). Do NOT uninstall an official release build just to install this fallback APK. Configure keystore.properties for release signing or install the official GitHub Release APK."
+            }
+            throw "Signature mismatch on $serial - installed Aether uses a different signing key (e.g. a Debug build or an older BUILD_INSTALL_RELEASE.bat build signed with debug.keystore). Back up your data if needed, uninstall Aether ONCE ('adb uninstall $appId' or from phone Settings), then re-run BUILD_INSTALL_RELEASE.bat or install the official GitHub Release APK so future OTA updates work."
+        }
+        throw "adb install failed on $serial (exit code $installExit)."
     }
 
     Write-Host "[AOT] Pre-compiling ART bytecode (speed) for true Play Store release speed..." -ForegroundColor Cyan
@@ -250,4 +332,8 @@ foreach ($line in $onlineDevices) {
 
 Write-Host ""
 Write-Host "[OK] R8 Release build installed, AOT-compiled, and launched on phone." -ForegroundColor Green
-Write-Host "[INFO] Test HWUI rendering bars now. To return to Debug later, just run gradlew.bat installDebug." -ForegroundColor Gray
+if ($installIsDebugSigned) {
+    Write-Host "[WARN] Installed APK is signed with Android Debug key - GitHub OTA updates will NOT install over it. Configure keystore.properties or install the official GitHub Release APK for OTA updates." -ForegroundColor Yellow
+} else {
+    Write-Host "[INFO] Test HWUI rendering bars now. Release-signed builds match GitHub OTA updates (switching to/from Debug requires uninstalling once due to different signing keys)." -ForegroundColor Gray
+}
