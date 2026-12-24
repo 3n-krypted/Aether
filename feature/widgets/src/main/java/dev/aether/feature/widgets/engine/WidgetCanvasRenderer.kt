@@ -1997,9 +1997,14 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
     }
 
     private fun safeResolveBundleFile(bundleDir: File, relativePath: String): File? {
+        var normalized = relativePath.trim().replace('\\', '/')
+        while (normalized.startsWith("/") || normalized.startsWith("./")) {
+            normalized = normalized.removePrefix("/").removePrefix("./")
+        }
+        if (normalized.isEmpty()) return null
         return runCatching {
             val root = bundleDir.canonicalFile
-            val target = File(root, relativePath).canonicalFile
+            val target = File(root, normalized).canonicalFile
             if (target.path.startsWith(root.path + File.separator)) target else null
         }.getOrNull()
     }

@@ -113,10 +113,8 @@ fun WidgetsScreen(
     val scope = rememberCoroutineScope()
     val bundles by repository.bundles.collectAsStateWithLifecycle(initialValue = repository.lastBundles)
     val config by repository.config.collectAsStateWithLifecycle(initialValue = repository.lastConfig)
-    val aiSettings by repository.aiStore.settings.collectAsStateWithLifecycle(initialValue = repository.aiStore.lastSettings)
 
     var showEngineSheet by remember { mutableStateOf(false) }
-    var showAiSettingsSheet by remember { mutableStateOf(false) }
     var showAddActionSheet by remember { mutableStateOf(false) }
     var showCreateWidgetSheet by remember { mutableStateOf(false) }
     var isCreatingWidget by remember { mutableStateOf(false) }
@@ -462,7 +460,6 @@ fun WidgetsScreen(
             visible = showEngineSheet,
             config = config,
             mediaAccessEnabled = mediaAccessEnabled,
-            aiConfigured = aiSettings.hasApiKey,
             onLiveTickChange = { enabled ->
                 scope.launch { repository.setLiveTickEnabled(enabled) }
             },
@@ -477,10 +474,6 @@ fun WidgetsScreen(
             onCreateNewWidget = {
                 showEngineSheet = false
                 showCreateWidgetSheet = true
-            },
-            onOpenAiSettings = {
-                showEngineSheet = false
-                showAiSettingsSheet = true
             },
             onExportAiSkill = {
                 showEngineSheet = false
@@ -525,13 +518,6 @@ fun WidgetsScreen(
                 }
             },
             onDismiss = { showDeleteConfirm = false }
-        )
-
-        AiStudioSettingsSheet(
-            visible = showAiSettingsSheet,
-            store = repository.aiStore,
-            onBanner = onBanner,
-            onDismiss = { showAiSettingsSheet = false }
         )
 
         AddWidgetActionSheet(

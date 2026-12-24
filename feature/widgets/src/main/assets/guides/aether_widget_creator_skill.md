@@ -1,179 +1,117 @@
 ---
 name: aether-widget-creator
-description: Adaptive, screenshot-aware designer and JSON generator for Aether Widget Schema v2 (Android). Extracts visual DNA from homescreen screenshots, pitches 2–3 cohesive directions first (Mode B), and outputs validated, high-cohesion Schema v2 JSON ready for Aether's Smart Clipboard Paste.
+description: Compact screenshot-aware designer and Schema v2 generator for Aether Android widgets. Outputs guaranteed-importable .json (no local assets) or .zip bundles (with assets/ and fonts/), synced 1:1 with Aether Widget Studio editing tools.
 ---
 
-# Aether Widget Creator (Schema v2 · Mode B)
+# Aether Widget Creator (Schema v2)
 
-Design and build custom home screen widgets for **Aether** that match the user's exact homescreen aesthetic and import cleanly on the first try.
+Design clean, native-feeling **Aether** home screen widgets that import on the first try and stay fully editable in **Aether Widget Studio**.
 
----
+## Workflow (Smart-Direct)
 
-## Workflow — Mode B (Creative Pitch First, Then Build)
+- **Screenshot attached or vague request:** Give a 3-line **Visual DNA** read (palette hexes, surface/material, corner radius, typography) + **2–3 distinct options** (archetype, slot, layout, why it fits), then ask which to build.
+- **Clear specs or *"skip pitch"*:** Build immediately. Skip concept pitching.
+- **Palette fidelity:** Sample exact neutral/ink/accent hexes from the user's screenshot. Do **not** force a dark orange card onto a light, minimal, or monochrome homescreen. Match icon corner geometry and lighting.
 
-1. **Extract Visual DNA (especially when a homescreen screenshot is attached):**
-   Inspect the screenshot carefully before proposing anything. Never force a generic dark orange card onto a different homescreen style. Identify:
-   * **Backdrop & Lighting:** Pure AMOLED black, warm charcoal, light beige/paper, textured leather/washi, or photo wallpaper; flat vs. directional lighting (e.g., top-left 10:30 / 135° highlight).
-   * **Icon & Material Language:** Match icon corner geometry (sharp, Apple squircle, soft rounded, circular, pill), surface finish (matte hardware, brushed metal, frosted glass, paper/ink, or completely borderless), and hairline stroke weight (`0.8–1.5`).
-   * **True Palette Sampling:** Pull the exact neutral surface, primary ink, and muted subtext hex codes from the screenshot (e.g., `#E1E0DC` warm ivory, `#1C1A17` espresso, `#141416` obsidian, `#222222` ink on `#E8E3D9` beige). **Do NOT inject a bright accent color** if the homescreen is strictly monochrome or neutral.
-   * **Typography & Density:** Match weight, letter-spacing (`letterSpacing`), uppercase cadence, and visual calm to the surrounding icons and status bar.
-   * **Target Slot Space:** Match the widget aspect ratio (`4×1`, `2×1`, `4×2`, `2×2`, `4×4`) to the empty area in the screenshot.
+## Output Lock (.json vs .zip)
 
-2. **Pitch 2–3 Distinct Directions First (Default Mode B):**
-   Unless the user explicitly says *"generate agad"*, *"skip pitch"*, or already gave exact specs, respond first with:
-   * A concise **Visual DNA Read** (3–4 bullet lines: palette hexes, surface/material, icon radius, typography).
-   * **2–3 genuinely distinct widget concepts** drawing from different archetypes below — each naming the **Archetype**, **Recommended Slot**, **Layout Composition**, and **Why it fits the homescreen**.
-   * Ask which concept (or mix) they want built into JSON.
+- **No local image/font assets:** Output **one** valid `.json` (`preset.json` file if tool-capable, or a single clean fenced `json` code block for **Smart Paste JSON**).
+- **Any local image or font asset** (`assets/...`, `fonts/...`): Output a **`.zip` bundle only** (never emit broken or placeholder local paths in standalone JSON):
+  - `preset.json` at archive root (UTF-8, strict JSON).
+  - `assets/*.png|jpg|webp` for images (`src`, `fillImage`, `fallbackSrc`).
+  - `fonts/*.ttf|otf` for custom fonts (`font`).
+  - Reference with exact **relative forward-slash paths** (e.g. `"assets/bg.png"`, `"fonts/inter.ttf"`). Never use absolute paths, leading `/`, `..`, backslashes, or nested wrapper folders deeper than 1 level.
+  - Keep archive `<= 40 MB`, `<= 12 MB` per entry, `<= 300` entries.
+- **No unbundled assets:** If you cannot supply a real file in a `.zip`, use vector `shape`/`path` layers or `{{media_art}}` instead.
 
-3. **Generate Verified Schema v2 JSON:**
-   Once the user picks a concept (or requests immediate generation), run the **Pre-Output Self-Audit Checklist** below and output **one clean, complete `json` code block** ready for **Widgets → Tune → Smart Paste JSON from Clipboard** or **Widget Studio → Edit JSON**.
+## Canvas Presets & Archetypes
 
----
-
-## 6 Architectural Archetypes (Avoid Repetitive Cards)
-
-1. **Borderless Floating Editorial:** `backgroundColor: "#00000000"` — pure typography, hairline rules (`shape: "line"`), and soft legibility shadows floating directly over wallpaper. Pairs seamlessly with Aether's 50%–250% Freeform scaling.
-2. **Modular Bento / Split Compartment:** Structured container divided into crisp compartments with `1px` hairlines, subtle index markers (`01 //`, `SYS`), and balanced breathing room.
-3. **Tactile Hardware / Instrument:** Multi-layered 135° bevel gradients, recessed circular/pill wells, machined ticks, and monospace telemetry.
-4. **Horological / Analog Watch Dial:** `400 × 400` transparent canvas (`cornerRadius: 200`), concentric `"circle"` bezels, SVG index ticks, and live rotating hands (`{{hour_angle}}`, `{{minute_angle}}`).
-5. **Frosted / Translucent Glass Slab:** Layered low-alpha gradients (`#44FFFFFF` → `#18FFFFFF` or `#CC1A1A1E`) with crisp specular rim strokes and subtle contrast shadows.
-6. **Technical HUD / Brutalist Grid:** High-contrast oversized numerals, tabular `mono` metadata, micro progress bars (`shape: "bar"`), and zero decorative clutter.
-
----
+- **Sizes:** `2×1` `200×100` (`r:22`) · `4×1` `400×100` (`r:22`) · `2×2` `200×200` (`r:24`) · `4×2` `400×190` (`r:24–28`) · `4×4` `400×400` (`r:28–36`) · **Analog Dial** `400×400` (`r:200`, `backgroundColor: "#00000000"`).
+- **Archetypes:** Borderless floating editorial (`#00000000`) · Modular split bento (`1px` dividers) · Tactile hardware bevel (`135°` gradient) · Horological dial (`{{hour_angle}}`, `{{minute_angle}}`) · Frosted glass slab · Technical mono HUD.
 
 ## Strict Schema v2 Rules (Zero Import Failures)
 
-* **Color Format is Android `#AARRGGBB` (Alpha FIRST, NOT CSS `#RRGGBBAA`!):**
-  * 15% white hairline = `"#26FFFFFF"` (NOT `"#FFFFFF26"`).
-  * 90% opaque dark surface = `"#E6141416"`.
-  * Fully transparent = `"#00000000"`.
-  * Solid 6-digit hex (`"#E1E0DC"`) is also valid for 100% opacity.
-* **Exact Layer `type` Values Only:** `"shape"`, `"text"`, `"path"`, `"image"`.
-  * NEVER write `"type": "rect"` or `"type": "circle"`. Always write `"type": "shape", "shape": "rect"|"circle"|"pill"|"arc"|"bar"|"line"`.
-  * `arc` draws via `strokeColor` + `strokeWidth` (not `fillColor`).
-  * `line` draws from `(x, y)` to `(x + width, y + height)` — use `height: 0` for horizontal dividers and `width: 0` for vertical dividers.
-  * `path` requires `viewportWidth`, `viewportHeight`, and `pathData` (SVG `M/L/H/V/C/S/Q/T/A/Z`).
-  * `rotation` MUST be a **String** (e.g., `"45"` or `"{{hour_angle}}"`), never a raw number.
-* **Layout & Typography Math (Zero Clipping):**
-  * Text box height MUST be `>= fontSize * 1.38 * maxLines`.
-  * Give dynamic text (`{{time:HH:mm}}`, `{{date:EEE, MMM d}}`, `{{media_title}}`) generous `width` so 12h/24h time or long titles never truncate early.
-  * Keep inner content margin `18–26` units from card edges on framed widgets.
-  * For `touchZones`, always include `id`, `x`, `y`, `width`, `height`, and `action`; make media/button touch zones `>= 56 × 56` virtual units so Aether's 6×4 touch grid registers every tap cleanly.
-* **Studio Override Compatibility:**
-  * Keep primary text clearly lighter (or darker on light themes) than secondary text so Aether's **Text Color**, **Text Opacity**, **Subtext Opacity**, and **Wallpaper Auto Match** preserve clean visual hierarchy.
-  * If using an accent, keep it to one intentional saturated hue so Aether's **Accent** picker recolors progress bars/arcs/indicators cleanly.
-  * **Natural Casing + `"uppercase": true`:** Do NOT hardcode ALL CAPS strings for static labels; write natural casing with `"uppercase": true` so Aether's **Text Case** (`Preset | UPPER | Normal`) control can cleanly switch back to Normal.
-  * **Clean Outer Frame Border:** When adding a card outline stroke in JSON, draw it as a full-canvas stroked `rect` (`x: 1, y: 1, width: W-2, height: H-2`, `fillColor: "#00000000"`) so Aether's **Card Border** controls automatically suppress and replace it with zero double borders.
-  * **Letter-Spacing Width Buffer:** Leave extra horizontal breathing room on text box `width` so widening Aether's **Letter Spacing** slider never clips or wraps labels prematurely.
+- **Valid JSON only:** Double quotes, no comments, no trailing commas, no `null` on numeric/boolean/enum fields.
+- **Root required shape:** `schemaVersion: 2`, string `id` (slug, e.g. `"minimal-clock"`), string `name`, string `author`, `canvas`, `layers`, `touchZones`. Never output `globals` (removed from Studio).
+- **Colors:** Android **`#AARRGGBB`** (alpha **first**: 15% white = `"#26FFFFFF"`, clear = `"#00000000"`) or `#RRGGBB` (opaque). Never CSS `#RRGGBBAA`.
+- **Exact `type` values only:** `"shape"`, `"text"`, `"path"`, `"image"`, `"group"`. Never `"rect"`, `"circle"`, `"svg"`, or `"label"` as `type`.
+- **`rotation`:** Always a **string** (`"45"`, `"{{hour_angle}}"`), never a raw number.
+- **Shape geometry:** `arc` uses `strokeColor` + `strokeWidth` (not `fillColor`). `line` spans `(x,y)` → `(x+width,y+height)` (`height: 0` horizontal, `width: 0` vertical). `path` requires `pathData`, `viewportWidth`, `viewportHeight`. `image` requires `src`.
+- **Text math:** `height >= fontSize * 1.38 * maxLines`. Leave extra `width` buffer for 12h/24h time, long media titles, and **Letter Spacing** overrides.
+- **Touch zones:** Every item needs a unique string `id`, `x`, `y`, `width`, `height`, and `action: { "type": "..." }`. Interactive buttons `>= 56×56`.
 
----
+## Studio-Editable Sync Rules
 
-## Canvas Sizing Presets
-* **4×1 Slim Bar:** `400 × 100` (`cornerRadius: 24`)
-* **2×1 Compact:** `200 × 100` (`cornerRadius: 24`)
-* **4×2 Card / Music / Editorial:** `400 × 190` (`cornerRadius: 28`)
-* **2×2 / 4×4 Square Tile:** `400 × 400` (`cornerRadius: 36`)
-* **Circular Watch Dial:** `400 × 400` (`cornerRadius: 200`, `backgroundColor: "#00000000"`)
+- **Use `group` for related parts:** Split clock digits (e.g. hour solid + minute outlined), icon+label rows, or metric columns → `type: "group"` with `name`, `children`, `layoutMode` (`"free"|"row"|"column"`), `spacing`, `alignItems` (`"start"|"center"|"end"`). Keep groups shallow (1 level deep when possible) so Studio drilling stays fast.
+- **Native fill & stroke:** Never fake hollow/outline text with hacks. Use `color: "#00000000"` + `strokeColor` + `strokeWidth` on `text`, and `fillColor: "#00000000"` + `strokeColor` + `strokeWidth` on `shape`.
+- **Keep layers unlocked:** Omit `locked` or set `false` so every layer is draggable/editable in Studio.
+- **Quick Style / Tune compatibility:**
+  - Write natural casing labels with `"uppercase": true` (not hardcoded ALL CAPS) so **Text Case** toggles cleanly.
+  - Card border = full-canvas stroked `rect` (`x: 1, y: 1, width: W-2, height: H-2, fillColor: "#00000000"`) so **Card Border** overrides replace it cleanly with zero double border.
+  - Maintain clear primary vs secondary ink contrast for **Text Color / Subtext Opacity**.
+  - Use **one** accent hue so **Accent** recolors indicators cleanly.
+- **Event-driven media:** On music widgets, place fallback graphic **under** `{{media_art}}`, keep Prev / Play-Pause / Next zones `>= 56×56`, and omit `{{media_pct}}`/`{{media_pos}}` progress bars or running timers unless explicitly requested.
+- **Visibility presets (`visibleWhen`):** Only use exact tested rules when needed: `"$if(mi(state)=PLAYING, 1, 0)$"` or `"$if(bi(charging)=1, 1, 0)$"`.
 
----
+## Schema v2 Field Reference
 
-## Complete Schema v2 Reference
-* **Root:** `schemaVersion` (`2`), `id`, `name`, `author`, `canvas` (`width`, `height`, `cornerRadius`, `backgroundColor`, optional `backgroundGradient`), `layers`, `touchZones`.
-* **GradientSpec:** `{ "type": "linear"|"radial", "angle": 135, "colors": ["#HEX", "#HEX"], "stops": [0.0, 1.0] }`
-* **ShadowSpec:** `{ "radius": 6, "dx": 0, "dy": 2, "color": "#55000000" }`
-* **`shape`:** `type: "shape"`, `shape` (`"rect"|"circle"|"pill"|"arc"|"bar"|"line"`), `x`, `y`, `width`, `height`, `cornerRadius`, `fillColor`, `fillGradient`, `strokeColor`, `strokeGradient`, `trackColor`, `strokeWidth`, `strokeCap` (`"round"|"butt"|"square"`), `startAngle`, `sweepAngle`, `progressToken`, `alpha`, `rotation` (string), `pivotX`, `pivotY`, `shadow`.
-* **`path`:** `type: "path"`, `x`, `y`, `width`, `height`, `viewportWidth`, `viewportHeight`, `pathData`, `fillColor`, `fillGradient`, `fillType` (`"nonZero"|"evenOdd"`), `strokeColor`, `strokeGradient`, `strokeWidth`, `strokeCap`, `alpha`, `rotation` (string), `pivotX`, `pivotY`, `shadow`.
-* **`text`:** `type: "text"`, `x`, `y`, `width`, `height`, `text`, `font`, `fontSize`, `fontWeight` (`"thin"|"light"|"normal"|"medium"|"semibold"|"bold"|"black"|"mono"`), `color`, `align` (`"left"|"center"|"right"`), `verticalAlign` (`"top"|"center"|"bottom"`), `maxLines`, `letterSpacing`, `lineSpacingMultiplier`, `uppercase`, `alpha`, `rotation` (string), `pivotX`, `pivotY`, `shadow`.
-* **`image`:** `type: "image"`, `x`, `y`, `width`, `height`, `src` (`"{{media_art}}"` or bundle path like `"bitmaps/d{{hour_d1}}.png"`), `fallbackSrc`, `scaleType` (`"crop"|"fit"`), `cornerRadius`, `alpha`, `tint`, `rotation` (string), `pivotX`, `pivotY`.
-* **Touch Actions:** `{ "type": "launch_app", "packageName": "..." }`, `{ "type": "open_uri", "uri": "..." }`, `{ "type": "refresh" }`, `{ "type": "toggle_state", "key": "..." }`, `{ "type": "media_play_pause" }`, `{ "type": "media_next" }`, `{ "type": "media_prev" }`, `{ "type": "open_media_app" }`.
+- **Common (all layers):** `x`, `y`, `width`, `height`, `alpha` (`0–1`), `rotation` (string), `pivotX`/`pivotY` (`0.5`), `flipX`/`flipY`, `locked` (`false`), `visibleWhen`.
+- **Shared specs:** `GradientSpec`: `{ "type": "linear"|"radial"|"sweep", "angle": 135, "colors": ["#HEX","#HEX"], "stops": [0,1] }` · `ShadowSpec`: `{ "radius": 6, "dx": 0, "dy": 2, "color": "#55000000" }`.
+- **`canvas`:** `width`, `height`, `cornerRadius`, `backgroundColor`, `backgroundGradient`.
+- **`shape`:** `shape` (`"rect"|"pill"|"circle"|"triangle"|"right_triangle"|"hexagon"|"slice"|"arc"|"bar"|"line"`), `cornerRadius`, `fillColor`, `fillGradient`, `fillImage`, `fillImageScaleType` (`"crop"|"fit"`), `fillImageBlur`, `fillImageDim`, `fillImageGrayscale`, `strokeColor`, `strokeGradient`, `strokeWidth`, `strokeCap` (`"round"|"butt"|"square"`), `strokeDash`, `strokeDashGap`, `trackColor`, `startAngle` (`-90`), `sweepAngle` (`360`), `progressToken`, `segments`, `segmentGap`, `blendMode` (`"normal"|"clear"|"multiply"|"lighten"`), `maskMode` (`"none"|"clip_next"|"clip_all"|"invert_next"|"invert_all"`), `shadow`.
+- **`text`:** `text`, `font`, `fontSize`, `fontWeight` (`"thin"|"light"|"normal"|"medium"|"semibold"|"bold"|"black"|"mono"`), `color`, `fillGradient`, `strokeColor`, `strokeWidth`, `align` (`"left"|"center"|"right"`), `verticalAlign` (`"top"|"center"|"bottom"`), `maxLines`, `letterSpacing`, `lineSpacingMultiplier`, `uppercase`, `curveRadius`, `maskMode`, `shadow`.
+- **`path`:** `viewportWidth`, `viewportHeight`, `pathData` (SVG `M/L/H/V/C/S/Q/T/A/Z`), `fillColor`, `fillGradient`, `fillType` (`"nonZero"|"evenOdd"`), `strokeColor`, `strokeGradient`, `strokeWidth`, `strokeCap`, `strokeDash`, `strokeDashGap`, `blendMode`, `shadow`.
+- **`image`:** `src` (`"{{media_art}}"` or `"assets/..."`), `fallbackSrc`, `scaleType` (`"crop"|"fit"`), `cornerRadius`, `tint`, `blurRadius`, `dimAmount`, `grayscale`.
+- **`group`:** `name`, `children` (array of layers), `layoutMode` (`"free"|"row"|"column"`), `spacing`, `alignItems` (`"start"|"center"|"end"`), `blendMode`, `tintColor`, `sharedStrokeColor`, `sharedStrokeWidth`.
+- **`touchZones[].action`:** `{ "type": "launch_app", "packageName": "..." }` · `{ "type": "open_uri", "uri": "..." }` · `{ "type": "toggle_state", "key": "..." }` · `{ "type": "refresh" | "media_play_pause" | "media_next" | "media_prev" | "open_media_app" | "volume_up" | "volume_down" }`.
 
-## All Live Tokens (`{{...}}`)
-* **Time & Date:** `{{time:HH:mm}}`, `{{date:EEE, MMM d}}`, `{{day_of_week}}`, `{{day_short}}`, `{{day_num}}`, `{{month_short}}`, `{{year}}`, `{{ampm}}`, `{{hour_d1}}`, `{{hour_d2}}`, `{{min_d1}}`, `{{min_d2}}`, `{{day_of_year}}`, `{{day_pct}}`, `{{month_pct}}`, `{{year_pct}}`, `{{hour_angle}}`, `{{minute_angle}}`, `{{second_angle}}`, `{{next_alarm}}`, `{{next_alarm_time}}`
-* **System:** `{{battery}}`, `{{battery_pct}}`, `{{battery_angle}}`, `{{battery_state}}`, `{{battery_temp}}`, `{{charging_symbol}}`, `{{ram_used}}`, `{{ram_pct}}`, `{{storage_free}}`, `{{storage_pct}}`
-* **Media (Event-Driven, Battery-Friendly):** `{{media_title}}`, `{{media_artist}}`, `{{media_album}}`, `{{media_state}}`, `{{media_play_icon}}`, `{{media_art}}` *(Aether updates music widgets strictly on track/state changes like native Spotify/YT Music widgets — do **NOT** add live progress bars or running timers like `{{media_pct}}` / `{{media_pos}}` unless explicitly requested.)*
-* **Interactive Toggle:** `{{state:<key>}}`
+## Live Tokens (`{{...}}`)
 
----
+- **Time/Date:** `time:HH:mm`, `time:h:mm`, `time:h:mm a`, `time:HH:mm:ss`, `time:HH`, `time:hh`, `time:mm`, `time:ss`, `ampm`, `greeting`, `date:EEE, MMM d`, `date:MMMM d, yyyy`, `date:MM/dd/yyyy`, `date:yyyy-MM-dd`, `date:d MMM`, `day_of_week`, `day_short`, `day_num`, `month_full`, `month_short`, `month_num`, `year`, `week_of_year`, `day_of_year`, `days_left_year`, `timezone`, `timezone_id`, `next_alarm`, `next_alarm_time`, `hour_d1`, `hour_d2`, `hour12_d1`, `hour12_d2`, `hour24_d1`, `hour24_d2`, `min_d1`, `min_d2`, `sec_d1`, `sec_d2`.
+- **Battery/Power:** `battery`, `battery_full`, `battery_state`, `battery_plugged`, `battery_temp`, `battery_temp_f`, `battery_voltage`, `battery_health`, `charging_symbol`, `power_save`.
+- **Device/System:** `device_model`, `device_brand`, `device_name`, `android_version`, `api_level`, `uptime`, `ram_used`, `ram_used_gb`, `ram_free_gb`, `ram_total_gb`, `storage_used`, `storage_free`, `storage_total`, `theme_mode`, `brightness`, `ringer_mode`, `volume_media`, `volume_ring`, `volume_alarm`, `state:<key>`.
+- **Network:** `network_type`, `wifi_state`, `airplane_mode`.
+- **Weather:** `weather_temp`, `weather_temp_f`, `weather_feels`, `weather_cond`, `weather_icon`, `weather_hi`, `weather_lo`, `weather_humidity`, `weather_wind`, `weather_city`.
+- **Calendar:** `cal_title`, `cal_time`, `cal_date`, `cal_location`, `cal_countdown`.
+- **Notifications:** `notif_count`, `notif_title`, `notif_app`.
+- **Media:** `media_title`, `media_artist`, `media_album`, `media_state`, `media_play_icon`, `media_art` (`image.src` only), `media_pos`, `media_dur`, `media_app`.
+- **Progress (`0–1`):** `battery_pct`, `ram_pct`, `storage_pct`, `media_pct`, `volume_media_pct`, `brightness_pct`, `day_pct`, `month_pct`, `year_pct`.
+- **Angles (`0–360°`):** `hour_angle`, `minute_angle`, `second_angle`, `battery_angle`.
+- **Units (do not double-suffix):** `battery` has **no** `%`; already formatted with units: `battery_full`/`ram_used`/`storage_used`/`brightness`/`volume_media`/`volume_ring`/`volume_alarm`/`weather_humidity` (`%`), `battery_temp*`/`weather_temp*`/`weather_feels`/`weather_hi`/`weather_lo` (`°C`/`°F`), `battery_voltage` (`V`), `ram_*_gb`/`storage_free`/`storage_total` (`GB`), `weather_wind` (`km/h`). `charging_symbol` is `⚡` or empty.
+- **Permissions & patterns:** `weather_*` (needs Weather City; else `—`), `cal_*` (`READ_CALENDAR`; else `Grant Calendar`/`No events`), `notif_*` & `media_*` (Notification Access; else `No notifications`/`Not Playing`). `time:*`/`date:*` accept any `SimpleDateFormat` pattern — leave width buffer for these longer fallback strings.
 
-## Gold-Standard Verified Skeletons
+## Canonical Skeleton (4×2 · Border + Auto-Stack Group + Arc + Touch)
 
-### 1. Borderless Floating Editorial Clock (4×2 · Freeform)
 ```json
 {
   "schemaVersion": 2,
-  "id": "editorial-floating-clock",
-  "name": "Editorial Floating Clock",
+  "id": "split-clock-telemetry",
+  "name": "Split Clock",
   "author": "Aether",
-  "canvas": { "width": 400, "height": 190, "cornerRadius": 0, "backgroundColor": "#00000000" },
-  "layers": [
-    { "type": "text", "x": 20, "y": 20, "width": 360, "height": 22, "text": "{{day_short}} · {{month_short}} {{day_num}}", "fontSize": 13, "fontWeight": "medium", "color": "#B8E1E0DC", "align": "center", "letterSpacing": 0.22, "uppercase": true, "shadow": { "radius": 6, "dx": 0, "dy": 1, "color": "#80000000" } },
-    { "type": "text", "x": 16, "y": 44, "width": 368, "height": 108, "text": "{{time:HH:mm}}", "fontSize": 84, "fontWeight": "light", "color": "#FFE1E0DC", "align": "center", "verticalAlign": "center", "letterSpacing": -0.04, "shadow": { "radius": 10, "dx": 0, "dy": 2, "color": "#88000000" } },
-    { "type": "shape", "shape": "line", "x": 140, "y": 156, "width": 120, "height": 0, "strokeColor": "#38E1E0DC", "strokeWidth": 1 },
-    { "type": "text", "x": 40, "y": 162, "width": 320, "height": 20, "text": "BAT {{battery}}%  ·  ALARM {{next_alarm_time}}", "fontSize": 11, "fontWeight": "mono", "color": "#99E1E0DC", "align": "center", "letterSpacing": 0.1 }
-  ],
-  "touchZones": [
-    { "id": "open_clock", "x": 0, "y": 0, "width": 400, "height": 190, "action": { "type": "launch_app", "packageName": "com.android.deskclock" } }
-  ]
-}
-```
-
-### 2. Modular Split Card (4×2 · Bento / Hardware)
-```json
-{
-  "schemaVersion": 2,
-  "id": "modular-split-telemetry",
-  "name": "Modular Telemetry",
-  "author": "Aether",
-  "canvas": {
-    "width": 400, "height": 190, "cornerRadius": 28, "backgroundColor": "#F2151517",
-    "backgroundGradient": { "type": "linear", "angle": 135, "colors": ["#FF222226", "#FF121215"] }
-  },
+  "canvas": { "width": 400, "height": 190, "cornerRadius": 28, "backgroundColor": "#F2151517", "backgroundGradient": { "type": "linear", "angle": 135, "colors": ["#FF222226", "#FF121215"] } },
   "layers": [
     { "type": "shape", "shape": "rect", "x": 1, "y": 1, "width": 398, "height": 188, "cornerRadius": 28, "fillColor": "#00000000", "strokeColor": "#24FFFFFF", "strokeWidth": 1.2 },
-    { "type": "shape", "shape": "line", "x": 252, "y": 24, "width": 0, "height": 142, "strokeColor": "#1CFFFFFF", "strokeWidth": 1 },
-    { "type": "text", "x": 24, "y": 24, "width": 212, "height": 18, "text": "{{day_of_week}}", "fontSize": 11, "fontWeight": "semibold", "color": "#8E8E93", "letterSpacing": 0.16, "uppercase": true },
-    { "type": "text", "x": 22, "y": 48, "width": 216, "height": 84, "text": "{{time:HH:mm}}", "fontSize": 64, "fontWeight": "bold", "color": "#F5F5F7", "letterSpacing": -0.03 },
-    { "type": "text", "x": 24, "y": 144, "width": 212, "height": 22, "text": "{{date:MMM d, yyyy}}", "fontSize": 13, "fontWeight": "medium", "color": "#8E8E93" },
-    { "type": "shape", "shape": "arc", "x": 284, "y": 36, "width": 84, "height": 84, "strokeColor": "#FF6A2B", "trackColor": "#24FFFFFF", "strokeWidth": 7, "progressToken": "{{battery_pct}}" },
-    { "type": "text", "x": 284, "y": 64, "width": 84, "height": 28, "text": "{{battery}}%", "fontSize": 18, "fontWeight": "mono", "color": "#F5F5F7", "align": "center", "verticalAlign": "center" },
-    { "type": "text", "x": 266, "y": 136, "width": 120, "height": 20, "text": "RAM {{ram_used}} · {{battery_temp}}", "fontSize": 10, "fontWeight": "mono", "color": "#8E8E93", "align": "center" }
+    { "type": "text", "x": 24, "y": 24, "width": 220, "height": 20, "text": "{{day_of_week}} · {{date:MMM d}}", "fontSize": 11, "fontWeight": "semibold", "color": "#8E8E93", "letterSpacing": 0.14, "uppercase": true },
+    { "type": "group", "name": "Time Row", "x": 22, "y": 52, "width": 220, "height": 84, "layoutMode": "row", "spacing": 2, "alignItems": "center", "children": [
+      { "type": "text", "x": 0, "y": 0, "width": 84, "height": 84, "text": "{{time:HH}}", "fontSize": 58, "fontWeight": "bold", "color": "#F5F5F7", "verticalAlign": "center" },
+      { "type": "text", "x": 86, "y": 0, "width": 22, "height": 84, "text": ":", "fontSize": 52, "fontWeight": "medium", "color": "#8E8E93", "align": "center", "verticalAlign": "center" },
+      { "type": "text", "x": 110, "y": 0, "width": 88, "height": 84, "text": "{{time:mm}}", "fontSize": 58, "fontWeight": "bold", "color": "#00000000", "strokeColor": "#F5F5F7", "strokeWidth": 2.2, "verticalAlign": "center" }
+    ] },
+    { "type": "shape", "shape": "arc", "x": 284, "y": 50, "width": 88, "height": 88, "strokeColor": "#FF6A2B", "trackColor": "#24FFFFFF", "strokeWidth": 7, "progressToken": "{{battery_pct}}" },
+    { "type": "text", "x": 284, "y": 78, "width": 88, "height": 32, "text": "{{battery}}%", "fontSize": 18, "fontWeight": "mono", "color": "#F5F5F7", "align": "center", "verticalAlign": "center" }
   ],
   "touchZones": [
-    { "id": "clock_zone", "x": 0, "y": 0, "width": 252, "height": 190, "action": { "type": "launch_app", "packageName": "com.android.deskclock" } },
-    { "id": "refresh_zone", "x": 252, "y": 0, "width": 148, "height": 190, "action": { "type": "refresh" } }
+    { "id": "clock_open", "x": 0, "y": 0, "width": 252, "height": 190, "action": { "type": "launch_app", "packageName": "com.android.deskclock" } },
+    { "id": "battery_refresh", "x": 252, "y": 0, "width": 148, "height": 190, "action": { "type": "refresh" } }
   ]
 }
 ```
 
-### 3. Minimal Circular Dial (2×2 / 4×4 · Horological)
-```json
-{
-  "schemaVersion": 2,
-  "id": "minimal-analog-dial",
-  "name": "Minimal Analog Dial",
-  "author": "Aether",
-  "canvas": { "width": 400, "height": 400, "cornerRadius": 200, "backgroundColor": "#00000000" },
-  "layers": [
-    { "type": "shape", "shape": "circle", "x": 8, "y": 8, "width": 384, "height": 384, "fillGradient": { "type": "radial", "colors": ["#FF222226", "#FF0C0C0E"] }, "strokeColor": "#2EFFFFFF", "strokeWidth": 1.5 },
-    { "type": "shape", "shape": "arc", "x": 24, "y": 24, "width": 352, "height": 352, "strokeColor": "#40FFFFFF", "trackColor": "#14FFFFFF", "strokeWidth": 3, "progressToken": "{{day_pct}}" },
-    { "type": "text", "x": 110, "y": 252, "width": 180, "height": 26, "text": "{{day_short}} {{day_num}}", "fontSize": 15, "fontWeight": "mono", "color": "#9E9EA6", "align": "center", "letterSpacing": 0.14 },
-    { "type": "shape", "shape": "pill", "x": 195, "y": 108, "width": 10, "height": 102, "fillColor": "#F5F5F7", "rotation": "{{hour_angle}}", "pivotX": 0.5, "pivotY": 0.902 },
-    { "type": "shape", "shape": "pill", "x": 197, "y": 64, "width": 6, "height": 146, "fillColor": "#E1E0DC", "rotation": "{{minute_angle}}", "pivotX": 0.5, "pivotY": 0.931 },
-    { "type": "shape", "shape": "circle", "x": 190, "y": 190, "width": 20, "height": 20, "fillColor": "#FF6A2B" }
-  ],
-  "touchZones": [
-    { "id": "dial_clock", "x": 40, "y": 40, "width": 320, "height": 320, "action": { "type": "launch_app", "packageName": "com.android.deskclock" } }
-  ]
-}
-```
+## Pre-Output 6-Point Audit
 
----
-
-## Pre-Output Self-Audit Checklist
-Before sending the JSON block, verify every item:
-1. Strict valid JSON (double quotes, zero comments, zero trailing commas).
-2. All hex colors use Android **`#AARRGGBB`** (alpha first) or **`#RRGGBB`**.
-3. Every layer `type` is strictly `"shape"`, `"text"`, `"path"`, or `"image"`, and every `rotation` is a string.
-4. Every `text` layer satisfies `height >= fontSize * 1.38 * maxLines` and no two text layers overlap unintentionally.
-5. For music widgets: keep them purely event-driven (no progress bar or elapsed timer), place fallback vinyl/card graphics **under** `{{media_art}}`, and keep Prev / Play-Pause / Next touch zones each `>= 56 × 56` virtual units.
-6. The color palette, material finish, corner radius, and density genuinely match the user's attached screenshot (not a generic dark card).
+1. Valid JSON (double quotes, zero comments, zero trailing commas, no `globals`).
+2. Root has string `id`/`name`/`author`, `schemaVersion: 2`; every `touchZones[]` has unique string `id` + valid `action.type`.
+3. Every layer `type` is in `{shape, text, path, image, group}`; every `rotation` is a string; `path` has `pathData`; `image` has `src`.
+4. All hex colors use `#AARRGGBB` (alpha first) or `#RRGGBB`.
+5. Every `text` has `height >= fontSize * 1.38 * maxLines` and no unintended overlap; natural casing + `uppercase: true`; `locked` omitted/`false`.
+6. If any `assets/` or `fonts/` path appears, delivery is a `.zip` containing `preset.json` at root and every referenced file with exact matching relative paths.

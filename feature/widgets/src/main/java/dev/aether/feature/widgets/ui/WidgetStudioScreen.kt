@@ -157,8 +157,6 @@ import dev.aether.feature.widgets.schema.PresetJson
 import dev.aether.feature.widgets.schema.WidgetPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
-import kotlinx.coroutines.withTimeoutOrNull
-import kotlinx.coroutines.async
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
@@ -283,9 +281,6 @@ fun WidgetStudioScreen(
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showRenameSheet by remember { mutableStateOf(false) }
     var showAppPickerSheet by remember { mutableStateOf(false) }
-    var showAiAssistantSheet by remember { mutableStateOf(false) }
-    var showAiSettingsSheet by remember { mutableStateOf(false) }
-    var lastAiUndoJson by remember(bundle.id) { mutableStateOf<String?>(null) }
     var showJsonEditor by remember { mutableStateOf(false) }
     var jsonDraft by remember(bundle.id) { mutableStateOf("") }
     var jsonBaseline by remember(bundle.id) { mutableStateOf("") }
@@ -350,8 +345,6 @@ fun WidgetStudioScreen(
 
     BackHandler {
         when {
-            showAiSettingsSheet -> showAiSettingsSheet = false
-            showAiAssistantSheet -> showAiAssistantSheet = false
             showJsonEditor -> requestCloseJson()
             showAppPickerSheet -> showAppPickerSheet = false
             showRenameSheet -> showRenameSheet = false
@@ -410,10 +403,6 @@ fun WidgetStudioScreen(
             )
         }
     }
-    val aiSettings by repository.aiStore.settings
-        .collectAsStateWithLifecycle(initialValue = repository.aiStore.lastSettings)
-    var aiMatch by remember(wallpaperBitmap, colorMatrixKey) { mutableStateOf<WallpaperMatch?>(null) }
-    var isAiMatching by remember(bundle.id) { mutableStateOf(false) }
     val useLiveSystemWallpaper = wallpaperBitmap == null && backdropLoadDone
     LaunchedEffect(useLiveSystemWallpaper) {
         onRevealSystemWallpaperChange(useLiveSystemWallpaper)
@@ -618,63 +607,17 @@ fun WidgetStudioScreen(
         }
     }
 
-    val runAutoMatch: () -> Unit = autoMatch@{
-        if (isAiMatching) return@autoMatch
+    val runAutoMatch: () -> Unit = {
         haptics.confirm()
-        val local = WallpaperMatch(
-            surfaceTintHex = wallpaperPalette.surfaceTints.firstOrNull()?.hex,
-            accentHex = wallpaperPalette.accents.firstOrNull()?.hex,
-            textColorHex = wallpaperPalette.textColors.firstOrNull()?.hex,
-            borderColorHex = wallpaperPalette.borderColors.firstOrNull()?.hex
+        draftOverride = draftOverride.copy(
+            surfaceTintHex = wallpaperPalette.surfaceTints.firstOrNull()?.hex ?: draftOverride.surfaceTintHex,
+            accentHex = wallpaperPalette.accents.firstOrNull()?.hex ?: draftOverride.accentHex,
+            textColorHex = wallpaperPalette.textColors.firstOrNull()?.hex ?: draftOverride.textColorHex,
+            borderColorHex = wallpaperPalette.borderColors.firstOrNull()?.hex ?: draftOverride.borderColorHex,
+            borderWidthDp = draftOverride.borderWidthDp ?: 1.2f,
+            borderOpacity = if (draftOverride.borderWidthDp == null && draftOverride.borderColorHex == null) 0.32f else draftOverride.borderOpacity
         )
-        val applyMatch: (WallpaperMatch) -> Unit = { match ->
-            draftOverride = draftOverride.copy(
-                surfaceTintHex = match.surfaceTintHex ?: draftOverride.surfaceTintHex,
-                accentHex = match.accentHex ?: draftOverride.accentHex,
-                textColorHex = match.textColorHex ?: draftOverride.textColorHex,
-                borderColorHex = match.borderColorHex ?: draftOverride.borderColorHex,
-                borderWidthDp = draftOverride.borderWidthDp ?: 1.2f,
-                borderOpacity = if (draftOverride.borderWidthDp == null && draftOverride.borderColorHex == null) 0.32f else draftOverride.borderOpacity
-            )
-        }
-        val bmp = wallpaperBitmap
-        val cached = aiMatch
-        if (!aiSettings.hasApiKey || bmp == null) {
-            applyMatch(local)
-            onBanner("Matched palette to active wallpaper", AetherBannerTone.SUCCESS)
-        } else if (cached != null) {
-            applyMatch(cached)
-            onBanner("AI matched palette to wallpaper", AetherBannerTone.SUCCESS)
-        } else {
-            isAiMatching = true
-            val before = draftOverride
-            val settings = aiSettings
-            scope.launch {
-                val request = async(Dispatchers.IO) {
-                    WallpaperAiMatcher.match(settings, bmp, activeWallpaperColorMatrix)
-                }
-                val result = withTimeoutOrNull(20_000L) { request.await() }
-                if (result == null) request.cancel()
-                isAiMatching = false
-                val now = draftOverride
-                val colorsEdited = now.surfaceTintHex != before.surfaceTintHex ||
-                    now.accentHex != before.accentHex ||
-                    now.textColorHex != before.textColorHex ||
-                    now.borderColorHex != before.borderColorHex
-                val match = result?.getOrNull()
-                if (match != null) aiMatch = match
-                if (colorsEdited) {
-                    onBanner("Kept your color changes", AetherBannerTone.INFO)
-                } else if (match != null) {
-                    applyMatch(match)
-                    onBanner("AI matched palette to wallpaper", AetherBannerTone.SUCCESS)
-                } else {
-                    applyMatch(local)
-                    val reason = result?.exceptionOrNull()?.message ?: "AI took too long."
-                    onBanner("Used on-device colors. $reason", AetherBannerTone.INFO)
-                }
-            }
-        }
+        onBanner("Matched palette to active wallpaper", AetherBannerTone.SUCCESS)
     }
 
     Box(
@@ -711,10 +654,6 @@ fun WidgetStudioScreen(
                 onSave = {
                     haptics.confirm()
                     saveCurrentStyle(true)
-                },
-                onOpenAi = {
-                    haptics.tick()
-                    showAiAssistantSheet = true
                 },
                 onOpenOverflow = { showOverflowSheet = true },
                 modifier = Modifier
@@ -982,8 +921,6 @@ fun WidgetStudioScreen(
                             pinnedCount = pinnedCount,
                             slotAspect = slotAspect,
                             wallpaperPalette = wallpaperPalette,
-                            useAiMatch = aiSettings.hasApiKey && wallpaperBitmap != null,
-                            isAiMatching = isAiMatching,
                             isParentScrolling = controlsScrollState.isScrollInProgress,
                             onDraftChange = { draftOverride = it },
                             onSelectPinSlot = { selectedPinSlot = it },
@@ -1046,8 +983,6 @@ fun WidgetStudioScreen(
             onDismiss = { showOverflowSheet = false },
             onApplyPastedStyle = { merged -> draftOverride = merged },
             onRequestResetStyle = { showResetStyleConfirm = true },
-            onOpenAiAssistant = { showAiAssistantSheet = true },
-            onOpenAiSettings = { showAiSettingsSheet = true },
             onOpenJsonEditor = { openJsonEditor() },
             onOpenRename = { showRenameSheet = true },
             onSaveAllPending = { saveAllPending(false) },
@@ -1193,93 +1128,6 @@ fun WidgetStudioScreen(
                 }
             }
         )
-        val aiPaletteSummary = remember(wallpaperPalette) {
-            WallpaperPaletteExtractor.formatSummary(wallpaperPalette)
-        }
-
-        WidgetAiAssistantSheet(
-            visible = showAiAssistantSheet,
-            repository = repository,
-            currentBundle = bundle,
-            currentPresetJson = remember(bundle.id, renderTick) { repository.readPresetJson(bundle) },
-            wallpaperBitmap = wallpaperBitmap,
-            paletteSummary = aiPaletteSummary,
-            styleOverride = draftOverride,
-            toggleStates = config.toggleStates,
-            canUndoLastAiEdit = lastAiUndoJson != null,
-            onUndoLastAiEdit = {
-                val prevJson = lastAiUndoJson ?: return@WidgetAiAssistantSheet
-                scope.launch {
-                    val res = repository.updateBundlePresetJson(bundle.id, prevJson)
-                    res.onSuccess { (updatedRecord, _) ->
-                        lastAiUndoJson = null
-                        val loaded = repository.loadPreset(updatedRecord)
-                        preset = loaded
-                        if (loaded != null) {
-                            builderState.syncFromExternal(loaded, resetDirty = true)
-                        }
-                        displayName = updatedRecord.name
-                        renderTick++
-                        showAiAssistantSheet = false
-                        onBanner("Reverted last AI edit", AetherBannerTone.INFO)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Undo failed", AetherBannerTone.ERROR)
-                    }
-                }
-            },
-            onOpenAiSettings = {
-                showAiSettingsSheet = true
-            },
-            onApplyToCurrent = { newJson ->
-                val snapshotBefore = repository.readPresetJson(bundle)
-                scope.launch {
-                    val res = repository.updateBundlePresetJson(bundle.id, newJson)
-                    res.onSuccess { (updatedRecord, skippedCount) ->
-                        if (!snapshotBefore.isNullOrBlank()) {
-                            lastAiUndoJson = snapshotBefore
-                        }
-                        val loaded = repository.loadPreset(updatedRecord)
-                        preset = loaded
-                        if (loaded != null) {
-                            builderState.syncFromExternal(loaded, resetDirty = true)
-                        }
-                        displayName = updatedRecord.name
-                        renderTick++
-                        showAiAssistantSheet = false
-                        val msg = if (skippedCount > 0) {
-                            "AI edit applied · $skippedCount layer skipped"
-                        } else {
-                            "AI edit applied"
-                        }
-                        onBanner(msg, AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Apply failed", AetherBannerTone.ERROR)
-                    }
-                }
-            },
-            onOpenInJsonEditor = { generatedJson ->
-                val raw = repository.readPresetJson(bundle).orEmpty()
-                val prettyBase = runCatching { PresetJson.prettyPrint(raw) }.getOrDefault(raw)
-                jsonBaseline = prettyBase
-                jsonDraft = generatedJson
-                showAiAssistantSheet = false
-                showJsonEditor = true
-            },
-            onSavedNewWidget = { created, _ ->
-                showAiAssistantSheet = false
-                onBanner("Saved new widget '${created.name}' to library", AetherBannerTone.SUCCESS)
-            },
-            onBanner = onBanner,
-            onDismiss = { showAiAssistantSheet = false }
-        )
-
-        AiStudioSettingsSheet(
-            visible = showAiSettingsSheet,
-            store = repository.aiStore,
-            onBanner = onBanner,
-            onDismiss = { showAiSettingsSheet = false }
-        )
-
         ConfirmDestructiveSheet(
             visible = showDeleteWidgetConfirm,
             title = "Delete widget?",
@@ -1317,7 +1165,6 @@ private fun StudioStageSection(
     onUpdateDraftOffset: (Float, Float) -> Unit,
     onClose: () -> Unit,
     onSave: () -> Unit,
-    onOpenAi: () -> Unit,
     onOpenOverflow: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1625,11 +1472,6 @@ private fun StudioStageSection(
                 }
 
                 StudioCircleButton(
-                    icon = Icons.Rounded.AutoAwesome,
-                    onClick = onOpenAi
-                )
-
-                StudioCircleButton(
                     icon = Icons.Rounded.MoreHoriz,
                     onClick = onOpenOverflow
                 )
@@ -1647,8 +1489,6 @@ private fun QuickStyleControlsContent(
     pinnedCount: Int,
     slotAspect: Float,
     wallpaperPalette: WallpaperColorPalette,
-    useAiMatch: Boolean,
-    isAiMatching: Boolean,
     isParentScrolling: Boolean,
     onDraftChange: (WidgetStyleOverride) -> Unit,
     onSelectPinSlot: (WidgetSlot) -> Unit,
@@ -1687,8 +1527,6 @@ private fun QuickStyleControlsContent(
             if (!wallpaperPalette.isEmpty) {
                 WallpaperAutoMatchCard(
                     palette = wallpaperPalette,
-                    useAi = useAiMatch,
-                    isMatching = isAiMatching,
                     onAutoMatch = onAutoMatch
                 )
             }
@@ -2263,8 +2101,6 @@ private fun StudioOverflowMenuSheet(
     onDismiss: () -> Unit,
     onApplyPastedStyle: (WidgetStyleOverride) -> Unit,
     onRequestResetStyle: () -> Unit,
-    onOpenAiAssistant: () -> Unit,
-    onOpenAiSettings: () -> Unit,
     onOpenJsonEditor: () -> Unit,
     onOpenRename: () -> Unit,
     onSaveAllPending: suspend () -> Boolean,
@@ -2321,24 +2157,6 @@ private fun StudioOverflowMenuSheet(
                     } else {
                         onRequestResetStyle()
                     }
-                }
-            )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
-                label = "AI Widget Studio",
-                labelColor = AetherColors.Accent,
-                onClick = {
-                    onDismiss()
-                    onOpenAiAssistant()
-                }
-            )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
-                label = "Google AI Studio Key",
-                labelColor = AetherColors.LabelPrimary,
-                onClick = {
-                    onDismiss()
-                    onOpenAiSettings()
                 }
             )
             HairlineDivider(startIndent = true)
@@ -2836,8 +2654,6 @@ private fun EditorActionPill(
 @Composable
 private fun WallpaperAutoMatchCard(
     palette: WallpaperColorPalette,
-    useAi: Boolean,
-    isMatching: Boolean,
     onAutoMatch: () -> Unit
 ) {
     val previewDots = remember(palette) {
@@ -2860,7 +2676,7 @@ private fun WallpaperAutoMatchCard(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             BasicText(
-                text = if (useAi) "Wallpaper Palette · AI" else "Wallpaper Palette",
+                text = "Wallpaper Palette",
                 style = AetherTypography.Caption.copy(
                     color = AetherColors.LabelPrimary,
                     fontWeight = FontWeight.SemiBold
@@ -2894,7 +2710,7 @@ private fun WallpaperAutoMatchCard(
                 modifier = Modifier.size(14.dp)
             )
             BasicText(
-                text = if (isMatching) "Matching…" else "Auto Match",
+                text = "Auto Match",
                 style = AetherTypography.TabLabel.copy(
                     color = AetherColors.OnAccent,
                     fontWeight = FontWeight.Bold

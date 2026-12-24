@@ -18,12 +18,10 @@ fun WidgetEngineSheet(
     visible: Boolean,
     config: WidgetEngineConfig,
     mediaAccessEnabled: Boolean,
-    aiConfigured: Boolean = false,
     onLiveTickChange: (Boolean) -> Unit,
     onOpenMediaAccess: () -> Unit,
     onOpenAutostart: () -> Unit,
     onCreateNewWidget: () -> Unit = {},
-    onOpenAiSettings: () -> Unit = {},
     onExportAiSkill: () -> Unit,
     onPasteJson: () -> Unit,
     onRefreshAll: () -> Unit,
@@ -70,15 +68,7 @@ fun WidgetEngineSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        IosGroupedSection(title = "AI & Import Tools") {
-            IosActionRow(
-                label = "Google AI Studio Key",
-                labelColor = AetherColors.LabelPrimary,
-                trailingText = if (aiConfigured) "Connected" else "Set up",
-                showChevron = true,
-                onClick = onOpenAiSettings
-            )
-            HairlineDivider(startIndent = true)
+        IosGroupedSection(title = "Import Tools") {
             IosActionRow(
                 label = "Smart Paste JSON from Clipboard",
                 labelColor = AetherColors.Accent,

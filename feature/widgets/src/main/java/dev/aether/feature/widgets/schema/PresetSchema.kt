@@ -288,7 +288,9 @@ data class PresetDecodeReport(
     val preset: WidgetPreset,
     val skippedLayers: Int = 0,
     val skippedTouchZones: Int = 0,
-    val repairedCount: Int = 0
+    val repairedCount: Int = 0,
+    val skipReasons: List<String> = emptyList(),
+    val rootWasWrapped: Boolean = false
 )
 
 object PresetJson {
@@ -353,16 +355,32 @@ object PresetJson {
                 throw IllegalArgumentException("Invalid JSON syntax: $msg")
             }
 
-        val rootObj = rootElement as? JsonObject
+        var rootObj = rootElement as? JsonObject
             ?: throw IllegalArgumentException("Widget JSON must start with a '{ ... }' object")
 
         var repairs = 0
-        val schemaVersion = (rootObj["schemaVersion"] as? JsonPrimitive)?.contentOrNull?.toIntOrNull() ?: 2
-        val id = (rootObj["id"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() } ?: "widget"
-        val name = (rootObj["name"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }
-            ?: (rootObj["title"] as? JsonPrimitive)?.contentOrNull?.takeIf { it.isNotBlank() }?.also { repairs++ }
+        var rootWasWrapped = false
+        if ("layers" !in rootObj) {
+            val wrapped = (rootObj["preset"] as? JsonObject) ?: (rootObj["widget"] as? JsonObject)
+            if (wrapped != null && ("layers" in wrapped || "canvas" in wrapped)) {
+                rootObj = wrapped
+                repairs++
+                rootWasWrapped = true
+            }
+        }
+
+        val schemaVersion = primitiveString(rootObj["schemaVersion"])?.let {
+            it.toIntOrNull() ?: it.toDoubleOrNull()?.toInt()
+        } ?: 2
+        val rawId = rootObj["id"]
+        val id = primitiveString(rawId) ?: run {
+            if (rawId != null && rawId !is JsonNull) repairs++
+            "widget"
+        }
+        val name = primitiveString(rootObj["name"])
+            ?: primitiveString(rootObj["title"])?.also { repairs++ }
             ?: "Widget"
-        val author = (rootObj["author"] as? JsonPrimitive)?.contentOrNull ?: ""
+        val author = primitiveString(rootObj["author"]) ?: ""
 
         val canvasObj = (rootObj["canvas"] as? JsonObject)
         val canvas = if (canvasObj != null) {
@@ -377,30 +395,33 @@ object PresetJson {
         val rawLayers = rootObj["layers"] as? JsonArray
         val decodedLayers = mutableListOf<WidgetLayer>()
         var skippedLayers = 0
+        val skipReasons = mutableListOf<String>()
 
         if (rawLayers != null) {
-            for (item in rawLayers) {
+            rawLayers.forEachIndexed { idx, item ->
                 val obj = item as? JsonObject
                 if (obj == null) {
                     skippedLayers++
-                    continue
+                    if (skipReasons.size < 3) skipReasons.add("layer #${idx + 1}: not an object")
+                    return@forEachIndexed
                 }
-                val (repairedLayer, didRepair) = repairLayerObject(obj)
-                if (didRepair) repairs++
-                val decoded = runCatching {
-                    serializer.decodeFromJsonElement<WidgetLayer>(repairedLayer)
-                }.getOrNull()
+                val (decoded, layerRepairs, layerSkipped) = decodeLayerSafely(
+                    obj = obj,
+                    label = "layer #${idx + 1}",
+                    skipReasons = skipReasons
+                )
+                repairs += layerRepairs
+                skippedLayers += layerSkipped
                 if (decoded != null) {
                     decodedLayers.add(decoded)
-                } else {
-                    skippedLayers++
                 }
             }
         }
 
         if (rawLayers != null && rawLayers.isNotEmpty() && decodedLayers.isEmpty()) {
+            val detail = if (skipReasons.isNotEmpty()) " (${skipReasons.joinToString("; ")})" else ""
             throw IllegalArgumentException(
-                "No valid layers found. Check layer 'type' (shape, text, path, image) and required fields."
+                "No valid layers found$detail. Allowed types: shape, text, path, image, group."
             )
         }
 
@@ -456,7 +477,9 @@ object PresetJson {
             preset = preset,
             skippedLayers = skippedLayers,
             skippedTouchZones = skippedZones,
-            repairedCount = repairs
+            repairedCount = repairs,
+            skipReasons = skipReasons,
+            rootWasWrapped = rootWasWrapped
         )
     }
 
@@ -548,6 +571,124 @@ object PresetJson {
         return sb.toString()
     }
 
+    private fun primitiveString(elem: JsonElement?): String? {
+        val prim = elem as? JsonPrimitive ?: return null
+        if (prim is JsonNull) return null
+        return prim.contentOrNull?.trim()?.takeIf { it.isNotEmpty() }
+    }
+
+    private fun sanitizeGradientObject(elem: JsonElement?): Pair<JsonElement?, Boolean> {
+        if (elem == null || elem is JsonNull) return null to false
+        val obj = elem as? JsonObject ?: return null to true
+        val rawColors = obj["colors"] as? JsonArray ?: return null to true
+        val cleanColors = rawColors.mapNotNull { item ->
+            primitiveString(item)?.let { JsonPrimitive(it) }
+        }
+        if (cleanColors.size < 2) return null to true
+        val map = obj.toMutableMap()
+        var changed = cleanColors.size != rawColors.size
+        map["colors"] = JsonArray(cleanColors)
+        val rawStops = map["stops"]
+        if (rawStops != null) {
+            val stopArr = rawStops as? JsonArray
+            val validStops = stopArr != null &&
+                stopArr.size == cleanColors.size &&
+                stopArr.all { it is JsonPrimitive && it !is JsonNull && it.contentOrNull?.toFloatOrNull() != null }
+            if (!validStops) {
+                map.remove("stops")
+                changed = true
+            }
+        }
+        if (map["type"] is JsonNull) { map.remove("type"); changed = true }
+        if (map["angle"] is JsonNull) { map.remove("angle"); changed = true }
+        return (if (changed) JsonObject(map) else obj) to changed
+    }
+
+    private fun sanitizeShadowObject(elem: JsonElement?): Pair<JsonElement?, Boolean> {
+        if (elem == null || elem is JsonNull) return null to false
+        val obj = elem as? JsonObject ?: return null to true
+        val map = obj.toMutableMap()
+        var changed = false
+        for (k in listOf("radius", "dx", "dy", "color")) {
+            if (map[k] is JsonNull) {
+                map.remove(k)
+                changed = true
+            }
+        }
+        return (if (changed) JsonObject(map) else obj) to changed
+    }
+
+    private fun decodeLayerSafely(
+        obj: JsonObject,
+        label: String,
+        skipReasons: MutableList<String>
+    ): Triple<WidgetLayer?, Int, Int> {
+        val (repairedLayer, didRepair) = repairLayerObject(obj)
+        var repairs = if (didRepair) 1 else 0
+        var skipped = 0
+        val layerType = primitiveString(repairedLayer["type"])?.lowercase(Locale.US).orEmpty()
+
+        if (layerType == "group") {
+            val rawKids = repairedLayer["children"] as? JsonArray
+            val validKids = mutableListOf<WidgetLayer>()
+            rawKids?.forEachIndexed { childIdx, childElem ->
+                val childObj = childElem as? JsonObject
+                if (childObj == null) {
+                    skipped++
+                    if (skipReasons.size < 3) skipReasons.add("$label child #${childIdx + 1}: not an object")
+                    return@forEachIndexed
+                }
+                val (kid, kidRepairs, kidSkipped) = decodeLayerSafely(
+                    obj = childObj,
+                    label = "$label.${childIdx + 1}",
+                    skipReasons = skipReasons
+                )
+                repairs += kidRepairs
+                skipped += kidSkipped
+                if (kid != null) validKids.add(kid)
+            }
+            val groupShellMap = repairedLayer.toMutableMap().apply {
+                put("children", JsonArray(emptyList()))
+            }
+            val decodedGroup = runCatching {
+                serializer.decodeFromJsonElement<WidgetLayer>(JsonObject(groupShellMap)) as? GroupLayer
+            }.getOrElse { err ->
+                skipped++
+                if (skipReasons.size < 3) {
+                    val msg = err.message?.substringBefore('\n')?.take(60) ?: "invalid fields"
+                    skipReasons.add("$label (group): $msg")
+                }
+                return Triple(null, repairs, skipped)
+            }
+            return if (decodedGroup != null) {
+                Triple(decodedGroup.copy(children = validKids), repairs, skipped)
+            } else {
+                skipped++
+                if (skipReasons.size < 3) skipReasons.add("$label (group): invalid fields")
+                Triple(null, repairs, skipped)
+            }
+        }
+
+        val decoded = runCatching {
+            serializer.decodeFromJsonElement<WidgetLayer>(repairedLayer)
+        }.getOrElse { err ->
+            skipped++
+            if (skipReasons.size < 3) {
+                val reason = when {
+                    layerType.isEmpty() -> "missing type"
+                    layerType !in setOf("shape", "text", "path", "image") -> "unknown type '$layerType'"
+                    layerType == "path" && primitiveString(repairedLayer["pathData"]) == null -> "missing pathData"
+                    layerType == "image" && primitiveString(repairedLayer["src"]) == null -> "missing src"
+                    else -> err.message?.substringBefore('\n')?.take(60) ?: "invalid fields"
+                }
+                val tag = if (layerType.isNotEmpty()) " ($layerType)" else ""
+                skipReasons.add("$label$tag: $reason")
+            }
+            null
+        }
+        return Triple(decoded, repairs, skipped)
+    }
+
     private fun repairCanvasObject(obj: JsonObject): JsonObject {
         val map = obj.toMutableMap()
         var changed = false
@@ -566,6 +707,19 @@ object PresetJson {
                 changed = true
             }
         }
+        for (k in listOf("width", "height", "cornerRadius", "backgroundColor")) {
+            if (map[k] is JsonNull) {
+                map.remove(k)
+                changed = true
+            }
+        }
+        if ("backgroundGradient" in map) {
+            val (fixedGrad, gradChanged) = sanitizeGradientObject(map["backgroundGradient"])
+            if (gradChanged) {
+                if (fixedGrad == null) map.remove("backgroundGradient") else map["backgroundGradient"] = fixedGrad
+                changed = true
+            }
+        }
         return if (changed) JsonObject(map) else obj
     }
 
@@ -573,7 +727,23 @@ object PresetJson {
         val map = obj.toMutableMap()
         var changed = false
 
-        val rawType = (map["type"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase(Locale.US).orEmpty()
+        var rawType = primitiveString(map["type"])?.lowercase(Locale.US).orEmpty()
+        if (rawType.isEmpty()) {
+            val inferred = when {
+                "shape" in map -> "shape"
+                "pathData" in map || "d" in map -> "path"
+                "children" in map -> "group"
+                "src" in map -> "image"
+                "text" in map -> "text"
+                else -> ""
+            }
+            if (inferred.isNotEmpty()) {
+                map["type"] = JsonPrimitive(inferred)
+                rawType = inferred
+                changed = true
+            }
+        }
+
         val mappedShape = shapeAliasMap[rawType]
         when {
             mappedShape != null -> {
@@ -595,14 +765,32 @@ object PresetJson {
                 map["type"] = JsonPrimitive("image")
                 changed = true
             }
+            rawType == "stack" || rawType == "hstack" || rawType == "row" || rawType == "vstack" || rawType == "column" -> {
+                map["type"] = JsonPrimitive("group")
+                if ("layoutMode" !in map || map["layoutMode"] is JsonNull) {
+                    val mode = when (rawType) {
+                        "hstack", "row" -> "row"
+                        "vstack", "column" -> "column"
+                        else -> "free"
+                    }
+                    map["layoutMode"] = JsonPrimitive(mode)
+                }
+                changed = true
+            }
         }
 
-        val finalType = (map["type"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase(Locale.US).orEmpty()
+        val finalType = primitiveString(map["type"])?.lowercase(Locale.US).orEmpty()
 
         val rot = map["rotation"]
-        if (rot is JsonPrimitive && !rot.isString && rot !is JsonNull) {
-            map["rotation"] = JsonPrimitive(rot.content)
-            changed = true
+        when {
+            rot is JsonPrimitive && !rot.isString && rot !is JsonNull -> {
+                map["rotation"] = JsonPrimitive(rot.content)
+                changed = true
+            }
+            rot != null && rot !is JsonPrimitive -> {
+                map.remove("rotation")
+                changed = true
+            }
         }
 
         if ("alpha" !in map && map["opacity"] is JsonPrimitive) {
@@ -617,10 +805,26 @@ object PresetJson {
             map["strokeColor"] = map["stroke"]!!
             changed = true
         }
+        for (gk in listOf("fillGradient", "strokeGradient")) {
+            if (gk in map) {
+                val (fixedGrad, gradChanged) = sanitizeGradientObject(map[gk])
+                if (gradChanged) {
+                    if (fixedGrad == null) map.remove(gk) else map[gk] = fixedGrad
+                    changed = true
+                }
+            }
+        }
+        if ("shadow" in map) {
+            val (fixedShadow, shadowChanged) = sanitizeShadowObject(map["shadow"])
+            if (shadowChanged) {
+                if (fixedShadow == null) map.remove("shadow") else map["shadow"] = fixedShadow
+                changed = true
+            }
+        }
 
         when (finalType) {
             "shape" -> {
-                val shapeName = (map["shape"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase(Locale.US)
+                val shapeName = primitiveString(map["shape"])?.lowercase(Locale.US)
                 if (shapeName != null && shapeName in shapeAliasMap && shapeAliasMap[shapeName] != shapeName) {
                     map["shape"] = JsonPrimitive(shapeAliasMap[shapeName]!!)
                     changed = true
@@ -682,19 +886,21 @@ object PresetJson {
                 }
             }
             "group" -> {
-                val rawKids = map["children"] as? JsonArray
-                if (rawKids != null) {
-                    var kidChanged = false
-                    val repairedKids = rawKids.mapNotNull { elem ->
-                        val obj = elem as? JsonObject ?: return@mapNotNull null
-                        val (fixed, didFix) = repairLayerObject(obj)
-                        if (didFix) kidChanged = true
-                        fixed
-                    }
-                    if (kidChanged) {
-                        map["children"] = JsonArray(repairedKids)
-                        changed = true
-                    }
+                if ("children" !in map && map["layers"] is JsonArray) {
+                    map["children"] = map["layers"]!!
+                    changed = true
+                }
+                if ("spacing" !in map && map["gap"] is JsonPrimitive) {
+                    map["spacing"] = map["gap"]!!
+                    changed = true
+                }
+                if ("layoutMode" !in map && map["layout"] is JsonPrimitive) {
+                    map["layoutMode"] = map["layout"]!!
+                    changed = true
+                }
+                if ("alignItems" !in map && map["align"] is JsonPrimitive) {
+                    map["alignItems"] = map["align"]!!
+                    changed = true
                 }
             }
         }
@@ -707,7 +913,8 @@ object PresetJson {
             "uppercase", "scaleType", "shape", "text", "blendMode", "segments",
             "segmentGap", "blurRadius", "dimAmount", "grayscale", "locked", "flipX", "flipY",
             "maskMode", "fillImageScaleType", "fillImageBlur", "fillImageDim", "fillImageGrayscale",
-            "curveRadius", "strokeDash", "strokeDashGap"
+            "curveRadius", "strokeDash", "strokeDashGap",
+            "name", "layoutMode", "spacing", "alignItems", "children"
         )
         for (k in nonNullKeys) {
             if (map[k] is JsonNull) {
@@ -723,16 +930,29 @@ object PresetJson {
         val map = obj.toMutableMap()
         var changed = false
 
-        if ("id" !in map || map["id"] is JsonNull || (map["id"] as? JsonPrimitive)?.contentOrNull.isNullOrBlank()) {
+        if (primitiveString(map["id"]) == null) {
             map["id"] = JsonPrimitive("tz_$index")
             changed = true
         }
+        for (k in listOf("x", "y", "width", "height")) {
+            if (map[k] is JsonNull) {
+                map.remove(k)
+                changed = true
+            }
+        }
 
-        val actionObj = map["action"] as? JsonObject
+        val rawAction = map["action"]
+        val actionObj = when (rawAction) {
+            is JsonPrimitive -> primitiveString(rawAction)?.let {
+                JsonObject(mapOf("type" to JsonPrimitive(it)))
+            }?.also { changed = true }
+            is JsonObject -> rawAction
+            else -> null
+        }
         if (actionObj != null) {
             val actMap = actionObj.toMutableMap()
             var actChanged = false
-            val rawType = (actMap["type"] as? JsonPrimitive)?.contentOrNull?.trim()?.lowercase(Locale.US).orEmpty()
+            val rawType = primitiveString(actMap["type"])?.lowercase(Locale.US).orEmpty()
             val mappedType = when (rawType) {
                 "open_app", "launch", "app" -> "launch_app"
                 "open_url", "open_link", "url", "link" -> "open_uri"
@@ -762,9 +982,18 @@ object PresetJson {
                     actChanged = true
                 }
             }
+            if (mappedType == "toggle_state" && "key" !in actMap) {
+                val alias = actMap["state"] ?: actMap["name"] ?: actMap["id"]
+                if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
+                    actMap["key"] = alias
+                    actChanged = true
+                }
+            }
             if (actChanged) {
                 map["action"] = JsonObject(actMap)
                 changed = true
+            } else if (rawAction is JsonPrimitive) {
+                map["action"] = JsonObject(actMap)
             }
         }
 

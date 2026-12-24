@@ -20,7 +20,6 @@ import androidx.datastore.preferences.core.edit
 import androidx.datastore.preferences.core.stringPreferencesKey
 import dev.aether.core.storage.AppDirectories
 import dev.aether.core.storage.PreferencesStore
-import dev.aether.core.storage.ai.AiStudioConfigStore
 import dev.aether.core.storage.SafeZipExtractor
 import dev.aether.core.storage.ZipLimits
 import dev.aether.feature.widgets.engine.RemoteViewsDispatcher
@@ -33,7 +32,13 @@ import dev.aether.feature.widgets.model.WidgetSlot
 import dev.aether.feature.widgets.model.WidgetStyleOverride
 import dev.aether.feature.widgets.provider.WidgetActionReceiver
 import dev.aether.feature.widgets.provider.WidgetUpdateScheduler
+import dev.aether.feature.widgets.schema.GroupLayer
+import dev.aether.feature.widgets.schema.ImageLayer
+import dev.aether.feature.widgets.schema.PresetDecodeReport
 import dev.aether.feature.widgets.schema.PresetJson
+import dev.aether.feature.widgets.schema.ShapeLayer
+import dev.aether.feature.widgets.schema.TextLayer
+import dev.aether.feature.widgets.schema.WidgetLayer
 import dev.aether.feature.widgets.schema.WidgetPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.flow.Flow
@@ -85,9 +90,6 @@ class WidgetRepository(
     val tokenResolver = engine.first
     val renderer = engine.second
     val dispatcher = RemoteViewsDispatcher(appContext, directories, renderer)
-    val aiStore = AiStudioConfigStore(preferences)
-    @Volatile
-    private var cachedAiSkillGuide: String? = null
 
     @Volatile
     var lastBundles: List<WidgetBundleRecord> = emptyList()
@@ -219,8 +221,12 @@ class WidgetRepository(
                 val report = PresetJson.decodeWithRepair(cleaned)
                 val preset = report.preset
                 bundleDir.mkdirs()
-                val formatted = runCatching { PresetJson.prettyPrint(cleaned) }
-                    .getOrElse { PresetJson.prettySerializer.encodeToString(preset) }
+                val formatted = if (report.rootWasWrapped) {
+                    PresetJson.prettySerializer.encodeToString(preset)
+                } else {
+                    runCatching { PresetJson.prettyPrint(cleaned) }
+                        .getOrElse { PresetJson.prettySerializer.encodeToString(preset) }
+                }
                 File(bundleDir, "preset.json").writeText(formatted, Charsets.UTF_8)
 
                 val record = WidgetBundleRecord(
@@ -234,14 +240,13 @@ class WidgetRepository(
                 )
                 updateBundles { listOf(record) + it }
 
-                val summary = buildString {
-                    append("Imported '${record.name}'")
-                    if (report.skippedLayers > 0) {
-                        append(" · ${report.skippedLayers} invalid layer skipped")
-                    } else if (report.repairedCount > 0) {
-                        append(" · auto-repaired")
-                    }
-                }
+                val missingAssets = countMissingStaticAssets(preset, bundleDir)
+                val summary = buildImportSummary(
+                    name = record.name,
+                    report = report,
+                    missingAssets = missingAssets,
+                    suggestZipForAssets = true
+                )
                 Result.success(WidgetImportOutcome(record = record, summaryMessage = summary))
             } catch (t: Throwable) {
                 bundleDir.deleteRecursively()
@@ -461,28 +466,6 @@ class WidgetRepository(
         }
     }
 
-    fun readAiSkillGuide(): String {
-        cachedAiSkillGuide?.let { return it }
-        val loaded = runCatching {
-            appContext.assets.open("guides/aether_widget_creator_skill.md")
-                .bufferedReader()
-                .use { it.readText() }
-        }.getOrDefault("")
-        if (loaded.isNotBlank()) cachedAiSkillGuide = loaded
-        return loaded
-    }
-
-    suspend fun exportAiSkillMarkdown(): Result<File> = withContext(Dispatchers.IO) {
-        runCatching {
-            val content = appContext.assets.open("guides/aether_widget_creator_skill.md")
-                .bufferedReader()
-                .use { it.readText() }
-            val outFile = File(directories.widgetExports, "SKILL.md")
-            outFile.writeText(content, Charsets.UTF_8)
-            outFile
-        }
-    }
-
     suspend fun downloadAiSkillMarkdown(): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val bytes = appContext.assets.open("guides/aether_widget_creator_skill.md").use { it.readBytes() }
@@ -629,20 +612,35 @@ class WidgetRepository(
                 )
 
                 val presetFile = findPresetFile(extractDir)
-                    ?: error("preset.json not found in archive")
+                    ?: error("No widget JSON found in archive (expected preset.json)")
                 val bundleRoot = presetFile.parentFile ?: extractDir
                 val rawPresetText = presetFile.readText(Charsets.UTF_8)
 
-                if (!rawPresetText.trimStart('\uFEFF').trim().startsWith("{")) {
-                    error("Invalid preset.json in archive")
+                val report = PresetJson.decodeWithRepair(rawPresetText)
+                val preset = report.preset
+                // Normalize imported archives so loadPreset/Studio always see preset.json at bundleRoot
+                val canonicalPresetFile = File(bundleRoot, "preset.json")
+                if (presetFile != canonicalPresetFile || report.rootWasWrapped) {
+                    val outText = if (report.rootWasWrapped) {
+                        PresetJson.prettySerializer.encodeToString(preset)
+                    } else {
+                        rawPresetText
+                    }
+                    canonicalPresetFile.writeText(outText, Charsets.UTF_8)
                 }
 
-                val preset: WidgetPreset = PresetJson.decode(rawPresetText)
-                val summaryMsg = "Imported '${preset.name.ifBlank { "Widget" }}'"
+                val missingAssets = countMissingStaticAssets(preset, bundleRoot)
+                val recordName = preset.name.ifBlank { "Widget" }
+                val summaryMsg = buildImportSummary(
+                    name = recordName,
+                    report = report,
+                    missingAssets = missingAssets,
+                    suggestZipForAssets = false
+                )
 
                 val record = WidgetBundleRecord(
                     id = id,
-                    name = preset.name.ifBlank { "Widget" },
+                    name = recordName,
                     author = preset.author,
                     bundleDirPath = bundleRoot.absolutePath,
                     canvasWidth = preset.canvas.width,
@@ -1099,7 +1097,90 @@ class WidgetRepository(
     private fun findPresetFile(root: File): File? {
         val direct = File(root, "preset.json")
         if (direct.exists()) return direct
-        return root.walkTopDown().maxDepth(2).firstOrNull { it.isFile && it.name == "preset.json" }
+
+        val allFiles = root.walkTopDown()
+            .maxDepth(3)
+            .filter { file ->
+                file.isFile && !file.path.replace('\\', '/').contains("/__MACOSX/")
+            }
+            .toList()
+
+        val presetNamed = allFiles
+            .filter { it.name.equals("preset.json", ignoreCase = true) }
+            .minByOrNull { it.relativeTo(root).path.count { ch -> ch == File.separatorChar } }
+        if (presetNamed != null) return presetNamed
+
+        val ignoredNames = setOf("style_override.json", "manifest.json", "package.json", "tsconfig.json")
+        val jsonCandidates = allFiles
+            .filter { it.extension.equals("json", ignoreCase = true) && it.name.lowercase() !in ignoredNames }
+            .sortedBy { it.relativeTo(root).path.count { ch -> ch == File.separatorChar } }
+
+        return jsonCandidates.firstOrNull { file ->
+            val txt = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            txt.contains("\"layers\"") && txt.contains("\"canvas\"")
+        } ?: jsonCandidates.firstOrNull { file ->
+            val txt = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            txt.contains("\"layers\"")
+        }
+    }
+
+    private fun countMissingStaticAssets(preset: WidgetPreset, bundleRoot: File): Int {
+        val missing = mutableSetOf<String>()
+        val canonicalRoot = runCatching { bundleRoot.canonicalFile }.getOrNull() ?: return 0
+
+        fun checkRelPath(raw: String?) {
+            val trimmed = raw?.trim().orEmpty()
+            if (trimmed.isEmpty()) return
+            if (trimmed.contains("{{") || trimmed.contains('$')) return
+            if (trimmed.startsWith("http://", ignoreCase = true) || trimmed.startsWith("https://", ignoreCase = true)) return
+            var norm = trimmed.replace('\\', '/')
+            while (norm.startsWith("/") || norm.startsWith("./")) {
+                norm = norm.removePrefix("/").removePrefix("./")
+            }
+            if (norm.isEmpty()) return
+            val target = runCatching { File(canonicalRoot, norm).canonicalFile }.getOrNull()
+            val insideRoot = target != null && target.path.startsWith(canonicalRoot.path + File.separator)
+            if (!insideRoot || !target.exists()) {
+                missing.add(norm)
+            }
+        }
+
+        fun visit(layers: List<WidgetLayer>) {
+            for (layer in layers) {
+                when (layer) {
+                    is ImageLayer -> checkRelPath(layer.src)
+                    is ShapeLayer -> checkRelPath(layer.fillImage)
+                    is TextLayer -> checkRelPath(layer.font)
+                    is GroupLayer -> visit(layer.children)
+                    else -> Unit
+                }
+            }
+        }
+
+        visit(preset.layers)
+        return missing.size
+    }
+
+    private fun buildImportSummary(
+        name: String,
+        report: PresetDecodeReport,
+        missingAssets: Int,
+        suggestZipForAssets: Boolean
+    ): String = buildString {
+        append("Imported '$name'")
+        if (report.skippedLayers > 0) {
+            append(" · ${report.skippedLayers} invalid layer skipped")
+        } else if (report.repairedCount > 0) {
+            append(" · auto-repaired")
+        }
+        if (report.skippedTouchZones > 0) {
+            append(" · ${report.skippedTouchZones} touch zone skipped")
+        }
+        if (missingAssets > 0) {
+            val suffix = if (missingAssets == 1) "asset" else "assets"
+            append(" · $missingAssets missing $suffix")
+            if (suggestZipForAssets) append(" (use .zip)")
+        }
     }
 
     private suspend fun updateBundles(transform: (List<WidgetBundleRecord>) -> List<WidgetBundleRecord>) {
