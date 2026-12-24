@@ -1,0 +1,138 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <queries>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.HOME" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_MUSIC" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.APP_CALENDAR" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.SHOW_ALARMS" />
+        </intent>
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+        <intent>
+            <action android:name="android.media.browse.MediaBrowserService" />
+        </intent>
+    </queries>
+
+    <application>
+        <receiver
+            android:name="dev.aether.feature.widgets.provider.Slot2x1WidgetProvider"
+            android:exported="true"
+            android:label="Aether 2×1">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_2x1" />
+        </receiver>
+
+        <receiver
+            android:name="dev.aether.feature.widgets.provider.Slot4x1WidgetProvider"
+            android:exported="true"
+            android:label="Aether 4×1">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_4x1" />
+        </receiver>
+
+        <receiver
+            android:name="dev.aether.feature.widgets.provider.Slot2x2WidgetProvider"
+            android:exported="true"
+            android:label="Aether 2×2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_2x2" />
+        </receiver>
+
+        <receiver
+            android:name="dev.aether.feature.widgets.provider.Slot4x2WidgetProvider"
+            android:exported="true"
+            android:label="Aether 4×2">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_4x2" />
+        </receiver>
+
+        <receiver
+            android:name="dev.aether.feature.widgets.provider.Slot4x4WidgetProvider"
+            android:exported="true"
+            android:label="Aether 4×4">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/widget_info_4x4" />
+        </receiver>
+
+        <receiver
+            android:name="dev.aether.feature.widgets.provider.WidgetActionReceiver"
+            android:exported="false">
+            <intent-filter>
+                <action android:name="dev.aether.widget.ACTION_REFRESH" />
+                <action android:name="dev.aether.widget.ACTION_TOGGLE_STATE" />
+                <action android:name="dev.aether.widget.ACTION_PIN_SUCCESS" />
+                <action android:name="dev.aether.widget.ACTION_CLOCK_TICK" />
+                <action android:name="dev.aether.widget.ACTION_MEDIA_PLAY_PAUSE" />
+                <action android:name="dev.aether.widget.ACTION_MEDIA_NEXT" />
+                <action android:name="dev.aether.widget.ACTION_MEDIA_PREV" />
+                <action android:name="dev.aether.widget.ACTION_OPEN_MEDIA_APP" />
+                <action android:name="dev.aether.widget.ACTION_OPEN_CLOCK" />
+                <action android:name="dev.aether.widget.ACTION_OPEN_CALENDAR" />
+                <action android:name="dev.aether.widget.ACTION_OPEN_AETHER" />
+            </intent-filter>
+        </receiver>
+
+        <receiver
+            android:name="dev.aether.feature.widgets.provider.WidgetBootReceiver"
+            android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+                <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
+                <action android:name="android.intent.action.TIME_SET" />
+                <action android:name="android.intent.action.TIMEZONE_CHANGED" />
+                <action android:name="android.intent.action.DATE_CHANGED" />
+            </intent-filter>
+        </receiver>
+
+        <activity
+            android:name="dev.aether.feature.widgets.provider.WidgetLaunchActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:noHistory="true"
+            android:taskAffinity=""
+            android:theme="@android:style/Theme.Translucent.NoTitleBar" />
+
+        <service
+            android:name="dev.aether.feature.widgets.media.AetherMediaListenerService"
+            android:exported="true"
+            android:label="Aether Now Playing"
+            android:permission="android.permission.BIND_NOTIFICATION_LISTENER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.notification.NotificationListenerService" />
+            </intent-filter>
+        </service>
+    </application>
+</manifest>

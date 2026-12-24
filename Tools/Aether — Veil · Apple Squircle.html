@@ -1,0 +1,1097 @@
+<!DOCTYPE html>
+<html lang="en" class="dark">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Aether — Veil · Apple Squircle</title>
+  <script src="https://cdn.tailwindcss.com"></script>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600&family=JetBrains+Mono:wght@400;500&display=swap" rel="stylesheet" />
+  <style>
+    :root {
+      --bg: #000000;
+      --surface: #111113;
+      --elevated: #1C1C1E;
+      --border: #2C2C2E;
+      --spring: cubic-bezier(0.22, 1, 0.36, 1);
+    }
+
+    * {
+      box-sizing: border-box;
+      -webkit-font-smoothing: antialiased;
+      -moz-osx-font-smoothing: grayscale;
+    }
+
+    body {
+      background-color: var(--bg);
+      color: #F5F5F7;
+      font-family: -apple-system, BlinkMacSystemFont, "SF Pro Display", "SF Pro Text", "Inter", sans-serif;
+      min-height: 100vh;
+      overflow-x: hidden;
+    }
+
+    .hig-card {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+    }
+
+    .variant-card {
+      background-color: var(--surface);
+      border: 1px solid var(--border);
+      transition: transform 0.25s var(--spring), border-color 0.2s var(--spring), background-color 0.2s var(--spring);
+    }
+
+    .variant-card:hover {
+      background-color: var(--elevated);
+      border-color: #3A3A3C;
+      transform: translateY(-2px);
+    }
+
+    .variant-card.active {
+      background-color: var(--elevated);
+      border-color: #FFFFFF;
+      box-shadow: 0 0 0 1px rgba(255, 255, 255, 0.14), 0 18px 36px -14px rgba(0, 0, 0, 0.9);
+    }
+
+    .seg-track {
+      background-color: #09090B;
+      border: 1px solid var(--border);
+    }
+
+    .seg-btn {
+      color: #8E8E93;
+      transition: background-color 0.2s var(--spring), color 0.2s var(--spring);
+    }
+
+    .seg-btn:hover {
+      color: #FFFFFF;
+    }
+
+    .seg-btn.active {
+      background-color: #2C2C2E;
+      color: #FFFFFF;
+    }
+
+    .chip-btn {
+      background-color: #09090B;
+      border: 1px solid var(--border);
+      color: #8E8E93;
+      transition: all 0.2s var(--spring);
+    }
+
+    .chip-btn:hover {
+      color: #FFFFFF;
+      border-color: #48484A;
+    }
+
+    .chip-btn.active {
+      background-color: #2C2C2E;
+      border-color: #FFFFFF;
+      color: #FFFFFF;
+    }
+
+    .swatch-btn {
+      background-color: #09090B;
+      border: 1px solid var(--border);
+      color: #AEAEB2;
+      transition: all 0.2s var(--spring);
+    }
+
+    .swatch-btn:hover {
+      border-color: #48484A;
+      color: #FFFFFF;
+    }
+
+    .swatch-btn.active {
+      background-color: var(--elevated);
+      border-color: #FFFFFF;
+      color: #FFFFFF;
+    }
+
+    .stage-dark {
+      background-color: #09090B;
+    }
+
+    .stage-light {
+      background-color: #F2F2F7;
+    }
+
+    .stage-alpha {
+      background-color: #141416;
+      background-image:
+        linear-gradient(45deg, #222226 25%, transparent 25%),
+        linear-gradient(-45deg, #222226 25%, transparent 25%),
+        linear-gradient(45deg, transparent 75%, #222226 75%),
+        linear-gradient(-45deg, transparent 75%, #222226 75%);
+      background-size: 18px 18px;
+      background-position: 0 0, 0 9px, 9px -9px, -9px 0px;
+    }
+
+    .btn-primary {
+      background-color: #FFFFFF;
+      color: #000000;
+      transition: opacity 0.18s ease, transform 0.16s var(--spring);
+    }
+
+    .btn-primary:hover {
+      opacity: 0.92;
+    }
+
+    .btn-primary:active {
+      transform: scale(0.985);
+    }
+
+    .btn-secondary {
+      background-color: var(--elevated);
+      border: 1px solid var(--border);
+      color: #F5F5F7;
+      transition: background-color 0.18s ease, border-color 0.18s ease, transform 0.16s var(--spring);
+    }
+
+    .btn-secondary:hover {
+      background-color: #262629;
+      border-color: #48484A;
+    }
+
+    .btn-secondary:active {
+      transform: scale(0.985);
+    }
+
+    /* Apple-style clean range slider */
+    input[type="range"].hig-slider {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 999px;
+      background: #2C2C2E;
+      outline: none;
+    }
+
+    input[type="range"].hig-slider::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      appearance: none;
+      width: 16px;
+      height: 16px;
+      border-radius: 999px;
+      background: #FFFFFF;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+      transition: transform 0.15s var(--spring);
+    }
+
+    input[type="range"].hig-slider::-webkit-slider-thumb:hover {
+      transform: scale(1.12);
+    }
+
+    input[type="range"].hig-slider::-moz-range-thumb {
+      width: 16px;
+      height: 16px;
+      border: none;
+      border-radius: 999px;
+      background: #FFFFFF;
+      cursor: pointer;
+      box-shadow: 0 2px 6px rgba(0, 0, 0, 0.55);
+    }
+
+    #toast {
+      transition: opacity 0.24s var(--spring), transform 0.24s var(--spring);
+    }
+  </style>
+</head>
+<body class="flex flex-col">
+
+  <!-- Minimal Header -->
+  <header class="sticky top-0 z-30 bg-black/85 backdrop-blur-xl border-b border-[#2C2C2E]">
+    <div class="max-w-6xl mx-auto px-5 py-3.5 flex items-center justify-between gap-3">
+      <div class="flex items-center gap-2.5">
+        <span class="w-2 h-2 rounded-full bg-white"></span>
+        <h1 class="text-[15px] font-semibold tracking-[-0.02em] text-white">Aether · Veil</h1>
+      </div>
+      <span id="header-formula-badge" class="font-mono text-[11px] text-[#AEAEB2] px-3 py-1 rounded-full bg-[#111113] border border-[#2C2C2E]">
+        Apple G² Squircle · R 22.37% · s 60%
+      </span>
+    </div>
+  </header>
+
+  <!-- Main Workspace -->
+  <main class="flex-1 max-w-6xl w-full mx-auto px-5 py-7 flex flex-col gap-6">
+
+    <!-- 4 Material Solid Variant Cards -->
+    <section id="variant-strip" class="grid grid-cols-2 sm:grid-cols-4 gap-3.5" aria-label="Variants">
+      <!-- Rendered dynamically -->
+    </section>
+
+    <!-- Split Studio Workspace -->
+    <section class="grid grid-cols-1 lg:grid-cols-12 gap-6 items-start">
+
+      <!-- Left Column: Hero Stage & Scale Strip (7 cols) -->
+      <div class="lg:col-span-7 flex flex-col gap-5">
+
+        <!-- Hero Preview Card -->
+        <div class="hig-card rounded-3xl p-5 sm:p-6 flex flex-col gap-5">
+
+          <!-- 280x280 Stage -->
+          <div id="stage-surface" class="stage-dark border border-[#2C2C2E] rounded-2xl min-h-[348px] flex items-center justify-center p-6 relative overflow-hidden transition-colors duration-200">
+            <div class="relative flex items-center justify-center" style="width: 280px; height: 280px;">
+              <!-- Live Icon SVG -->
+              <div id="hero-svg-host" style="width: 280px; height: 280px;"></div>
+
+              <!-- Compare Standard Border-Radius Overlay -->
+              <svg id="overlay-compare" viewBox="0 0 512 512" width="280" height="280" class="hidden absolute inset-0 pointer-events-none z-10">
+                <path id="compare-rx-path" d="" fill="none" stroke="#FF453A" stroke-width="3.2" stroke-dasharray="10 7"/>
+              </svg>
+
+              <!-- Apple / Android Optical Keylines Overlay -->
+              <svg id="overlay-keylines" viewBox="0 0 512 512" width="280" height="280" class="hidden absolute inset-0 pointer-events-none z-10">
+                <rect x="64" y="64" width="384" height="384" fill="none" stroke="rgba(10,132,255,0.45)" stroke-width="1.5" stroke-dasharray="6 5"/>
+                <circle cx="256" cy="256" r="156.44" fill="none" stroke="#FF9F0A" stroke-width="2" stroke-dasharray="8 5"/>
+                <circle cx="256" cy="256" r="224" fill="none" stroke="rgba(10,132,255,0.35)" stroke-width="1.5"/>
+                <line x1="256" y1="0" x2="256" y2="512" stroke="rgba(255,255,255,0.22)" stroke-width="1.2"/>
+                <line x1="0" y1="256" x2="512" y2="256" stroke="rgba(255,255,255,0.22)" stroke-width="1.2"/>
+                <line x1="0" y1="0" x2="512" y2="512" stroke="rgba(255,255,255,0.12)" stroke-width="1.2"/>
+                <line x1="512" y1="0" x2="0" y2="512" stroke="rgba(255,255,255,0.12)" stroke-width="1.2"/>
+              </svg>
+            </div>
+          </div>
+
+          <!-- Quick Pill Controls -->
+          <div class="flex flex-col gap-3">
+            <!-- Formula -->
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-xs font-medium text-[#8E8E93]">Formula</span>
+              <div class="seg-track p-1 rounded-xl inline-flex flex-wrap items-center gap-1 text-xs font-medium">
+                <button data-formula="apple" class="seg-btn active px-2.5 py-1.5 rounded-lg">Apple G²</button>
+                <button data-formula="superellipse" class="seg-btn px-2.5 py-1.5 rounded-lg">Superellipse n=5</button>
+                <button data-formula="circle" class="seg-btn px-2.5 py-1.5 rounded-lg">Circle</button>
+                <button data-formula="adaptive" class="seg-btn px-2.5 py-1.5 rounded-lg">108dp Adaptive</button>
+              </div>
+            </div>
+
+            <!-- Overlays -->
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-xs font-medium text-[#8E8E93]">Overlays</span>
+              <div class="inline-flex flex-wrap items-center gap-2">
+                <button id="btn-compare" class="chip-btn px-3 py-1.5 rounded-xl text-xs font-medium">Compare Rx</button>
+                <button id="btn-keylines" class="chip-btn px-3 py-1.5 rounded-xl text-xs font-medium">Keylines</button>
+                <button id="btn-hairline" class="chip-btn active px-3 py-1.5 rounded-xl text-xs font-medium">Hairline</button>
+              </div>
+            </div>
+
+            <!-- Stage BG -->
+            <div class="flex items-center justify-between gap-2 flex-wrap">
+              <span class="text-xs font-medium text-[#8E8E93]">Stage BG</span>
+              <div class="seg-track p-1 rounded-xl inline-flex items-center gap-1 text-xs font-medium">
+                <button data-stagebg="dark" class="seg-btn active px-2.5 py-1.5 rounded-lg">Dark</button>
+                <button data-stagebg="light" class="seg-btn px-2.5 py-1.5 rounded-lg">Light</button>
+                <button data-stagebg="alpha" class="seg-btn px-2.5 py-1.5 rounded-lg">Alpha Grid</button>
+              </div>
+            </div>
+          </div>
+
+        </div>
+
+        <!-- Scale & Launcher Strip (64 / 48 / 36 / 24 / 18 on Dark & Light) -->
+        <div class="hig-card rounded-3xl p-5 flex flex-col gap-3.5">
+          <div class="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <!-- Dark Pill -->
+            <div class="bg-[#09090B] border border-[#2C2C2E] rounded-2xl p-4 flex items-end justify-between gap-2">
+              <div class="flex flex-col items-center gap-1.5"><div id="dark-64" style="width:64px;height:64px;"></div><span class="font-mono text-[10px] text-[#8E8E93]">64</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="dark-48" style="width:48px;height:48px;"></div><span class="font-mono text-[10px] text-[#8E8E93]">48</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="dark-36" style="width:36px;height:36px;"></div><span class="font-mono text-[10px] text-[#8E8E93]">36</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="dark-24" style="width:24px;height:24px;"></div><span class="font-mono text-[10px] text-[#8E8E93]">24</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="dark-18" style="width:18px;height:18px;"></div><span class="font-mono text-[10px] text-[#8E8E93]">18</span></div>
+            </div>
+
+            <!-- Light Pill -->
+            <div class="bg-[#F2F2F7] border border-[#2C2C2E] rounded-2xl p-4 flex items-end justify-between gap-2">
+              <div class="flex flex-col items-center gap-1.5"><div id="light-64" style="width:64px;height:64px;"></div><span class="font-mono text-[10px] text-[#636366]">64</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="light-48" style="width:48px;height:48px;"></div><span class="font-mono text-[10px] text-[#636366]">48</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="light-36" style="width:36px;height:36px;"></div><span class="font-mono text-[10px] text-[#636366]">36</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="light-24" style="width:24px;height:24px;"></div><span class="font-mono text-[10px] text-[#636366]">24</span></div>
+              <div class="flex flex-col items-center gap-1.5"><div id="light-18" style="width:18px;height:18px;"></div><span class="font-mono text-[10px] text-[#636366]">18</span></div>
+            </div>
+          </div>
+        </div>
+
+      </div>
+
+      <!-- Right Column: Compact Inspector (5 cols) -->
+      <div class="lg:col-span-5 flex flex-col gap-5">
+
+        <!-- Flat Solid Palettes -->
+        <div class="hig-card rounded-3xl p-5 flex flex-col gap-3.5">
+          <span class="text-xs font-medium text-[#8E8E93]">Palette</span>
+          <div id="palette-grid" class="grid grid-cols-2 gap-2.5">
+            <!-- Rendered dynamically -->
+          </div>
+        </div>
+
+        <!-- Apple Curve Tuning -->
+        <div class="hig-card rounded-3xl p-5 flex flex-col gap-4">
+          <div class="flex items-center justify-between">
+            <span class="text-xs font-medium text-[#8E8E93]">Apple Curve Tuning</span>
+            <button id="btn-reset-hig" class="text-[11px] font-medium text-[#0A84FF] hover:opacity-80 transition">Reset Apple HIG</button>
+          </div>
+
+          <!-- Corner Radius R -->
+          <div class="flex flex-col gap-2">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-[#F5F5F7] font-medium">Corner Radius R</span>
+              <span id="val-radius" class="font-mono text-[#AEAEB2]">22.37%</span>
+            </div>
+            <input id="slider-radius" type="range" min="18" max="28" step="0.01" value="22.37" class="hig-slider" />
+          </div>
+
+          <!-- Continuity s -->
+          <div class="flex flex-col gap-2">
+            <div class="flex items-center justify-between text-xs">
+              <span class="text-[#F5F5F7] font-medium">Continuity s</span>
+              <span id="val-smooth" class="font-mono text-[#AEAEB2]">60%</span>
+            </div>
+            <input id="slider-smooth" type="range" min="0" max="100" step="1" value="60" class="hig-slider" />
+          </div>
+
+          <!-- Live Mathematical Readout -->
+          <div class="bg-[#09090B] border border-[#2C2C2E] rounded-xl px-3.5 py-2.5 flex items-center justify-between font-mono text-[11px] text-[#AEAEB2]">
+            <span id="readout-p">p = 1.5287·R</span>
+            <span id="readout-arc">Arc = 36.0°</span>
+          </div>
+        </div>
+
+        <!-- Export Panel -->
+        <div class="hig-card rounded-3xl p-5 flex flex-col gap-2.5">
+          <span class="text-xs font-medium text-[#8E8E93] mb-0.5">Export</span>
+
+          <button id="btn-dl-svg" class="btn-primary w-full py-3 px-4 rounded-xl text-xs font-semibold flex items-center justify-center gap-2">
+            <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5m0 0L5 7m3 3l3-3M3 13h10"/></svg>
+            <span>Download 512px SVG</span>
+          </button>
+
+          <button id="btn-dl-png" class="btn-secondary w-full py-2.5 px-4 rounded-xl text-xs font-medium flex items-center justify-center gap-2">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><rect x="2" y="2.5" width="12" height="11" rx="2"/><circle cx="6" cy="6.5" r="1.2"/><path d="M14 11l-3.2-3.2L6 12.6"/></svg>
+            <span>Download 1024px PNG</span>
+          </button>
+
+          <button id="btn-dl-108" class="btn-secondary w-full py-2.5 px-4 rounded-xl text-xs font-medium flex items-center justify-center gap-2">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v7.5m0 0L5 7m3 3l3-3M3 13h10"/></svg>
+            <span>108dp Foreground SVG</span>
+          </button>
+
+          <button id="btn-view-code" class="btn-secondary w-full py-2.5 px-4 rounded-xl text-xs font-medium flex items-center justify-center gap-2">
+            <svg class="w-3.5 h-3.5" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round"><path d="M5 4L2 8l3 4M11 4l3 4-3 4M9 3l-2 10"/></svg>
+            <span>View Code</span>
+          </button>
+        </div>
+
+      </div>
+
+    </section>
+
+  </main>
+
+  <!-- 4-Tab View Code Modal -->
+  <div id="code-modal" class="hidden fixed inset-0 z-50 bg-black/80 backdrop-blur-md flex items-center justify-center p-4">
+    <div class="hig-card rounded-3xl max-w-2xl w-full p-5 flex flex-col gap-4 shadow-2xl">
+      <div class="flex items-center justify-between gap-2">
+        <div class="seg-track p-1 rounded-xl inline-flex flex-wrap items-center gap-1 text-[11px] font-medium">
+          <button data-codetab="path" class="seg-btn active px-2.5 py-1.5 rounded-lg">Apple Squircle Path</button>
+          <button data-codetab="svg" class="seg-btn px-2.5 py-1.5 rounded-lg">Full 512px SVG</button>
+          <button data-codetab="xml" class="seg-btn px-2.5 py-1.5 rounded-lg">VectorDrawable XML</button>
+          <button data-codetab="compose" class="seg-btn px-2.5 py-1.5 rounded-lg">Compose ImageVector</button>
+        </div>
+        <button id="btn-close-modal" class="w-8 h-8 rounded-xl bg-[#1C1C1E] hover:bg-[#2C2C2E] flex items-center justify-center text-[#AEAEB2] hover:text-white transition shrink-0" aria-label="Close">
+          <svg class="w-4 h-4" viewBox="0 0 16 16" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+
+      <pre id="modal-code-box" class="bg-[#09090B] border border-[#2C2C2E] rounded-2xl p-4 font-mono text-[11px] leading-relaxed text-[#E5E5EA] overflow-auto max-h-[55vh] select-all whitespace-pre-wrap break-all"></pre>
+
+      <div class="flex items-center justify-end gap-2.5">
+        <button id="btn-modal-download" class="btn-secondary py-2 px-4 rounded-xl text-xs font-medium">Download</button>
+        <button id="btn-modal-copy" class="btn-primary py-2 px-4 rounded-xl text-xs font-semibold">Copy</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Toast -->
+  <div id="toast" class="fixed bottom-6 left-1/2 -translate-x-1/2 translate-y-4 opacity-0 pointer-events-none z-50 bg-[#1C1C1E] border border-[#3A3A3C] text-white text-xs font-medium px-4 py-2.5 rounded-full shadow-2xl">
+    Copied
+  </div>
+
+  <script>
+    const fmt = (n) => Number(n.toFixed(3));
+
+    /**
+     * EXACT APPLE iOS/macOS CONTINUOUS CURVATURE (G2) SQUIRCLE FORMULA
+     * Clothoid-like cubic Bézier bridges + circular corner arcs with exact G0/G1/G2 continuity.
+     */
+    function buildAppleSquirclePath(size, radiusRatio = 0.2237, smoothing = 0.60, inset = 0) {
+      const s = size - inset * 2;
+      const x0 = inset;
+      const y0 = inset;
+      const x1 = size - inset;
+      const y1 = size - inset;
+      const R = Math.min(s * radiusRatio, s / 2);
+
+      // Pure standard rounded rectangle when smoothing === 0
+      if (smoothing <= 0.001) {
+        return buildStdRoundedRectPath(size, radiusRatio, inset);
+      }
+
+      const phi = (Math.PI / 4) * smoothing;
+      const sinPhi = Math.sin(phi);
+      const cosPhi = Math.cos(phi);
+      const tanHalf = Math.tan(phi / 2);
+
+      const dxArc = R * (1 - sinPhi);
+      const dyArc = R * (1 - cosPhi);
+
+      const tDist = R * (1 - tanHalf);
+      const L2 = R * tanHalf;
+      const L1 = (1.5 * L2 * L2) / (R * sinPhi);
+
+      let p = Math.min(R * (1 + smoothing * 0.8811083), s / 2);
+      const minP = tDist + L1 + 0.01 * R;
+      if (p < minP) p = Math.min(minP, s / 2);
+
+      const c1 = Math.min(tDist + L1, p);
+      const c2 = tDist;
+
+      // Clockwise construction: Top-Right -> Bottom-Right -> Bottom-Left -> Top-Left
+      return [
+        `M ${fmt(x0 + p)} ${fmt(y0)}`,
+        `L ${fmt(x1 - p)} ${fmt(y0)}`,
+        // Top-Right corner
+        `C ${fmt(x1 - c1)} ${fmt(y0)} ${fmt(x1 - c2)} ${fmt(y0)} ${fmt(x1 - dxArc)} ${fmt(y0 + dyArc)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x1 - dyArc)} ${fmt(y0 + dxArc)}`,
+        `C ${fmt(x1)} ${fmt(y0 + c2)} ${fmt(x1)} ${fmt(y0 + c1)} ${fmt(x1)} ${fmt(y0 + p)}`,
+        `L ${fmt(x1)} ${fmt(y1 - p)}`,
+        // Bottom-Right corner
+        `C ${fmt(x1)} ${fmt(y1 - c1)} ${fmt(x1)} ${fmt(y1 - c2)} ${fmt(x1 - dyArc)} ${fmt(y1 - dxArc)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x1 - dxArc)} ${fmt(y1 - dyArc)}`,
+        `C ${fmt(x1 - c2)} ${fmt(y1)} ${fmt(x1 - c1)} ${fmt(y1)} ${fmt(x1 - p)} ${fmt(y1)}`,
+        `L ${fmt(x0 + p)} ${fmt(y1)}`,
+        // Bottom-Left corner
+        `C ${fmt(x0 + c1)} ${fmt(y1)} ${fmt(x0 + c2)} ${fmt(y1)} ${fmt(x0 + dxArc)} ${fmt(y1 - dyArc)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x0 + dyArc)} ${fmt(y1 - dxArc)}`,
+        `C ${fmt(x0)} ${fmt(y1 - c2)} ${fmt(x0)} ${fmt(y1 - c1)} ${fmt(x0)} ${fmt(y1 - p)}`,
+        `L ${fmt(x0)} ${fmt(y0 + p)}`,
+        // Top-Left corner
+        `C ${fmt(x0)} ${fmt(y0 + c1)} ${fmt(x0)} ${fmt(y0 + c2)} ${fmt(x0 + dyArc)} ${fmt(y0 + dxArc)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x0 + dxArc)} ${fmt(y0 + dyArc)}`,
+        `C ${fmt(x0 + c2)} ${fmt(y0)} ${fmt(x0 + c1)} ${fmt(y0)} ${fmt(x0 + p)} ${fmt(y0)}`,
+        'Z'
+      ].join(' ');
+    }
+
+    /**
+     * Mathematical Lamé Quintic Superellipse: |x/a|^n + |y/b|^n = 1
+     */
+    function buildSuperellipsePath(size, n = 5, inset = 0, steps = 160) {
+      const a = (size - inset * 2) / 2;
+      const cx = size / 2;
+      const cy = size / 2;
+      const exp = 2 / n;
+      const cmds = [];
+
+      for (let i = 0; i <= steps; i++) {
+        const t = (i / steps) * Math.PI * 2;
+        const ct = Math.cos(t);
+        const st = Math.sin(t);
+        const x = cx + a * Math.sign(ct) * Math.pow(Math.abs(ct), exp);
+        const y = cy + a * Math.sign(st) * Math.pow(Math.abs(st), exp);
+        cmds.push(`${i === 0 ? 'M' : 'L'} ${fmt(x)} ${fmt(y)}`);
+      }
+      cmds.push('Z');
+      return cmds.join(' ');
+    }
+
+    /**
+     * Standard Circular-Arc Rounded Rectangle (for visual Compare Rx overlay)
+     */
+    function buildStdRoundedRectPath(size, radiusRatio = 0.2237, inset = 0) {
+      const s = size - inset * 2;
+      const x0 = inset;
+      const y0 = inset;
+      const x1 = size - inset;
+      const y1 = size - inset;
+      const R = Math.min(s * radiusRatio, s / 2);
+
+      return [
+        `M ${fmt(x0 + R)} ${fmt(y0)}`,
+        `L ${fmt(x1 - R)} ${fmt(y0)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x1)} ${fmt(y0 + R)}`,
+        `L ${fmt(x1)} ${fmt(y1 - R)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x1 - R)} ${fmt(y1)}`,
+        `L ${fmt(x0 + R)} ${fmt(y1)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x0)} ${fmt(y1 - R)}`,
+        `L ${fmt(x0)} ${fmt(y0 + R)}`,
+        `A ${fmt(R)} ${fmt(R)} 0 0 1 ${fmt(x0 + R)} ${fmt(y0)}`,
+        'Z'
+      ].join(' ');
+    }
+
+    /**
+     * Exact Veil Material Solid Geometry (512x512, 100% flat solid, evenodd cutouts)
+     */
+    const VEIL_PATHS = {
+      standard: {
+        orb: 'M 296 110 A 34 34 0 1 0 296 178 A 34 34 0 1 0 296 110 Z',
+        wave: 'M 114 274 C 142 184 214 156 266 190 C 314 222 356 226 398 176 C 386 244 344 278 286 272 C 232 266 178 248 114 298 Z',
+        monolithCompound: [
+          'M 122 318 C 176 286 232 280 282 294 C 328 306 360 296 390 278 L 390 346 C 390 378 366 398 332 398 L 180 398 C 146 398 122 378 122 346 Z',
+          'M 172 323 H 340 A 6 6 0 0 1 340 335 H 172 A 6 6 0 0 1 172 323 Z',
+          'M 172 347 H 304 A 6 6 0 0 1 304 359 H 172 A 6 6 0 0 1 172 347 Z',
+          'M 172 371 H 262 A 6 6 0 0 1 262 383 H 172 A 6 6 0 0 1 172 371 Z'
+        ].join(' ')
+      },
+      symbol24: {
+        orb: 'M 296 102 A 39 39 0 1 0 296 180 A 39 39 0 1 0 296 102 Z',
+        wave: 'M 108 270 C 138 176 212 150 266 184 C 314 216 356 220 400 172 C 390 242 346 278 286 272 C 232 266 176 248 108 298 Z',
+        monolithCompound: [
+          'M 118 322 C 174 290 232 284 282 298 C 328 310 362 300 394 282 L 394 346 C 394 380 368 402 332 402 L 180 402 C 144 402 118 380 118 346 Z',
+          'M 178 328 H 334 A 10 10 0 0 1 334 348 H 178 A 10 10 0 0 1 178 328 Z',
+          'M 178 362 H 284 A 10 10 0 0 1 284 382 H 178 A 10 10 0 0 1 178 362 Z'
+        ].join(' ')
+      }
+    };
+
+    const VARIANTS = [
+      { id: 'solid-mono', name: 'Solid Mono' },
+      { id: 'material-tonal', name: 'Material Tonal' },
+      { id: 'material-paper', name: 'Material Paper' },
+      { id: 'symbol-24dp', name: 'Symbol 24dp' }
+    ];
+
+    const PALETTES = [
+      { id: 'obsidian', name: 'Obsidian', bg: '#111113', veil: '#FFFFFF', orb: '#FFFFFF', monolith: '#787B84', accent: '#0A84FF', paperBg: '#F4F4F6', paperInk: '#111113', paperMono: '#8E9199', darkPlate: true },
+      { id: 'graphite', name: 'Graphite', bg: '#1C1D21', veil: '#F5F5F7', orb: '#D1D1D6', monolith: '#686A73', accent: '#64D2FF', paperBg: '#ECECEF', paperInk: '#1C1D21', paperMono: '#8A8C94', darkPlate: true },
+      { id: 'air-blue', name: 'Air Blue', bg: '#0B57D0', veil: '#FFFFFF', orb: '#D3E3FD', monolith: '#8AB4F8', accent: '#A8C7FA', paperBg: '#EDF3FF', paperInk: '#0B57D0', paperMono: '#7BA8F5', darkPlate: true },
+      { id: 'emerald', name: 'Emerald', bg: '#0E2920', veil: '#7CF2C3', orb: '#B7FCE0', monolith: '#2B7A5E', accent: '#30D158', paperBg: '#EAF8F2', paperInk: '#0E2920', paperMono: '#4D9E80', darkPlate: true },
+      { id: 'paper', name: 'Paper', bg: '#F4F4F6', veil: '#111113', orb: '#111113', monolith: '#8E9199', accent: '#007AFF', paperBg: '#FFFFFF', paperInk: '#111113', paperMono: '#9A9DA6', darkPlate: false },
+      { id: 'signal', name: 'Signal', bg: '#141416', veil: '#FFFFFF', orb: '#FF453A', monolith: '#6E7078', accent: '#FF453A', paperBg: '#FFF1F0', paperInk: '#141416', paperMono: '#E07A74', darkPlate: true }
+    ];
+
+    const state = {
+      variantId: 'solid-mono',
+      paletteId: 'obsidian',
+      formula: 'apple',     // apple | superellipse | circle | adaptive
+      stageBg: 'dark',      // dark | light | alpha
+      compareRx: false,
+      keylines: false,
+      hairline: true,
+      radiusPct: 22.37,
+      smoothPct: 60,
+      codeTab: 'path'
+    };
+
+    function getPalette() {
+      return PALETTES.find(p => p.id === state.paletteId) || PALETTES[0];
+    }
+
+    function resolveVariantColors(variantId, palette) {
+      if (variantId === 'material-paper') {
+        return {
+          bg: palette.paperBg,
+          veil: palette.paperInk,
+          orb: palette.paperInk,
+          monolith: palette.paperMono,
+          isDark: false
+        };
+      }
+      if (variantId === 'material-tonal') {
+        return {
+          bg: palette.bg,
+          veil: palette.veil,
+          orb: palette.accent,
+          monolith: palette.monolith,
+          isDark: palette.darkPlate
+        };
+      }
+      if (variantId === 'symbol-24dp') {
+        return {
+          bg: palette.bg,
+          veil: palette.veil,
+          orb: palette.veil,
+          monolith: palette.veil,
+          isDark: palette.darkPlate
+        };
+      }
+      // solid-mono
+      return {
+        bg: palette.bg,
+        veil: palette.veil,
+        orb: palette.veil,
+        monolith: palette.monolith,
+        isDark: palette.darkPlate
+      };
+    }
+
+    function getPlatePath(formula, inset = 0) {
+      const rRatio = state.radiusPct / 100;
+      const smooth = state.smoothPct / 100;
+      if (formula === 'superellipse') {
+        return buildSuperellipsePath(512, 5, inset, 160);
+      }
+      if (formula === 'circle') {
+        const r = 256 - inset;
+        return `M 256 ${fmt(inset)} A ${fmt(r)} ${fmt(r)} 0 1 0 256 ${fmt(512 - inset)} A ${fmt(r)} ${fmt(r)} 0 1 0 256 ${fmt(inset)} Z`;
+      }
+      return buildAppleSquirclePath(512, rRatio, smooth, inset);
+    }
+
+    function buildForegroundSvgElements(variantId, colors) {
+      const geo = variantId === 'symbol-24dp' ? VEIL_PATHS.symbol24 : VEIL_PATHS.standard;
+      return `  <path d="${geo.monolithCompound}" fill="${colors.monolith}" fill-rule="evenodd"/>
+  <path d="${geo.wave}" fill="${colors.veil}"/>
+  <path d="${geo.orb}" fill="${colors.orb}"/>`;
+    }
+
+    /**
+     * Render complete 512x512 SVG (Zero <defs> needed — direct exact Apple Squircle <path> plate!)
+     */
+    function renderIconSvg(variantId, palette, formula, size = '100%', includeHairline = false) {
+      const colors = resolveVariantColors(variantId, palette);
+      const fg = buildForegroundSvgElements(variantId, colors);
+
+      if (formula === 'adaptive') {
+        return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}">
+  <g transform="translate(86, 86) scale(0.664)">
+${fg}
+  </g>
+</svg>`;
+      }
+
+      const plateD = getPlatePath(formula, 0);
+      let hairlineEl = '';
+      if (includeHairline && colors.isDark) {
+        const strokeD = getPlatePath(formula, 1.5);
+        hairlineEl = `\n  <path d="${strokeD}" fill="none" stroke="rgba(255,255,255,0.14)" stroke-width="2"/>`;
+      }
+
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="${size}" height="${size}">
+  <path d="${plateD}" fill="${colors.bg}"/>
+${fg}${hairlineEl}
+</svg>`;
+    }
+
+    /**
+     * 108dp Android Adaptive Foreground SVG (scaled inside 66/108 safe zone)
+     */
+    function buildAdaptive108Svg(variantId, palette) {
+      const colors = resolveVariantColors(variantId, palette);
+      const fg = buildForegroundSvgElements(variantId, colors);
+      return `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 108 108" width="108" height="108">
+  <g transform="translate(18.14, 18.14) scale(0.14)">
+${fg}
+  </g>
+</svg>`;
+    }
+
+    /**
+     * Android VectorDrawable XML (ic_launcher_foreground.xml)
+     */
+    function buildVectorDrawableXml(variantId, palette) {
+      const colors = resolveVariantColors(variantId, palette);
+      const geo = variantId === 'symbol-24dp' ? VEIL_PATHS.symbol24 : VEIL_PATHS.standard;
+      return `<?xml version="1.0" encoding="utf-8"?>
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="108dp"
+    android:height="108dp"
+    android:viewportWidth="512"
+    android:viewportHeight="512">
+    <group
+        android:pivotX="256"
+        android:pivotY="256"
+        android:scaleX="0.664"
+        android:scaleY="0.664">
+        <path
+            android:fillColor="${colors.monolith.toUpperCase()}"
+            android:fillType="evenOdd"
+            android:pathData="${geo.monolithCompound}" />
+        <path
+            android:fillColor="${colors.veil.toUpperCase()}"
+            android:pathData="${geo.wave}" />
+        <path
+            android:fillColor="${colors.orb.toUpperCase()}"
+            android:pathData="${geo.orb}" />
+    </group>
+</vector>`;
+    }
+
+    /**
+     * Jetpack Compose ImageVector (AetherIcon.kt)
+     */
+    function buildComposeKotlin(variantId, palette) {
+      const colors = resolveVariantColors(variantId, palette);
+      const geo = variantId === 'symbol-24dp' ? VEIL_PATHS.symbol24 : VEIL_PATHS.standard;
+      const toHex = (c) => `0xFF${c.slice(1, 7).toUpperCase()}`;
+
+      return `package dev.aether.core.designsystem.components
+
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.PathFillType
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.graphics.vector.addPathNodes
+import androidx.compose.ui.unit.dp
+
+val AetherVeilIcon: ImageVector by lazy {
+    ImageVector.Builder(
+        name = "AetherVeilSolid",
+        defaultWidth = 24.dp,
+        defaultHeight = 24.dp,
+        viewportWidth = 512f,
+        viewportHeight = 512f
+    ).apply {
+        addPath(
+            pathData = addPathNodes("${geo.monolithCompound}"),
+            fill = SolidColor(Color(${toHex(colors.monolith)})),
+            pathFillType = PathFillType.EvenOdd
+        )
+        addPath(
+            pathData = addPathNodes("${geo.wave}"),
+            fill = SolidColor(Color(${toHex(colors.veil)}))
+        )
+        addPath(
+            pathData = addPathNodes("${geo.orb}"),
+            fill = SolidColor(Color(${toHex(colors.orb)}))
+        )
+    }.build()
+}`;
+    }
+
+    // Toast helper
+    let toastTimer = null;
+    function showToast(msg) {
+      const el = document.getElementById('toast');
+      el.textContent = msg;
+      el.classList.remove('opacity-0', 'translate-y-4');
+      el.classList.add('opacity-100', 'translate-y-0');
+      clearTimeout(toastTimer);
+      toastTimer = setTimeout(() => {
+        el.classList.add('opacity-0', 'translate-y-4');
+        el.classList.remove('opacity-100', 'translate-y-0');
+      }, 1900);
+    }
+
+    function triggerDownload(content, filename, mime) {
+      const blob = new Blob([content], { type: mime });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = filename;
+      document.body.appendChild(a);
+      a.click();
+      document.body.removeChild(a);
+      URL.revokeObjectURL(url);
+    }
+
+    function copyText(text, msg) {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      try {
+        document.execCommand('copy');
+        showToast(msg);
+      } catch (e) {}
+      document.body.removeChild(ta);
+    }
+
+    /**
+     * Export 1024x1024 Transparent PNG via Offscreen Canvas
+     */
+    function exportPng1024() {
+      const palette = getPalette();
+      const svgStr = renderIconSvg(state.variantId, palette, state.formula, '1024', false);
+      const blob = new Blob([svgStr], { type: 'image/svg+xml;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const img = new Image();
+
+      img.onload = () => {
+        const canvas = document.createElement('canvas');
+        canvas.width = 1024;
+        canvas.height = 1024;
+        const ctx = canvas.getContext('2d');
+        ctx.clearRect(0, 0, 1024, 1024);
+        ctx.drawImage(img, 0, 0, 1024, 1024);
+        URL.revokeObjectURL(url);
+
+        canvas.toBlob((pngBlob) => {
+          if (!pngBlob) return;
+          const pngUrl = URL.createObjectURL(pngBlob);
+          const a = document.createElement('a');
+          a.href = pngUrl;
+          a.download = 'aether_veil_apple_squircle_1024.png';
+          document.body.appendChild(a);
+          a.click();
+          document.body.removeChild(a);
+          URL.revokeObjectURL(pngUrl);
+          showToast('Downloaded 1024px PNG');
+        }, 'image/png');
+      };
+
+      img.onerror = () => {
+        URL.revokeObjectURL(url);
+        showToast('PNG export failed');
+      };
+
+      img.src = url;
+    }
+
+    // Update live mathematical readouts
+    function updateMathReadouts() {
+      const rPct = state.radiusPct;
+      const sPct = state.smoothPct;
+      const smooth = sPct / 100;
+      const pRatio = 1 + smooth * 0.8811083;
+      const arcDeg = 90 * (1 - smooth);
+
+      document.getElementById('val-radius').textContent = `${rPct.toFixed(2)}%`;
+      document.getElementById('val-smooth').textContent = `${sPct}%`;
+      document.getElementById('readout-p').textContent = `p = ${pRatio.toFixed(4)}·R`;
+      document.getElementById('readout-arc').textContent = `Arc = ${arcDeg.toFixed(1)}°`;
+      document.getElementById('header-formula-badge').textContent = `Apple G² Squircle · R ${rPct.toFixed(2)}% · s ${sPct}%`;
+    }
+
+    // Render 4 Variant Cards
+    function renderVariants() {
+      const strip = document.getElementById('variant-strip');
+      const palette = getPalette();
+
+      strip.innerHTML = VARIANTS.map(v => {
+        const active = v.id === state.variantId;
+        return `
+          <button type="button" data-variant="${v.id}" class="variant-card ${active ? 'active' : ''} rounded-2xl py-4 px-3 flex flex-col items-center gap-3 focus:outline-none">
+            <div style="width: 84px; height: 84px;">
+              ${renderIconSvg(v.id, palette, 'apple', '84', state.hairline)}
+            </div>
+            <span class="text-[13px] font-medium text-white">${v.name}</span>
+          </button>
+        `;
+      }).join('');
+
+      strip.querySelectorAll('[data-variant]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.variantId = btn.dataset.variant;
+          renderAll();
+        });
+      });
+    }
+
+    // Render 6 Flat Palettes
+    function renderPalettes() {
+      const grid = document.getElementById('palette-grid');
+      grid.innerHTML = PALETTES.map(p => {
+        const active = p.id === state.paletteId;
+        return `
+          <button type="button" data-palette="${p.id}" class="swatch-btn ${active ? 'active' : ''} rounded-xl px-3 py-2.5 flex items-center gap-2.5 text-left">
+            <span class="w-5 h-5 rounded-md border border-white/15 flex items-center justify-center shrink-0" style="background-color: ${p.bg};">
+              <span class="w-2.5 h-2.5 rounded-full" style="background-color: ${p.veil};"></span>
+            </span>
+            <span class="text-xs font-medium truncate">${p.name}</span>
+          </button>
+        `;
+      }).join('');
+
+      grid.querySelectorAll('[data-palette]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.paletteId = btn.dataset.palette;
+          renderAll();
+        });
+      });
+    }
+
+    // Render Hero Stage, Overlays, and Scale Strip
+    function renderStage() {
+      const palette = getPalette();
+
+      const stage = document.getElementById('stage-surface');
+      stage.classList.remove('stage-dark', 'stage-light', 'stage-alpha');
+      stage.classList.add(`stage-${state.stageBg}`);
+
+      document.getElementById('hero-svg-host').innerHTML = renderIconSvg(
+        state.variantId,
+        palette,
+        state.formula,
+        '280',
+        state.hairline
+      );
+
+      // Compare Rx Overlay
+      const compareEl = document.getElementById('overlay-compare');
+      compareEl.classList.toggle('hidden', !state.compareRx);
+      if (state.compareRx) {
+        document.getElementById('compare-rx-path').setAttribute(
+          'd',
+          buildStdRoundedRectPath(512, state.radiusPct / 100, 1.5)
+        );
+      }
+
+      // Keylines Overlay
+      document.getElementById('overlay-keylines').classList.toggle('hidden', !state.keylines);
+
+      // Scale Strip
+      const sizes = [64, 48, 36, 24, 18];
+      sizes.forEach(sz => {
+        const svgStr = renderIconSvg(state.variantId, palette, state.formula, String(sz), state.hairline);
+        document.getElementById(`dark-${sz}`).innerHTML = svgStr;
+        document.getElementById(`light-${sz}`).innerHTML = svgStr;
+      });
+    }
+
+    // Modal Code Content
+    function getActiveModalCode() {
+      const palette = getPalette();
+      if (state.codeTab === 'path') {
+        return buildAppleSquirclePath(512, state.radiusPct / 100, state.smoothPct / 100, 0);
+      }
+      if (state.codeTab === 'svg') {
+        return renderIconSvg(state.variantId, palette, state.formula, '512', false);
+      }
+      if (state.codeTab === 'xml') {
+        return buildVectorDrawableXml(state.variantId, palette);
+      }
+      return buildComposeKotlin(state.variantId, palette);
+    }
+
+    function renderModalCode() {
+      document.getElementById('modal-code-box').textContent = getActiveModalCode();
+    }
+
+    function renderAll() {
+      updateMathReadouts();
+      renderVariants();
+      renderPalettes();
+      renderStage();
+    }
+
+    document.addEventListener('DOMContentLoaded', () => {
+      // Formula Switcher
+      document.querySelectorAll('[data-formula]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.formula = btn.dataset.formula;
+          document.querySelectorAll('[data-formula]').forEach(b => b.classList.toggle('active', b === btn));
+          renderStage();
+        });
+      });
+
+      // Stage BG Switcher
+      document.querySelectorAll('[data-stagebg]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.stageBg = btn.dataset.stagebg;
+          document.querySelectorAll('[data-stagebg]').forEach(b => b.classList.toggle('active', b === btn));
+          renderStage();
+        });
+      });
+
+      // Overlays
+      const btnCompare = document.getElementById('btn-compare');
+      const btnKeylines = document.getElementById('btn-keylines');
+      const btnHairline = document.getElementById('btn-hairline');
+
+      btnCompare.addEventListener('click', () => {
+        state.compareRx = !state.compareRx;
+        btnCompare.classList.toggle('active', state.compareRx);
+        renderStage();
+      });
+
+      btnKeylines.addEventListener('click', () => {
+        state.keylines = !state.keylines;
+        btnKeylines.classList.toggle('active', state.keylines);
+        renderStage();
+      });
+
+      btnHairline.addEventListener('click', () => {
+        state.hairline = !state.hairline;
+        btnHairline.classList.toggle('active', state.hairline);
+        renderAll();
+      });
+
+      // Apple Curve Sliders
+      const sliderR = document.getElementById('slider-radius');
+      const sliderS = document.getElementById('slider-smooth');
+
+      sliderR.addEventListener('input', (e) => {
+        state.radiusPct = parseFloat(e.target.value);
+        renderAll();
+      });
+
+      sliderS.addEventListener('input', (e) => {
+        state.smoothPct = parseInt(e.target.value, 10);
+        renderAll();
+      });
+
+      document.getElementById('btn-reset-hig').addEventListener('click', () => {
+        state.radiusPct = 22.37;
+        state.smoothPct = 60;
+        sliderR.value = '22.37';
+        sliderS.value = '60';
+        renderAll();
+        showToast('Reset to Apple HIG (R 22.37% · s 60%)');
+      });
+
+      // Exports
+      document.getElementById('btn-dl-svg').addEventListener('click', () => {
+        const p = getPalette();
+        const svg = renderIconSvg(state.variantId, p, state.formula, '512', false);
+        triggerDownload(svg, `aether_veil_apple_squircle_${state.variantId}_512.svg`, 'image/svg+xml;charset=utf-8');
+        showToast('Downloaded 512px SVG');
+      });
+
+      document.getElementById('btn-dl-png').addEventListener('click', exportPng1024);
+
+      document.getElementById('btn-dl-108').addEventListener('click', () => {
+        const p = getPalette();
+        const svg = buildAdaptive108Svg(state.variantId, p);
+        triggerDownload(svg, `aether_veil_foreground_108dp.svg`, 'image/svg+xml;charset=utf-8');
+        showToast('Downloaded 108dp Foreground SVG');
+      });
+
+      // View Code Modal
+      const modal = document.getElementById('code-modal');
+      document.getElementById('btn-view-code').addEventListener('click', () => {
+        renderModalCode();
+        modal.classList.remove('hidden');
+      });
+
+      document.getElementById('btn-close-modal').addEventListener('click', () => modal.classList.add('hidden'));
+      modal.addEventListener('click', (e) => {
+        if (e.target === modal) modal.classList.add('hidden');
+      });
+
+      document.querySelectorAll('[data-codetab]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          state.codeTab = btn.dataset.codetab;
+          document.querySelectorAll('[data-codetab]').forEach(b => b.classList.toggle('active', b === btn));
+          renderModalCode();
+        });
+      });
+
+      document.getElementById('btn-modal-copy').addEventListener('click', () => {
+        copyText(getActiveModalCode(), 'Copied to clipboard');
+      });
+
+      document.getElementById('btn-modal-download').addEventListener('click', () => {
+        const code = getActiveModalCode();
+        const map = {
+          path: ['apple_squircle_path.txt', 'text/plain;charset=utf-8'],
+          svg: ['aether_veil_apple_squircle_512.svg', 'image/svg+xml;charset=utf-8'],
+          xml: ['ic_launcher_foreground.xml', 'application/xml;charset=utf-8'],
+          compose: ['AetherIcon.kt', 'text/plain;charset=utf-8']
+        };
+        const [filename, mime] = map[state.codeTab];
+        triggerDownload(code, filename, mime);
+        showToast(`Downloaded ${filename}`);
+      });
+
+      renderAll();
+    });
+  </script>
+</body>
+</html>

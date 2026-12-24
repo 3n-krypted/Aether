@@ -1,0 +1,203 @@
+package dev.aether.feature.widgets.model
+
+import kotlinx.serialization.Serializable
+import kotlin.math.abs
+
+@Serializable
+enum class WidgetSlot(val label: String, val defaultWidthDp: Int, val defaultHeightDp: Int) {
+    SLOT_2X1("2×1", 160, 84),
+    SLOT_4X1("4×1", 340, 84),
+    SLOT_2X2("2×2", 160, 160),
+    SLOT_4X2("4×2", 340, 160),
+    SLOT_4X4("4×4", 340, 340);
+
+    companion object {
+        fun recommendForCanvas(width: Float, height: Float): WidgetSlot {
+            val w = width.coerceAtLeast(1f)
+            val h = height.coerceAtLeast(1f)
+            val ratio = w / h
+            return when {
+                ratio >= 2.8f -> SLOT_4X1
+                ratio >= 1.55f && w <= 260f -> SLOT_2X1
+                ratio >= 1.45f -> SLOT_4X2
+                else -> SLOT_2X2
+            }
+        }
+    }
+}
+
+@Serializable
+enum class WidgetSurfacePreset(val label: String) {
+    DEFAULT("Default"),
+    AMOLED("AMOLED"),
+    FROSTED("Frosted"),
+    GLASS("Glass")
+}
+
+@Serializable
+enum class WidgetFontPreset(val label: String) {
+    DEFAULT("Default"),
+    SANS("Sans"),
+    LIGHT("Light"),
+    MONO("Mono"),
+    CUSTOM("Custom")
+}
+
+@Serializable
+enum class WidgetTextShadowPreset(val label: String) {
+    DEFAULT("Preset"),
+    OFF("Off"),
+    SOFT("Soft"),
+    CRISP("Crisp")
+}
+
+@Serializable
+enum class WidgetTextCasePreset(val label: String) {
+    DEFAULT("Preset"),
+    UPPER("UPPER"),
+    NORMAL("Normal")
+}
+
+@Serializable
+enum class WidgetAnchor(val shortLabel: String, val xFactor: Float, val yFactor: Float) {
+    TOP_LEFT("↖", 0f, 0f),
+    TOP_CENTER("↑", 0.5f, 0f),
+    TOP_RIGHT("↗", 1f, 0f),
+    CENTER_LEFT("←", 0f, 0.5f),
+    CENTER("•", 0.5f, 0.5f),
+    CENTER_RIGHT("→", 1f, 0.5f),
+    BOTTOM_LEFT("↙", 0f, 1f),
+    BOTTOM_CENTER("↓", 0.5f, 1f),
+    BOTTOM_RIGHT("↘", 1f, 1f)
+}
+
+@Serializable
+enum class WidgetTapOverride(val label: String) {
+    PRESET("Preset"),
+    CLOCK("Clock"),
+    CALENDAR("Calendar"),
+    MUSIC("Music"),
+    REFRESH("Refresh"),
+    OPEN_AETHER("Aether"),
+    CUSTOM_APP("Choose App…")
+}
+
+@Serializable
+data class WidgetStyleOverride(
+    val surfacePreset: WidgetSurfacePreset = WidgetSurfacePreset.DEFAULT,
+    val surfaceTintHex: String? = null,
+    val backgroundOpacity: Float = 1f,
+    val accentHex: String? = null,
+    val cornerRadius: Float? = null,
+    val borderWidthDp: Float? = null,
+    val borderColorHex: String? = null,
+    val borderOpacity: Float = 1f,
+    val fontPreset: WidgetFontPreset = WidgetFontPreset.DEFAULT,
+    val customFontPath: String? = null,
+    val customFontName: String? = null,
+    val textColorHex: String? = null,
+    val textOpacity: Float = 1f,
+    val secondaryTextDim: Float = 1f,
+    val textShadowPreset: WidgetTextShadowPreset = WidgetTextShadowPreset.DEFAULT,
+    val textContrast: Float = 1f,
+    val letterSpacingDelta: Float = 0f,
+    val textCasePreset: WidgetTextCasePreset = WidgetTextCasePreset.DEFAULT,
+    val use12HourClock: Boolean? = null,
+    val contentScale: Float = 1f,
+    val anchor: WidgetAnchor = WidgetAnchor.CENTER,
+    val offsetX: Float = 0f,
+    val offsetY: Float = 0f,
+    val tapOverride: WidgetTapOverride = WidgetTapOverride.PRESET,
+    val customTapPackage: String? = null,
+    val customTapLabel: String? = null
+) {
+    fun hasCustomPosition(): Boolean =
+        anchor != WidgetAnchor.CENTER || abs(offsetX) > 0.002f || abs(offsetY) > 0.002f
+
+    fun hasCustomBorder(): Boolean =
+        borderWidthDp != null || !borderColorHex.isNullOrBlank() || borderOpacity < 0.995f
+
+    /**
+     * Copies visual styling (surface, border, colors, typography, clock format) while preserving
+     * this widget's own layout placement, scale, and tap actions.
+     */
+    fun applyVisualStyleFrom(source: WidgetStyleOverride): WidgetStyleOverride = copy(
+        surfacePreset = source.surfacePreset,
+        surfaceTintHex = source.surfaceTintHex,
+        backgroundOpacity = source.backgroundOpacity,
+        accentHex = source.accentHex,
+        cornerRadius = source.cornerRadius,
+        borderWidthDp = source.borderWidthDp,
+        borderColorHex = source.borderColorHex,
+        borderOpacity = source.borderOpacity,
+        fontPreset = source.fontPreset,
+        customFontPath = source.customFontPath,
+        customFontName = source.customFontName,
+        textColorHex = source.textColorHex,
+        textOpacity = source.textOpacity,
+        secondaryTextDim = source.secondaryTextDim,
+        textShadowPreset = source.textShadowPreset,
+        textContrast = source.textContrast,
+        letterSpacingDelta = source.letterSpacingDelta,
+        textCasePreset = source.textCasePreset,
+        use12HourClock = source.use12HourClock
+    )
+
+    fun isDefault(): Boolean =
+        surfacePreset == WidgetSurfacePreset.DEFAULT &&
+            surfaceTintHex.isNullOrBlank() &&
+            backgroundOpacity >= 0.995f &&
+            accentHex.isNullOrBlank() &&
+            cornerRadius == null &&
+            !hasCustomBorder() &&
+            fontPreset == WidgetFontPreset.DEFAULT &&
+            customFontPath.isNullOrBlank() &&
+            textColorHex.isNullOrBlank() &&
+            textOpacity >= 0.995f &&
+            secondaryTextDim >= 0.995f &&
+            textShadowPreset == WidgetTextShadowPreset.DEFAULT &&
+            textContrast in 0.99f..1.01f &&
+            abs(letterSpacingDelta) < 0.002f &&
+            textCasePreset == WidgetTextCasePreset.DEFAULT &&
+            use12HourClock == null &&
+            contentScale in 0.995f..1.005f &&
+            !hasCustomPosition() &&
+            tapOverride == WidgetTapOverride.PRESET &&
+            customTapPackage.isNullOrBlank()
+}
+
+object WidgetStyleClipboard {
+    @Volatile
+    var copiedStyle: WidgetStyleOverride? = null
+
+    @Volatile
+    var sourceName: String? = null
+
+    fun copyFrom(style: WidgetStyleOverride, name: String) {
+        copiedStyle = style
+        sourceName = name
+    }
+}
+
+@Serializable
+data class WidgetBundleRecord(
+    val id: String,
+    val name: String,
+    val author: String,
+    val bundleDirPath: String,
+    val canvasWidth: Float,
+    val canvasHeight: Float,
+    val addedAtEpochMs: Long
+)
+
+@Serializable
+data class WidgetEngineConfig(
+    val slotBindings: Map<WidgetSlot, String> = emptyMap(),
+    val instanceBindings: Map<Int, String> = emptyMap(),
+    val styleOverrides: Map<String, WidgetStyleOverride> = emptyMap(),
+    val pendingPinBundleId: String? = null,
+    val pendingPinSlot: WidgetSlot? = null,
+    val pendingPinEpochMs: Long = 0L,
+    val toggleStates: Map<String, Boolean> = emptyMap(),
+    val liveTickEnabled: Boolean = true
+)

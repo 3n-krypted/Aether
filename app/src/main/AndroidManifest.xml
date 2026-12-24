@@ -1,0 +1,135 @@
+<?xml version="1.0" encoding="utf-8"?>
+<manifest xmlns:android="http://schemas.android.com/apk/res/android">
+
+    <uses-permission android:name="android.permission.INTERNET" />
+    <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" />
+    <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="moe.shizuku.manager.permission.API_V23" />
+
+    <queries>
+        <package android:name="moe.shizuku.manager" />
+        <package android:name="com.android.thememanager" />
+        <package android:name="com.miui.securitycenter" />
+        <package android:name="com.miui.powerkeeper" />
+        <provider android:authorities="moe.shizuku.manager.shizuku" />
+        <intent>
+            <action android:name="android.intent.action.MAIN" />
+            <category android:name="android.intent.category.LAUNCHER" />
+        </intent>
+    </queries>
+
+    <application
+        android:name=".AetherApplication"
+        android:allowBackup="false"
+        android:icon="@mipmap/ic_launcher"
+        android:roundIcon="@mipmap/ic_launcher_round"
+        android:label="Aether"
+        android:supportsRtl="true"
+        android:theme="@style/Theme.Aether">
+
+        <activity
+            android:name=".MainActivity"
+            android:exported="true"
+            android:launchMode="singleTop"
+            android:screenOrientation="portrait"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|fontScale|density|locale|layoutDirection"
+            android:windowSoftInputMode="adjustResize">
+            <intent-filter>
+                <action android:name="android.intent.action.MAIN" />
+                <category android:name="android.intent.category.LAUNCHER" />
+            </intent-filter>
+            <intent-filter>
+                <action android:name="android.service.quicksettings.action.QS_TILE_PREFERENCES" />
+                <category android:name="android.intent.category.DEFAULT" />
+            </intent-filter>
+            <!-- Open .mtz files directly (with MIME type, e.g. application/octet-stream or */*) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:mimeType="*/*" />
+                <data android:pathPattern=".*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MTZ" />
+            </intent-filter>
+            <!-- Open .mtz files directly (no MIME type) -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="content" />
+                <data android:scheme="file" />
+                <data android:host="*" />
+                <data android:pathPattern=".*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.mtz" />
+                <data android:pathPattern=".*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\.MTZ" />
+                <data android:pathPattern=".*\\..*\\..*\\..*\\..*\\..*\\..*\\.MTZ" />
+            </intent-filter>
+            <!-- Explicit MIUI / MTZ theme MIME types -->
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:mimeType="application/vnd.miui.theme" />
+                <data android:mimeType="application/x-miui-theme" />
+                <data android:mimeType="application/mtz" />
+                <data android:mimeType="application/x-mtz" />
+                <data android:mimeType="application/miui-mtz" />
+            </intent-filter>
+            <!-- Share fallback for apps sending opaque content:// URIs (e.g. Telegram / HyperOS File Manager) -->
+            <intent-filter>
+                <action android:name="android.intent.action.SEND" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <data android:mimeType="application/vnd.miui.theme" />
+                <data android:mimeType="application/x-miui-theme" />
+                <data android:mimeType="application/mtz" />
+                <data android:mimeType="application/x-mtz" />
+                <data android:mimeType="application/miui-mtz" />
+                <data android:mimeType="application/octet-stream" />
+                <data android:mimeType="application/zip" />
+            </intent-filter>
+        </activity>
+
+        <provider
+            android:name="androidx.core.content.FileProvider"
+            android:authorities="${applicationId}.fileprovider"
+            android:exported="false"
+            android:grantUriPermissions="true">
+            <meta-data
+                android:name="android.support.FILE_PROVIDER_PATHS"
+                android:resource="@xml/file_paths" />
+        </provider>
+
+        <provider
+            android:name="rikka.shizuku.ShizukuProvider"
+            android:authorities="${applicationId}.shizuku"
+            android:enabled="true"
+            android:exported="true"
+            android:multiprocess="false"
+            android:permission="android.permission.INTERACT_ACROSS_USERS_FULL" />
+    </application>
+</manifest>

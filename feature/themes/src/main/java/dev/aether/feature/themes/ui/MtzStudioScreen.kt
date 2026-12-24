@@ -1,0 +1,2169 @@
+package dev.aether.feature.themes.ui
+
+import dev.aether.core.designsystem.components.DiscardChangesSheet
+import androidx.compose.ui.unit.IntOffset
+import android.graphics.Bitmap
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.animation.AnimatedContent
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.expandVertically
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.animation.shrinkVertically
+import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.grid.rememberLazyGridState
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Download
+import androidx.compose.material.icons.rounded.ExpandLess
+import androidx.compose.material.icons.rounded.ExpandMore
+import androidx.compose.material.icons.rounded.Folder
+import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.Surface
+import androidx.compose.material3.ripple
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextAlign
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherIcon
+import dev.aether.core.designsystem.components.ExpressiveSlider
+import dev.aether.core.designsystem.components.HairlineDivider
+import dev.aether.core.designsystem.components.IosActionRow
+import dev.aether.core.designsystem.components.IosGroupedSection
+import dev.aether.core.designsystem.components.IosModalSheet
+import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.IosSwitch
+import dev.aether.core.designsystem.components.IosToggleRow
+import dev.aether.core.designsystem.theme.AetherColors
+import dev.aether.core.designsystem.theme.AetherMotion
+import dev.aether.core.designsystem.theme.AetherTypography
+import dev.aether.core.designsystem.theme.rememberAetherHaptics
+import dev.aether.core.designsystem.theme.tactileClick
+import dev.aether.feature.themes.data.ThemeRepository
+import dev.aether.feature.themes.model.ThemeEngineConfig
+import dev.aether.feature.themes.model.ThemePackage
+import dev.aether.feature.themes.studio.MtzIconEntry
+import dev.aether.feature.themes.studio.MtzIconThumbCache
+import dev.aether.feature.themes.studio.MtzModuleItem
+import dev.aether.feature.themes.studio.MtzStudioEngine
+import dev.aether.feature.themes.studio.MtzStudioWorkspace
+import kotlinx.coroutines.launch
+import java.io.File
+import java.util.Locale
+import kotlin.math.roundToInt
+
+private enum class MtzStudioTab(val label: String) {
+    ICONS("Icons"),
+    MODULES("Modules"),
+    INFO("Info")
+}
+
+private sealed interface PendingImageTarget {
+    data class ReplaceOrAddIcon(val packageKey: String, val existingEntryPath: String?) : PendingImageTarget
+    data object IconPattern : PendingImageTarget
+    data object FolderBackground : PendingImageTarget
+    data object PreviewLauncher : PendingImageTarget
+    data object HomeWallpaper : PendingImageTarget
+    data object LockWallpaper : PendingImageTarget
+}
+
+private val GLYPH_COLOR_PRESETS = listOf(
+    "Paper White" to "#FFF2F4F4",
+    "Warm Ivory" to "#FFE1E0DC",
+    "Pure White" to "#FFFFFFFF",
+    "Silver" to "#FFC7C7CC",
+    "Obsidian" to "#FF141416"
+)
+
+@Composable
+fun MtzStudioScreen(
+    sourceTheme: ThemePackage?,
+    repository: ThemeRepository,
+    isShizukuConnected: Boolean,
+    onClose: () -> Unit,
+    onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
+    onDirtyChange: (Boolean) -> Unit = {},
+    onBusyChange: (Boolean) -> Unit = {}
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberAetherHaptics()
+    val allThemes by repository.themes.collectAsStateWithLifecycle(initialValue = emptyList())
+    val engineConfig by repository.config.collectAsStateWithLifecycle(initialValue = ThemeEngineConfig())
+
+    var workspace by remember(sourceTheme?.id) { mutableStateOf<MtzStudioWorkspace?>(null) }
+    var loadError by remember(sourceTheme?.id) { mutableStateOf<String?>(null) }
+    var hasChanges by remember(sourceTheme?.id) { mutableStateOf(sourceTheme == null) }
+    var activeTab by remember(sourceTheme?.id) { mutableStateOf(MtzStudioTab.ICONS) }
+    // An untouched new pack has nothing to lose, so remember how it started
+    var blankWorkspace by remember(sourceTheme?.id) { mutableStateOf<MtzStudioWorkspace?>(null) }
+    var showDiscard by remember(sourceTheme?.id) { mutableStateOf(false) }
+    var isBuilding by remember { mutableStateOf(false) }
+    var buildStatus by remember { mutableStateOf("") }
+
+    val isDirty = hasChanges && workspace != null && workspace != blankWorkspace
+    LaunchedEffect(isDirty) { onDirtyChange(isDirty) }
+    LaunchedEffect(isBuilding) { onBusyChange(isBuilding) }
+    DisposableEffect(Unit) {
+        onDispose {
+            onDirtyChange(false)
+            onBusyChange(false)
+        }
+    }
+    val requestClose = {
+        if (!isBuilding) {
+            if (isDirty) showDiscard = true else onClose()
+        }
+    }
+
+    var iconQuery by remember { mutableStateOf("") }
+    var showUnthemedCard by remember { mutableStateOf(false) }
+    var applySquircleOnPick by remember { mutableStateOf(true) }
+    var selectedIconKey by remember { mutableStateOf<String?>(null) }
+    var showAppPicker by remember { mutableStateOf(false) }
+    var showOverflowSheet by remember { mutableStateOf(false) }
+    var showMixThemePicker by remember { mutableStateOf(false) }
+    var mixTargetTheme by remember { mutableStateOf<ThemePackage?>(null) }
+    var mixTargetModules by remember { mutableStateOf<List<MtzModuleItem>>(emptyList()) }
+    var isLoadingMixModules by remember { mutableStateOf(false) }
+
+    var pendingImageTarget by remember { mutableStateOf<PendingImageTarget?>(null) }
+    var imageVersionTick by remember { mutableIntStateOf(0) }
+
+    val workDir = remember(sourceTheme?.id) {
+        repository.createStudioWorkDir(sourceTheme?.id ?: "new_pack")
+    }
+
+    LaunchedEffect(sourceTheme?.id) {
+        MtzIconThumbCache.clear()
+        loadError = null
+        workspace = null
+        if (sourceTheme == null) {
+            val blank = MtzStudioEngine.createBlankWorkspace(workDir)
+            blankWorkspace = blank
+            workspace = blank
+            hasChanges = true
+        } else {
+            val res = MtzStudioEngine.loadWorkspace(sourceTheme, workDir)
+            res.onSuccess { ws ->
+                workspace = ws
+                hasChanges = false
+            }.onFailure { err ->
+                loadError = err.message ?: "Could not inspect .mtz archive"
+            }
+        }
+    }
+
+    DisposableEffect(workDir) {
+        onDispose {
+            MtzIconThumbCache.clear()
+            runCatching { workDir.deleteRecursively() }
+        }
+    }
+
+    val imagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = pendingImageTarget
+        pendingImageTarget = null
+        val ws = workspace
+        if (uri == null || target == null || ws == null) return@rememberLauncherForActivityResult
+
+        scope.launch {
+            val stamp = System.currentTimeMillis()
+            when (target) {
+                is PendingImageTarget.ReplaceOrAddIcon -> {
+                    val outFile = File(ws.workDir, "staged_icon_${target.packageKey}_$stamp.png")
+                    val res = MtzStudioEngine.prepareIconPng(
+                        context = context,
+                        sourceUri = uri,
+                        destFile = outFile,
+                        targetSizePx = 512,
+                        applySquircleMask = applySquircleOnPick
+                    )
+                    res.onSuccess { saved ->
+                        val entryPath = target.existingEntryPath ?: "${ws.drawableDir}/${target.packageKey}.png"
+                        val existingIdx = ws.icons.indexOfFirst { it.entryPath == entryPath }
+                        val updatedIcons = if (existingIdx >= 0) {
+                            ws.icons.toMutableList().apply {
+                                val cur = this[existingIdx]
+                                this[existingIdx] = cur.copy(
+                                    overrideFilePath = saved.absolutePath,
+                                    deleted = false
+                                )
+                            }
+                        } else {
+                            (ws.icons + MtzIconEntry(
+                                entryPath = entryPath,
+                                packageKey = target.packageKey,
+                                sizeBytes = saved.length(),
+                                overrideFilePath = saved.absolutePath,
+                                deleted = false,
+                                isNew = true,
+                                hasAnimatedConflict = target.packageKey in ws.animatedPackages,
+                                removeAnimatedConflict = target.packageKey in ws.animatedPackages
+                            )).sortedBy { it.packageKey.lowercase(Locale.US) }
+                        }
+
+                        val hasIconsMod = ws.modules.any { it.key == "icons" }
+                        val updatedMods = if (hasIconsMod) {
+                            ws.modules.map { if (it.key == "icons") it.copy(included = true) else it }
+                        } else {
+                            listOf(
+                                MtzModuleItem(
+                                    key = "icons",
+                                    displayName = "Icons",
+                                    isNestedZip = true,
+                                    isFolderPrefix = false,
+                                    sizeBytes = saved.length(),
+                                    included = true
+                                )
+                            ) + ws.modules
+                        }
+
+                        workspace = ws.copy(icons = updatedIcons, modules = updatedMods)
+                        hasChanges = true
+                        imageVersionTick++
+                        haptics.confirm()
+                        onBanner("Updated ${target.packageKey}.png (512×512)", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Failed to process icon PNG", AetherBannerTone.ERROR)
+                    }
+                }
+
+                PendingImageTarget.IconPattern -> {
+                    val outFile = File(ws.workDir, "staged_pattern_$stamp.png")
+                    val res = MtzStudioEngine.prepareIconPng(
+                        context = context,
+                        sourceUri = uri,
+                        destFile = outFile,
+                        targetSizePx = 512,
+                        applySquircleMask = applySquircleOnPick
+                    )
+                    res.onSuccess { saved ->
+                        workspace = ws.copy(
+                            iconPatternFilePath = saved.absolutePath,
+                            iconPatternModified = true
+                        )
+                        hasChanges = true
+                        imageVersionTick++
+                        haptics.confirm()
+                        onBanner("Updated icon_pattern.png (512×512)", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Failed to update icon pattern", AetherBannerTone.ERROR)
+                    }
+                }
+
+                PendingImageTarget.FolderBackground -> {
+                    val outFile = File(ws.workDir, "staged_folder_$stamp.png")
+                    val res = MtzStudioEngine.prepareIconPng(
+                        context = context,
+                        sourceUri = uri,
+                        destFile = outFile,
+                        targetSizePx = 900,
+                        applySquircleMask = applySquircleOnPick
+                    )
+                    res.onSuccess { saved ->
+                        workspace = ws.copy(
+                            folderBgFilePath = saved.absolutePath,
+                            folderBgModified = true
+                        )
+                        hasChanges = true
+                        imageVersionTick++
+                        haptics.confirm()
+                        onBanner("Updated all 4 folder slots (900×900)", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Failed to update folder background", AetherBannerTone.ERROR)
+                    }
+                }
+
+                PendingImageTarget.PreviewLauncher -> {
+                    val outFile = File(ws.workDir, "staged_preview_$stamp.jpg")
+                    val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1080, 2400)
+                    res.onSuccess { saved ->
+                        workspace = ws.copy(
+                            previewFilePath = saved.absolutePath,
+                            previewModified = true,
+                            previewCleared = false
+                        )
+                        hasChanges = true
+                        imageVersionTick++
+                        onBanner("Updated launcher preview", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Failed to update preview", AetherBannerTone.ERROR)
+                    }
+                }
+
+                PendingImageTarget.HomeWallpaper -> {
+                    val outFile = File(ws.workDir, "staged_home_wp_$stamp.jpg")
+                    val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
+                    res.onSuccess { saved ->
+                        val hasWpMod = ws.modules.any { it.key == "wallpaper" }
+                        val updatedMods = if (hasWpMod) {
+                            ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
+                        } else {
+                            ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
+                        }
+                        workspace = ws.copy(
+                            homeWallpaperFilePath = saved.absolutePath,
+                            homeWallpaperModified = true,
+                            homeWallpaperCleared = false,
+                            modules = updatedMods
+                        )
+                        hasChanges = true
+                        imageVersionTick++
+                        onBanner("Updated home wallpaper", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Failed to update wallpaper", AetherBannerTone.ERROR)
+                    }
+                }
+
+                PendingImageTarget.LockWallpaper -> {
+                    val outFile = File(ws.workDir, "staged_lock_wp_$stamp.jpg")
+                    val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
+                    res.onSuccess { saved ->
+                        val hasWpMod = ws.modules.any { it.key == "wallpaper" }
+                        val updatedMods = if (hasWpMod) {
+                            ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
+                        } else {
+                            ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
+                        }
+                        workspace = ws.copy(
+                            lockWallpaperFilePath = saved.absolutePath,
+                            lockWallpaperModified = true,
+                            lockWallpaperCleared = false,
+                            modules = updatedMods
+                        )
+                        hasChanges = true
+                        imageVersionTick++
+                        onBanner("Updated lock wallpaper", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Failed to update lock wallpaper", AetherBannerTone.ERROR)
+                    }
+                }
+            }
+        }
+    }
+
+    val launchImagePick: (PendingImageTarget) -> Unit = { target ->
+        pendingImageTarget = target
+        imagePicker.launch(arrayOf("image/png", "image/webp", "image/jpeg"))
+    }
+
+    fun executeBuildAndSave(saveAsNew: Boolean, applyAfterSave: Boolean, exportOnly: Boolean) {
+        val ws = workspace ?: return
+        if (isBuilding) return
+        scope.launch {
+            isBuilding = true
+            buildStatus = "Packing .mtz…"
+            val tempTarget = File(ws.workDir, "export_${System.currentTimeMillis()}.mtz")
+            val buildRes = MtzStudioEngine.buildMtzArchive(ws, tempTarget) { status ->
+                buildStatus = status
+            }
+            buildRes.onFailure { err ->
+                isBuilding = false
+                onBanner(err.message ?: "Failed to build .mtz", AetherBannerTone.ERROR)
+                return@launch
+            }
+
+            if (exportOnly) {
+                buildStatus = "Saving to Downloads/Aether…"
+                val dlRes = repository.downloadMtzFile(tempTarget, ws.metadata.title)
+                runCatching { tempTarget.delete() }
+                isBuilding = false
+                dlRes.onSuccess { path ->
+                    haptics.confirm()
+                    onBanner("Exported to $path", AetherBannerTone.SUCCESS)
+                }.onFailure { err ->
+                    onBanner(err.message ?: "Export failed", AetherBannerTone.ERROR)
+                }
+                return@launch
+            }
+
+            buildStatus = "Updating Themes library…"
+            val saveRes = repository.saveStudioMtz(
+                sourceThemeId = ws.sourceTheme?.id,
+                builtFile = tempTarget,
+                titleHint = ws.metadata.title,
+                saveAsNew = saveAsNew
+            )
+            runCatching { tempTarget.delete() }
+            saveRes.onSuccess { savedPkg ->
+                ThemePreviewBitmapCache.invalidateAll()
+                hasChanges = false
+                haptics.confirm()
+                if (applyAfterSave && isShizukuConnected) {
+                    buildStatus = "Staging '${savedPkg.title}' to HyperOS…"
+                    val stageRes = repository.stagingEngine.stageTheme(savedPkg, engineConfig)
+                    isBuilding = false
+                    onBanner(
+                        stageRes.message,
+                        if (stageRes.isSuccess) AetherBannerTone.SUCCESS else AetherBannerTone.ERROR
+                    )
+                    if (stageRes.isSuccess) onClose()
+                } else {
+                    isBuilding = false
+                    val actionWord = if (saveAsNew || ws.sourceTheme == null) "Saved new .mtz" else "Saved"
+                    onBanner("$actionWord '${savedPkg.title}'", AetherBannerTone.SUCCESS)
+                    onClose()
+                }
+            }.onFailure { err ->
+                isBuilding = false
+                onBanner(err.message ?: "Failed to save .mtz", AetherBannerTone.ERROR)
+            }
+        }
+    }
+
+    BackHandler {
+        when {
+            isBuilding -> Unit
+            mixTargetTheme != null -> {
+                mixTargetTheme = null
+                mixTargetModules = emptyList()
+            }
+            showMixThemePicker -> showMixThemePicker = false
+            showAppPicker -> showAppPicker = false
+            selectedIconKey != null -> selectedIconKey = null
+            showOverflowSheet -> showOverflowSheet = false
+            else -> requestClose()
+        }
+    }
+
+    val ws = workspace
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(AetherColors.Canvas)
+    ) {
+        Column(modifier = Modifier.fillMaxSize()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                MtzStudioIconButton(
+                    icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    onClick = { if (!isBuilding) requestClose() }
+                )
+
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .clip(CircleShape)
+                        .background(AetherColors.SurfaceElevated)
+                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                ) {
+                    BasicText(
+                        text = ws?.metadata?.title?.ifBlank { "MTZ Studio" } ?: "MTZ Studio",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = AetherTypography.Caption.copy(
+                            color = AetherColors.LabelPrimary,
+                            fontWeight = FontWeight.Bold
+                        ),
+                        modifier = Modifier.weight(1f, fill = false)
+                    )
+                    if (hasChanges) {
+                        Box(
+                            modifier = Modifier
+                                .size(6.dp)
+                                .clip(CircleShape)
+                                .background(AetherColors.Accent)
+                        )
+                    }
+                }
+
+                MtzStudioIconButton(
+                    icon = Icons.Rounded.MoreHoriz,
+                    onClick = { if (!isBuilding) showOverflowSheet = true }
+                )
+
+                if (ws != null && hasChanges) {
+                    Box(
+                        modifier = Modifier
+                            .height(38.dp)
+                            .clip(CircleShape)
+                            .background(AetherColors.Accent)
+                            .tactileClick(enabled = !isBuilding) {
+                                executeBuildAndSave(
+                                    saveAsNew = ws.sourceTheme == null,
+                                    applyAfterSave = false,
+                                    exportOnly = false
+                                )
+                            }
+                            .padding(horizontal = 15.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "Save",
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.OnAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                }
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp)
+                    .padding(bottom = 10.dp)
+            ) {
+                MtzStudioSegmentedBar(
+                    tabs = MtzStudioTab.entries,
+                    selected = activeTab,
+                    onSelect = { activeTab = it }
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .weight(1f)
+            ) {
+                when {
+                    loadError != null -> {
+                        Column(
+                            modifier = Modifier
+                                .align(Alignment.Center)
+                                .padding(24.dp),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            BasicText(
+                                text = "Could not open .mtz",
+                                style = AetherTypography.NavTitle
+                            )
+                            BasicText(
+                                text = loadError.orEmpty(),
+                                style = AetherTypography.Caption,
+                                modifier = Modifier.padding(horizontal = 12.dp)
+                            )
+                        }
+                    }
+
+                    ws == null -> {
+                        BasicText(
+                            text = "Inspecting .mtz structure…",
+                            style = AetherTypography.Caption,
+                            modifier = Modifier.align(Alignment.Center)
+                        )
+                    }
+
+                    else -> {
+                        AnimatedContent(
+                            targetState = activeTab,
+                            transitionSpec = {
+                                fadeIn(AetherMotion.tabFadeIn()) togetherWith fadeOut(AetherMotion.tabFadeOut())
+                            },
+                            label = "mtzTabContent"
+                        ) { tab ->
+                            when (tab) {
+                                MtzStudioTab.ICONS -> MtzIconsTab(
+                                    workspace = ws,
+                                    query = iconQuery,
+                                    onQueryChange = { iconQuery = it },
+                                    showUnthemedCard = showUnthemedCard,
+                                    onToggleUnthemedCard = { showUnthemedCard = !showUnthemedCard },
+                                    applySquircleOnPick = applySquircleOnPick,
+                                    onApplySquircleChange = { applySquircleOnPick = it },
+                                    imageVersionTick = imageVersionTick,
+                                    onAddIconClick = { showAppPicker = true },
+                                    onIconClick = { selectedIconKey = it.entryPath },
+                                    onReplacePattern = { launchImagePick(PendingImageTarget.IconPattern) },
+                                    onReplaceFolder = { launchImagePick(PendingImageTarget.FolderBackground) },
+                                    onTransformChange = { nextCfg ->
+                                        workspace = ws.copy(transformConfig = nextCfg.copy(isModified = true))
+                                        hasChanges = true
+                                    }
+                                )
+
+                                MtzStudioTab.MODULES -> MtzModulesTab(
+                                    workspace = ws,
+                                    canMixFromLibrary = allThemes.any { it.id != ws.sourceTheme?.id },
+                                    onToggleModule = { modKey, included ->
+                                        workspace = ws.copy(
+                                            modules = ws.modules.map {
+                                                if (it.key == modKey) it.copy(included = included) else it
+                                            }
+                                        )
+                                        hasChanges = true
+                                    },
+                                    onOpenMixPicker = { showMixThemePicker = true }
+                                )
+
+                                MtzStudioTab.INFO -> MtzInfoTab(
+                                    workspace = ws,
+                                    imageVersionTick = imageVersionTick,
+                                    onMetadataChange = { nextMeta ->
+                                        workspace = ws.copy(metadata = nextMeta)
+                                        hasChanges = true
+                                    },
+                                    onReplacePreview = { launchImagePick(PendingImageTarget.PreviewLauncher) },
+                                    onClearPreview = {
+                                        workspace = ws.copy(
+                                            previewFilePath = null,
+                                            previewModified = true,
+                                            previewCleared = true
+                                        )
+                                        hasChanges = true
+                                    },
+                                    onReplaceHomeWp = { launchImagePick(PendingImageTarget.HomeWallpaper) },
+                                    onReplaceLockWp = { launchImagePick(PendingImageTarget.LockWallpaper) },
+                                    onMatchLockToHome = {
+                                        val homePath = ws.homeWallpaperFilePath
+                                        if (!homePath.isNullOrBlank()) {
+                                            workspace = ws.copy(
+                                                lockWallpaperFilePath = homePath,
+                                                lockWallpaperModified = true,
+                                                lockWallpaperCleared = false
+                                            )
+                                            hasChanges = true
+                                            imageVersionTick++
+                                            onBanner("Lock wallpaper matched to Home", AetherBannerTone.INFO)
+                                        }
+                                    },
+                                    onClearWallpapers = {
+                                        workspace = ws.copy(
+                                            homeWallpaperFilePath = null,
+                                            homeWallpaperModified = true,
+                                            homeWallpaperCleared = true,
+                                            lockWallpaperFilePath = null,
+                                            lockWallpaperModified = true,
+                                            lockWallpaperCleared = true
+                                        )
+                                        hasChanges = true
+                                    }
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            if (ws != null) {
+                Surface(
+                    modifier = Modifier.fillMaxWidth(),
+                    shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                    color = AetherColors.SurfaceElevated,
+                    border = BorderStroke(0.5.dp, AetherColors.Hairline),
+                    shadowElevation = 14.dp
+                ) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .navigationBarsPadding()
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val primaryLabel = when {
+                            isShizukuConnected -> if (ws.sourceTheme == null) "Save & Apply Pack" else "Save & Apply Theme"
+                            ws.sourceTheme == null -> "Save Icon Pack to Library"
+                            else -> "Save Changes"
+                        }
+                        IosPillButton(
+                            label = primaryLabel,
+                            containerColor = AetherColors.Accent,
+                            contentColor = AetherColors.OnAccent,
+                            enabled = !isBuilding,
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(46.dp),
+                            onClick = {
+                                executeBuildAndSave(
+                                    saveAsNew = ws.sourceTheme == null,
+                                    applyAfterSave = isShizukuConnected,
+                                    exportOnly = false
+                                )
+                            }
+                        )
+
+                        Box(
+                            modifier = Modifier
+                                .size(46.dp)
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(AetherColors.SurfaceTertiary)
+                                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                                .tactileClick(enabled = !isBuilding) {
+                                    executeBuildAndSave(
+                                        saveAsNew = false,
+                                        applyAfterSave = false,
+                                        exportOnly = true
+                                    )
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AetherIcon(
+                                imageVector = Icons.Rounded.Download,
+                                tint = AetherColors.LabelPrimary,
+                                contentDescription = "Export .mtz",
+                                modifier = Modifier.size(20.dp)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        val selectedIcon = ws?.icons?.firstOrNull { it.entryPath == selectedIconKey }
+        if (ws != null && selectedIcon != null) {
+            MtzIconEditorSheet(
+                visible = true,
+                sourceIconsZip = ws.sourceIconsZipFile,
+                icon = selectedIcon,
+                applySquircle = applySquircleOnPick,
+                onApplySquircleChange = { applySquircleOnPick = it },
+                onToggleUpdateVariants = { enabled ->
+                    workspace = ws.copy(
+                        icons = ws.icons.map {
+                            if (it.entryPath == selectedIcon.entryPath) it.copy(updateRelatedActivities = enabled) else it
+                        }
+                    )
+                    hasChanges = true
+                },
+                onToggleRemoveAnimated = { enabled ->
+                    workspace = ws.copy(
+                        icons = ws.icons.map {
+                            if (it.entryPath == selectedIcon.entryPath) it.copy(removeAnimatedConflict = enabled) else it
+                        }
+                    )
+                    hasChanges = true
+                },
+                onReplacePng = {
+                    val pkg = selectedIcon.packageKey
+                    val path = selectedIcon.entryPath
+                    selectedIconKey = null
+                    launchImagePick(PendingImageTarget.ReplaceOrAddIcon(pkg, path))
+                },
+                onDeleteIcon = {
+                    workspace = ws.copy(
+                        icons = ws.icons.map {
+                            if (it.entryPath == selectedIcon.entryPath) it.copy(deleted = true) else it
+                        }
+                    )
+                    hasChanges = true
+                    selectedIconKey = null
+                    onBanner("Marked ${selectedIcon.packageKey}.png for removal", AetherBannerTone.INFO)
+                },
+                onDismiss = { selectedIconKey = null }
+            )
+        }
+
+        MtzAppPickerSheet(
+            visible = showAppPicker,
+            themedPackages = remember(ws?.icons) {
+                ws?.icons?.filterNot { it.deleted }?.mapTo(hashSetOf()) { it.packageKey }.orEmpty()
+            },
+            onSelectPackage = { pkg, _ ->
+                showAppPicker = false
+                val existingPath = ws?.icons?.firstOrNull { it.packageKey == pkg }?.entryPath
+                launchImagePick(PendingImageTarget.ReplaceOrAddIcon(pkg, existingPath))
+            },
+            onDismiss = { showAppPicker = false }
+        )
+
+        IosModalSheet(
+            visible = showMixThemePicker && mixTargetTheme == null,
+            title = "Import Module From…",
+            onDismiss = { showMixThemePicker = false }
+        ) {
+            val otherThemes = remember(allThemes, ws?.sourceTheme?.id) {
+                allThemes.filter { it.id != ws?.sourceTheme?.id }
+            }
+            if (otherThemes.isEmpty()) {
+                BasicText(
+                    text = "Import at least one other .mtz into Aether to mix modules.",
+                    style = AetherTypography.Caption,
+                    modifier = Modifier.padding(vertical = 12.dp)
+                )
+            } else {
+                IosGroupedSection {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(items = otherThemes, key = { it.id }) { candidate ->
+                            IosActionRow(
+                                label = candidate.title,
+                                labelColor = AetherColors.LabelPrimary,
+                                trailingText = "${candidate.modules.size} mod",
+                                showChevron = true,
+                                onClick = {
+                                    mixTargetTheme = candidate
+                                    isLoadingMixModules = true
+                                    scope.launch {
+                                        mixTargetModules = MtzStudioEngine.inspectExternalModules(candidate)
+                                        isLoadingMixModules = false
+                                    }
+                                }
+                            )
+                            HairlineDivider(startIndent = true)
+                        }
+                    }
+                }
+            }
+        }
+
+        IosModalSheet(
+            visible = mixTargetTheme != null,
+            title = mixTargetTheme?.title ?: "Pick Module",
+            onDismiss = {
+                mixTargetTheme = null
+                mixTargetModules = emptyList()
+            }
+        ) {
+            when {
+                isLoadingMixModules -> {
+                    BasicText(
+                        text = "Reading modules…",
+                        style = AetherTypography.Caption,
+                        modifier = Modifier.padding(vertical = 18.dp)
+                    )
+                }
+                mixTargetModules.isEmpty() -> {
+                    BasicText(
+                        text = "No importable modules found in this .mtz.",
+                        style = AetherTypography.Caption,
+                        modifier = Modifier.padding(vertical = 18.dp)
+                    )
+                }
+                else -> {
+                    IosGroupedSection(title = "Tap a module to mix in (byte-for-byte)") {
+                        LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
+                            items(items = mixTargetModules, key = { it.key }) { extMod ->
+                                IosActionRow(
+                                    label = extMod.displayName,
+                                    labelColor = AetherColors.Accent,
+                                    trailingText = MtzStudioEngine.formatBytes(extMod.sizeBytes),
+                                    onClick = {
+                                        val curWs = workspace ?: return@IosActionRow
+                                        val updatedMods = curWs.modules.filterNot { it.key == extMod.key } + extMod
+                                        workspace = curWs.copy(modules = updatedMods)
+                                        hasChanges = true
+                                        mixTargetTheme = null
+                                        mixTargetModules = emptyList()
+                                        showMixThemePicker = false
+                                        haptics.confirm()
+                                        onBanner(
+                                            "Mixed ${extMod.displayName} from '${extMod.externalSourceTitle}'",
+                                            AetherBannerTone.SUCCESS
+                                        )
+                                    }
+                                )
+                                HairlineDivider(startIndent = true)
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        IosModalSheet(
+            visible = showOverflowSheet,
+            title = ws?.metadata?.title ?: "MTZ Studio",
+            onDismiss = { showOverflowSheet = false }
+        ) {
+            IosGroupedSection {
+                if (ws?.sourceTheme != null) {
+                    IosActionRow(
+                        label = "Save Over Current .mtz",
+                        labelColor = AetherColors.Accent,
+                        onClick = {
+                            showOverflowSheet = false
+                            executeBuildAndSave(saveAsNew = false, applyAfterSave = false, exportOnly = false)
+                        }
+                    )
+                    HairlineDivider(startIndent = true)
+                }
+                IosActionRow(
+                    label = "Save As New .mtz in Library",
+                    labelColor = AetherColors.LabelPrimary,
+                    onClick = {
+                        showOverflowSheet = false
+                        executeBuildAndSave(saveAsNew = true, applyAfterSave = false, exportOnly = false)
+                    }
+                )
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Export .mtz to Downloads",
+                    labelColor = AetherColors.LabelPrimary,
+                    trailingText = "Downloads/Aether",
+                    onClick = {
+                        showOverflowSheet = false
+                        executeBuildAndSave(saveAsNew = false, applyAfterSave = false, exportOnly = true)
+                    }
+                )
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Discard & Close",
+                    labelColor = AetherColors.Red,
+                    onClick = {
+                        showOverflowSheet = false
+                        requestClose()
+                    }
+                )
+            }
+        }
+
+        AnimatedVisibility(
+            visible = isBuilding,
+            enter = fadeIn(AetherMotion.expressiveEffectsSpring()),
+            exit = fadeOut(AetherMotion.expressiveEffectsSpring())
+        ) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(AetherColors.Scrim)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    ),
+                contentAlignment = Alignment.Center
+            ) {
+                Surface(
+                    shape = RoundedCornerShape(24.dp),
+                    color = AetherColors.SurfaceSecondary,
+                    border = BorderStroke(0.5.dp, AetherColors.Hairline),
+                    shadowElevation = 16.dp
+                ) {
+                    Column(
+                        modifier = Modifier.padding(horizontal = 26.dp, vertical = 20.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        BasicText(
+                            text = "Building .mtz",
+                            style = AetherTypography.NavTitle
+                        )
+                        BasicText(
+                            text = buildStatus.ifBlank { "Writing STORED archive…" },
+                            style = AetherTypography.Caption
+                        )
+                    }
+                }
+            }
+        }
+
+        DiscardChangesSheet(
+            visible = showDiscard,
+            onKeepEditing = { showDiscard = false },
+            onDiscard = {
+                showDiscard = false
+                onClose()
+            }
+        )
+    }
+}
+
+@Composable
+private fun MtzIconsTab(
+    workspace: MtzStudioWorkspace,
+    query: String,
+    onQueryChange: (String) -> Unit,
+    showUnthemedCard: Boolean,
+    onToggleUnthemedCard: () -> Unit,
+    applySquircleOnPick: Boolean,
+    onApplySquircleChange: (Boolean) -> Unit,
+    imageVersionTick: Int,
+    onAddIconClick: () -> Unit,
+    onIconClick: (MtzIconEntry) -> Unit,
+    onReplacePattern: () -> Unit,
+    onReplaceFolder: () -> Unit,
+    onTransformChange: (dev.aether.feature.themes.studio.MtzTransformConfig) -> Unit
+) {
+    val gridState = rememberLazyGridState()
+    val visibleIcons = remember(workspace.icons, query) {
+        val q = query.trim()
+        workspace.icons
+            .filterNot { it.deleted }
+            .filter {
+                q.isEmpty() || it.packageKey.contains(q, ignoreCase = true)
+            }
+    }
+
+    var patternThumb by remember(workspace.iconPatternFilePath, imageVersionTick) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.iconPatternFilePath, 144))
+    }
+    var folderThumb by remember(workspace.folderBgFilePath, imageVersionTick) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.folderBgFilePath, 144))
+    }
+    LaunchedEffect(workspace.iconPatternFilePath, imageVersionTick) {
+        patternThumb = MtzStudioEngine.loadDiskThumb(workspace.iconPatternFilePath, 144)
+    }
+    LaunchedEffect(workspace.folderBgFilePath, imageVersionTick) {
+        folderThumb = MtzStudioEngine.loadDiskThumb(workspace.folderBgFilePath, 144)
+    }
+
+    var customHexDraft by remember(workspace.transformConfig.glyphColorHex) {
+        mutableStateOf(workspace.transformConfig.glyphColorHex)
+    }
+
+    LazyVerticalGrid(
+        state = gridState,
+        columns = GridCells.Fixed(3),
+        modifier = Modifier.fillMaxSize(),
+        contentPadding = PaddingValues(start = 16.dp, end = 16.dp, top = 4.dp, bottom = 20.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        item(key = "icons_search_bar", span = { GridItemSpan(3) }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AetherColors.SurfaceSecondary)
+                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                        .padding(horizontal = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.Search,
+                        tint = AetherColors.LabelSecondary,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    Box(modifier = Modifier.weight(1f)) {
+                        if (query.isEmpty()) {
+                            BasicText(
+                                text = "Search ${workspace.icons.count { !it.deleted }} icons…",
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary)
+                            )
+                        }
+                        BasicTextField(
+                            value = query,
+                            onValueChange = onQueryChange,
+                            singleLine = true,
+                            cursorBrush = SolidColor(AetherColors.Accent),
+                            textStyle = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary),
+                            modifier = Modifier.fillMaxWidth()
+                        )
+                    }
+                    if (query.isNotEmpty()) {
+                        AetherIcon(
+                            imageVector = Icons.Rounded.Close,
+                            tint = AetherColors.LabelSecondary,
+                            modifier = Modifier
+                                .size(16.dp)
+                                .tactileClick { onQueryChange("") }
+                        )
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .height(42.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AetherColors.Accent)
+                        .tactileClick(pressedScale = 0.95f, onClick = onAddIconClick)
+                        .padding(horizontal = 14.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.Add,
+                        tint = AetherColors.OnAccent,
+                        modifier = Modifier.size(17.dp)
+                    )
+                    BasicText(
+                        text = "Add",
+                        style = AetherTypography.Caption.copy(
+                            color = AetherColors.OnAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+        }
+
+        item(key = "unthemed_folder_card", span = { GridItemSpan(3) }) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(22.dp),
+                color = AetherColors.SurfaceElevated,
+                border = BorderStroke(0.5.dp, AetherColors.Hairline)
+            ) {
+                Column(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .tactileClick(pressedScale = 0.98f, onClick = onToggleUnthemedCard)
+                            .padding(horizontal = 16.dp, vertical = 13.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                            BasicText(
+                                text = "Unthemed Mask, Folder & Transform",
+                                style = AetherTypography.BodyMedium
+                            )
+                            BasicText(
+                                text = "icon_pattern · 4 folder slots · ${workspace.transformConfig.scalePercent}% scale",
+                                style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
+                            )
+                        }
+                        AetherIcon(
+                            imageVector = if (showUnthemedCard) Icons.Rounded.ExpandLess else Icons.Rounded.ExpandMore,
+                            tint = AetherColors.LabelSecondary,
+                            modifier = Modifier.size(20.dp)
+                        )
+                    }
+
+                    AnimatedVisibility(
+                        visible = showUnthemedCard,
+                        enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
+                            expandVertically(AetherMotion.expressiveSpatialSpring()),
+                        exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
+                            shrinkVertically(AetherMotion.expressiveSpatialSpring())
+                    ) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp)
+                                .padding(bottom = 16.dp),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            HairlineDivider()
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                            ) {
+                                SpecialAssetTile(
+                                    title = "Unthemed Base",
+                                    subtitle = "icon_pattern 512",
+                                    bitmap = patternThumb,
+                                    placeholderIcon = Icons.Rounded.Layers,
+                                    onClick = onReplacePattern,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                SpecialAssetTile(
+                                    title = "Folder BG (×4)",
+                                    subtitle = "900×900 synced",
+                                    bitmap = folderThumb,
+                                    placeholderIcon = Icons.Rounded.Folder,
+                                    onClick = onReplaceFolder,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                BasicText(
+                                    text = "Auto Squircle Mask on Pick",
+                                    style = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary)
+                                )
+                                IosSwitch(
+                                    checked = applySquircleOnPick,
+                                    onCheckedChange = onApplySquircleChange
+                                )
+                            }
+
+                            val tCfg = workspace.transformConfig
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween
+                            ) {
+                                BasicText(
+                                    text = "Enable transform_config.xml",
+                                    style = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary)
+                                )
+                                IosSwitch(
+                                    checked = tCfg.enabled,
+                                    onCheckedChange = { onTransformChange(tCfg.copy(enabled = it)) }
+                                )
+                            }
+
+                            if (tCfg.enabled) {
+                                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Row(
+                                        modifier = Modifier.fillMaxWidth(),
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        BasicText(
+                                            text = "Unthemed Icon Scale",
+                                            style = AetherTypography.Caption
+                                        )
+                                        BasicText(
+                                            text = "${tCfg.scalePercent}%",
+                                            style = AetherTypography.Mono.copy(color = AetherColors.Accent)
+                                        )
+                                    }
+                                    ExpressiveSlider(
+                                        value = tCfg.scalePercent.toFloat(),
+                                        valueRange = 45f..85f,
+                                        isParentScrolling = gridState.isScrollInProgress,
+                                        allowTapToSeek = false,
+                                        hapticDetents = 8,
+                                        onValueChange = { v ->
+                                            onTransformChange(tCfg.copy(scalePercent = v.roundToInt()))
+                                        }
+                                    )
+                                }
+
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.SpaceBetween
+                                ) {
+                                    BasicText(
+                                        text = "Monochrome Glyph Filter",
+                                        style = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary)
+                                    )
+                                    IosSwitch(
+                                        checked = tCfg.monochromeGlyph,
+                                        onCheckedChange = { onTransformChange(tCfg.copy(monochromeGlyph = it)) }
+                                    )
+                                }
+
+                                if (tCfg.monochromeGlyph) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                        Row(
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween
+                                        ) {
+                                            BasicText(text = "Glyph Tint", style = AetherTypography.Caption)
+                                            BasicText(
+                                                text = tCfg.glyphColorHex,
+                                                style = AetherTypography.Mono.copy(color = AetherColors.LabelSecondary)
+                                            )
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .horizontalScroll(rememberScrollState()),
+                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            verticalAlignment = Alignment.CenterVertically
+                                        ) {
+                                            GLYPH_COLOR_PRESETS.forEach { (_, hex) ->
+                                                val parsed = runCatching {
+                                                    Color(android.graphics.Color.parseColor(hex))
+                                                }.getOrDefault(Color.White)
+                                                val selected = tCfg.glyphColorHex.equals(hex, ignoreCase = true)
+                                                Box(
+                                                    modifier = Modifier
+                                                        .size(28.dp)
+                                                        .clip(CircleShape)
+                                                        .border(
+                                                            width = if (selected) 2.dp else 1.dp,
+                                                            color = if (selected) AetherColors.Accent else AetherColors.Hairline,
+                                                            shape = CircleShape
+                                                        )
+                                                        .padding(3.dp)
+                                                        .clip(CircleShape)
+                                                        .background(parsed)
+                                                        .tactileClick {
+                                                            customHexDraft = hex
+                                                            onTransformChange(tCfg.copy(glyphColorHex = hex))
+                                                        }
+                                                )
+                                            }
+                                            Row(
+                                                modifier = Modifier
+                                                    .height(28.dp)
+                                                    .clip(CircleShape)
+                                                    .background(AetherColors.SurfaceSecondary)
+                                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                                    .padding(horizontal = 10.dp),
+                                                verticalAlignment = Alignment.CenterVertically,
+                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                                            ) {
+                                                BasicTextField(
+                                                    value = customHexDraft,
+                                                    onValueChange = { raw ->
+                                                        if (raw.length <= 9) customHexDraft = raw.uppercase(Locale.US)
+                                                    },
+                                                    singleLine = true,
+                                                    cursorBrush = SolidColor(AetherColors.Accent),
+                                                    textStyle = AetherTypography.Mono.copy(
+                                                        color = AetherColors.LabelPrimary,
+                                                        fontSize = 11.sp
+                                                    ),
+                                                    modifier = Modifier.width(74.dp)
+                                                )
+                                                AetherIcon(
+                                                    imageVector = Icons.Rounded.Check,
+                                                    tint = AetherColors.Accent,
+                                                    modifier = Modifier
+                                                        .size(15.dp)
+                                                        .tactileClick {
+                                                            val norm = MtzStudioEngine.normalizeArgbHex(customHexDraft)
+                                                            customHexDraft = norm
+                                                            onTransformChange(tCfg.copy(glyphColorHex = norm))
+                                                        }
+                                                )
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        if (visibleIcons.isEmpty()) {
+            item(key = "icons_empty", span = { GridItemSpan(3) }) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(vertical = 48.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    BasicText(
+                        text = if (query.isBlank()) "No App Icons Yet" else "No Matching Icons",
+                        style = AetherTypography.NavTitle.copy(color = AetherColors.LabelSecondary)
+                    )
+                    BasicText(
+                        text = "Tap + Add above to map any installed app to a 512×512 PNG.",
+                        style = AetherTypography.Caption
+                    )
+                }
+            }
+        } else {
+            items(items = visibleIcons, key = { it.entryPath }) { icon ->
+                MtzIconGridTile(
+                    sourceIconsZip = workspace.sourceIconsZipFile,
+                    icon = icon,
+                    imageVersionTick = imageVersionTick,
+                    onClick = { onIconClick(icon) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun SpecialAssetTile(
+    title: String,
+    subtitle: String,
+    bitmap: Bitmap?,
+    placeholderIcon: ImageVector,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Row(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(AetherColors.SurfaceSecondary)
+            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
+            .tactileClick(pressedScale = 0.96f, onClick = onClick)
+            .padding(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(AetherColors.SurfaceLowest)
+                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null && !bitmap.isRecycled) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AetherIcon(
+                    imageVector = placeholderIcon,
+                    tint = AetherColors.LabelTertiary,
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+        }
+        Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(1.dp)) {
+            BasicText(
+                text = title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.Caption.copy(
+                    color = AetherColors.LabelPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+            BasicText(
+                text = subtitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.TabLabel.copy(color = AetherColors.LabelTertiary)
+            )
+        }
+    }
+}
+
+@Composable
+private fun MtzIconGridTile(
+    sourceIconsZip: File?,
+    icon: MtzIconEntry,
+    imageVersionTick: Int,
+    onClick: () -> Unit
+) {
+    var thumb by remember(icon.entryPath, icon.overrideFilePath, imageVersionTick) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekIconThumb(sourceIconsZip, icon))
+    }
+    LaunchedEffect(icon.entryPath, icon.overrideFilePath, imageVersionTick) {
+        thumb = MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 144)
+    }
+
+    val isEdited = icon.overrideFilePath != null || icon.isNew
+    val shortName = remember(icon.packageKey) {
+        icon.packageKey.substringAfterLast('.').ifBlank { icon.packageKey }
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(20.dp))
+            .background(AetherColors.SurfaceElevated)
+            .border(
+                width = if (isEdited) 1.dp else 0.5.dp,
+                color = if (isEdited) AetherColors.Accent.copy(alpha = 0.65f) else AetherColors.Hairline,
+                shape = RoundedCornerShape(20.dp)
+            )
+            .tactileClick(pressedScale = 0.95f, onClick = onClick)
+            .padding(10.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(7.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(58.dp)
+                .clip(RoundedCornerShape(16.dp))
+                .background(AetherColors.SurfaceLowest),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = thumb
+            if (bmp != null && !bmp.isRecycled) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Fit,
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(3.dp)
+                )
+            }
+            if (icon.hasAnimatedConflict) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(3.dp)
+                        .size(14.dp)
+                        .clip(CircleShape)
+                        .background(AetherColors.Orange),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        tint = AetherColors.OnAccent,
+                        modifier = Modifier.size(10.dp)
+                    )
+                }
+            } else if (isEdited) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(4.dp)
+                        .size(7.dp)
+                        .clip(CircleShape)
+                        .background(AetherColors.Accent)
+                )
+            }
+        }
+
+        BasicText(
+            text = shortName,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = AetherTypography.TabLabel.copy(
+                color = AetherColors.LabelPrimary,
+                textAlign = TextAlign.Center
+            )
+        )
+        BasicText(
+            text = icon.packageKey,
+            maxLines = 1,
+            overflow = TextOverflow.Ellipsis,
+            style = AetherTypography.TabLabel.copy(
+                color = AetherColors.LabelTertiary,
+                fontSize = 9.sp,
+                fontWeight = FontWeight.Normal,
+                textAlign = TextAlign.Center
+            )
+        )
+    }
+}
+
+@Composable
+private fun MtzIconEditorSheet(
+    visible: Boolean,
+    sourceIconsZip: File?,
+    icon: MtzIconEntry,
+    applySquircle: Boolean,
+    onApplySquircleChange: (Boolean) -> Unit,
+    onToggleUpdateVariants: (Boolean) -> Unit,
+    onToggleRemoveAnimated: (Boolean) -> Unit,
+    onReplacePng: () -> Unit,
+    onDeleteIcon: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var previewBmp by remember(icon.entryPath, icon.overrideFilePath) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(icon.entryPath, icon.overrideFilePath) {
+        previewBmp = MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 256)
+    }
+
+    IosModalSheet(
+        visible = visible,
+        title = icon.packageKey.substringAfterLast('.'),
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AetherColors.SurfaceSecondary)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(20.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AetherColors.SurfaceLowest),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = previewBmp
+                    if (bmp != null && !bmp.isRecycled) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    BasicText(
+                        text = "${icon.packageKey}.png",
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary)
+                    )
+                    BasicText(
+                        text = icon.entryPath.substringBeforeLast('/') + " · 512×512 RGBA",
+                        style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
+                    )
+                }
+            }
+
+            IosGroupedSection {
+                IosToggleRow(
+                    label = "Apply Squircle Mask on Replace",
+                    checked = applySquircle,
+                    onCheckedChange = onApplySquircleChange
+                )
+                if (icon.relatedActivityPaths.isNotEmpty()) {
+                    HairlineDivider(startIndent = true)
+                    IosToggleRow(
+                        label = "Sync ${icon.relatedActivityPaths.size} Activity Variant(s)",
+                        checked = icon.updateRelatedActivities,
+                        onCheckedChange = onToggleUpdateVariants
+                    )
+                }
+                if (icon.hasAnimatedConflict) {
+                    HairlineDivider(startIndent = true)
+                    IosToggleRow(
+                        label = "Remove Animated Icon Conflict",
+                        checked = icon.removeAnimatedConflict,
+                        onCheckedChange = onToggleRemoveAnimated
+                    )
+                }
+            }
+
+            IosGroupedSection {
+                IosActionRow(
+                    label = "Replace PNG Image",
+                    labelColor = AetherColors.Accent,
+                    onClick = onReplacePng
+                )
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Remove Icon from Pack",
+                    labelColor = AetherColors.Red,
+                    onClick = onDeleteIcon
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MtzModulesTab(
+    workspace: MtzStudioWorkspace,
+    canMixFromLibrary: Boolean,
+    onToggleModule: (String, Boolean) -> Unit,
+    onOpenMixPicker: () -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        IosGroupedSection(title = "Included Modules (Toggle to Strip)") {
+            if (workspace.modules.isEmpty()) {
+                BasicText(
+                    text = "No modules detected yet. Add icons or import a module below.",
+                    style = AetherTypography.Caption,
+                    modifier = Modifier.padding(18.dp)
+                )
+            } else {
+                workspace.modules.forEachIndexed { idx, mod ->
+                    if (idx > 0) HairlineDivider(startIndent = true)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                            ) {
+                                BasicText(
+                                    text = mod.displayName,
+                                    style = AetherTypography.BodyMedium
+                                )
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(AetherColors.SurfaceTertiary)
+                                        .padding(horizontal = 7.dp, vertical = 2.dp)
+                                ) {
+                                    BasicText(
+                                        text = if (mod.isNestedZip) "ZIP" else "DIR",
+                                        style = AetherTypography.TabLabel.copy(
+                                            color = AetherColors.LabelSecondary,
+                                            fontSize = 9.5.sp
+                                        )
+                                    )
+                                }
+                            }
+                            val sub = buildString {
+                                append(mod.key)
+                                append(" · ")
+                                append(MtzStudioEngine.formatBytes(mod.sizeBytes))
+                                if (!mod.externalSourceTitle.isNullOrBlank()) {
+                                    append(" · from ${mod.externalSourceTitle}")
+                                }
+                            }
+                            BasicText(
+                                text = sub,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = AetherTypography.TabLabel.copy(
+                                    color = if (!mod.externalSourceTitle.isNullOrBlank()) AetherColors.Accent else AetherColors.LabelTertiary,
+                                    fontWeight = FontWeight.Normal
+                                )
+                            )
+                        }
+                        Spacer(modifier = Modifier.width(12.dp))
+                        IosSwitch(
+                            checked = mod.included,
+                            onCheckedChange = { onToggleModule(mod.key, it) }
+                        )
+                    }
+                }
+            }
+        }
+
+        IosGroupedSection(title = "Module Mixer") {
+            IosActionRow(
+                label = "Import Module from Another .mtz",
+                labelColor = if (canMixFromLibrary) AetherColors.Accent else AetherColors.LabelTertiary,
+                showChevron = canMixFromLibrary,
+                enabled = canMixFromLibrary,
+                onClick = onOpenMixPicker
+            )
+        }
+
+        BasicText(
+            text = "Untouched modules, compiled .9.png assets, and MAML lockscreens are copied byte-for-byte with original compression intact.",
+            style = AetherTypography.TabLabel.copy(
+                color = AetherColors.LabelTertiary,
+                fontWeight = FontWeight.Normal
+            ),
+            modifier = Modifier.padding(horizontal = 6.dp)
+        )
+        Spacer(modifier = Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun MtzInfoTab(
+    workspace: MtzStudioWorkspace,
+    imageVersionTick: Int,
+    onMetadataChange: (dev.aether.feature.themes.studio.MtzMetadata) -> Unit,
+    onReplacePreview: () -> Unit,
+    onClearPreview: () -> Unit,
+    onReplaceHomeWp: () -> Unit,
+    onReplaceLockWp: () -> Unit,
+    onMatchLockToHome: () -> Unit,
+    onClearWallpapers: () -> Unit
+) {
+    val meta = workspace.metadata
+    var previewBmp by remember(workspace.previewFilePath, imageVersionTick) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.previewFilePath, 320))
+    }
+    var homeWpBmp by remember(workspace.homeWallpaperFilePath, imageVersionTick) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.homeWallpaperFilePath, 320))
+    }
+    var lockWpBmp by remember(workspace.lockWallpaperFilePath, imageVersionTick) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.lockWallpaperFilePath, 320))
+    }
+
+    LaunchedEffect(workspace.previewFilePath, imageVersionTick) {
+        previewBmp = MtzStudioEngine.loadDiskThumb(workspace.previewFilePath, 320)
+    }
+    LaunchedEffect(workspace.homeWallpaperFilePath, imageVersionTick) {
+        homeWpBmp = MtzStudioEngine.loadDiskThumb(workspace.homeWallpaperFilePath, 320)
+    }
+    LaunchedEffect(workspace.lockWallpaperFilePath, imageVersionTick) {
+        lockWpBmp = MtzStudioEngine.loadDiskThumb(workspace.lockWallpaperFilePath, 320)
+    }
+
+    Column(
+        modifier = Modifier
+            .fillMaxSize()
+            .verticalScroll(rememberScrollState())
+            .padding(horizontal = 16.dp, vertical = 6.dp),
+        verticalArrangement = Arrangement.spacedBy(14.dp)
+    ) {
+        IosGroupedSection(title = "description.xml Metadata") {
+            StudioTextFieldRow(
+                label = "Theme Title",
+                value = meta.title,
+                onValueChange = { onMetadataChange(meta.copy(title = it)) }
+            )
+            HairlineDivider(startIndent = true)
+            StudioTextFieldRow(
+                label = "Author / Designer",
+                value = meta.author,
+                onValueChange = { onMetadataChange(meta.copy(author = it, designer = it)) }
+            )
+            HairlineDivider(startIndent = true)
+            Row(modifier = Modifier.fillMaxWidth()) {
+                Box(modifier = Modifier.weight(1f)) {
+                    StudioTextFieldRow(
+                        label = "Version",
+                        value = meta.version,
+                        onValueChange = { onMetadataChange(meta.copy(version = it)) }
+                    )
+                }
+                Box(modifier = Modifier.weight(1f)) {
+                    StudioTextFieldRow(
+                        label = "Adapter",
+                        value = meta.miuiAdapterVersion,
+                        onValueChange = { onMetadataChange(meta.copy(miuiAdapterVersion = it)) }
+                    )
+                }
+            }
+            HairlineDivider(startIndent = true)
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(text = "HyperOS UI Version", style = AetherTypography.Caption)
+                    BasicText(
+                        text = "uiVersion ${meta.uiVersion}",
+                        style = AetherTypography.Mono.copy(color = AetherColors.Accent)
+                    )
+                }
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf("15", "16", "17", "18").forEach { ver ->
+                        val selected = meta.uiVersion == ver
+                        Box(
+                            modifier = Modifier
+                                .weight(1f)
+                                .height(34.dp)
+                                .clip(RoundedCornerShape(if (selected) 17.dp else 12.dp))
+                                .background(if (selected) AetherColors.Accent else AetherColors.SurfaceElevated)
+                                .border(
+                                    0.5.dp,
+                                    if (selected) Color.Transparent else AetherColors.Hairline,
+                                    RoundedCornerShape(if (selected) 17.dp else 12.dp)
+                                )
+                                .tactileClick { onMetadataChange(meta.copy(uiVersion = ver)) },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = ver,
+                                style = AetherTypography.Caption.copy(
+                                    color = if (selected) AetherColors.OnAccent else AetherColors.LabelSecondary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        IosGroupedSection(title = "Preview & Wallpapers") {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                VerticalAssetPreviewCard(
+                    title = "Preview",
+                    bitmap = previewBmp,
+                    onClick = onReplacePreview,
+                    modifier = Modifier.weight(1f)
+                )
+                VerticalAssetPreviewCard(
+                    title = "Home WP",
+                    bitmap = homeWpBmp,
+                    onClick = onReplaceHomeWp,
+                    modifier = Modifier.weight(1f)
+                )
+                VerticalAssetPreviewCard(
+                    title = "Lock WP",
+                    bitmap = lockWpBmp,
+                    onClick = onReplaceLockWp,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+            if (!workspace.homeWallpaperFilePath.isNullOrBlank()) {
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Use Home Wallpaper for Lock Screen",
+                    labelColor = AetherColors.LabelPrimary,
+                    onClick = onMatchLockToHome
+                )
+            }
+            if (previewBmp != null) {
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Remove Launcher Preview",
+                    labelColor = AetherColors.LabelSecondary,
+                    onClick = onClearPreview
+                )
+            }
+            if (homeWpBmp != null || lockWpBmp != null) {
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Remove Bundled Wallpapers",
+                    labelColor = AetherColors.Red,
+                    onClick = onClearWallpapers
+                )
+            }
+        }
+
+        Spacer(modifier = Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun StudioTextFieldRow(
+    label: String,
+    value: String,
+    onValueChange: (String) -> Unit
+) {
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(horizontal = 18.dp, vertical = 11.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp)
+    ) {
+        BasicText(text = label, style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary))
+        BasicTextField(
+            value = value,
+            onValueChange = onValueChange,
+            singleLine = true,
+            cursorBrush = SolidColor(AetherColors.Accent),
+            textStyle = AetherTypography.BodyMedium.copy(color = AetherColors.LabelPrimary),
+            modifier = Modifier.fillMaxWidth()
+        )
+    }
+}
+
+@Composable
+private fun VerticalAssetPreviewCard(
+    title: String,
+    bitmap: Bitmap?,
+    onClick: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    Column(
+        modifier = modifier
+            .clip(RoundedCornerShape(16.dp))
+            .background(AetherColors.SurfaceElevated)
+            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
+            .tactileClick(pressedScale = 0.96f, onClick = onClick)
+            .padding(8.dp),
+        horizontalAlignment = Alignment.CenterHorizontally,
+        verticalArrangement = Arrangement.spacedBy(6.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .fillMaxWidth()
+                .aspectRatio(9f / 16f)
+                .clip(RoundedCornerShape(11.dp))
+                .background(AetherColors.SurfaceLowest),
+            contentAlignment = Alignment.Center
+        ) {
+            if (bitmap != null && !bitmap.isRecycled) {
+                Image(
+                    bitmap = bitmap.asImageBitmap(),
+                    contentDescription = null,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AetherIcon(
+                    imageVector = Icons.Rounded.Image,
+                    tint = AetherColors.LabelTertiary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+        BasicText(
+            text = title,
+            style = AetherTypography.TabLabel.copy(color = AetherColors.LabelPrimary)
+        )
+    }
+}
+
+@Composable
+private fun MtzStudioIconButton(
+    icon: ImageVector,
+    onClick: () -> Unit
+) {
+    val interactionSource = remember { MutableInteractionSource() }
+    val pressed by interactionSource.collectIsPressedAsState()
+    val corner by animateDpAsState(
+        targetValue = if (pressed) 11.dp else 19.dp,
+        animationSpec = AetherMotion.expressiveSpatialSpring(),
+        label = "mtzBtnCorner"
+    )
+    val scale by animateFloatAsState(
+        targetValue = if (pressed) 0.93f else 1f,
+        animationSpec = AetherMotion.expressiveSpatialSpring(),
+        label = "mtzBtnScale"
+    )
+    val shape = RoundedCornerShape(corner)
+
+    Box(
+        modifier = Modifier
+            .size(38.dp)
+            .graphicsLayer {
+                scaleX = scale
+                scaleY = scale
+            }
+            .clip(shape)
+            .background(AetherColors.SurfaceSecondary)
+            .border(0.5.dp, AetherColors.Hairline, shape)
+            .clickable(
+                interactionSource = interactionSource,
+                indication = ripple(color = AetherColors.LabelPrimary),
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
+    ) {
+        AetherIcon(
+            imageVector = icon,
+            tint = AetherColors.LabelPrimary,
+            modifier = Modifier.size(19.dp)
+        )
+    }
+}
+
+@Composable
+private fun MtzStudioSegmentedBar(
+    tabs: List<MtzStudioTab>,
+    selected: MtzStudioTab,
+    onSelect: (MtzStudioTab) -> Unit
+) {
+    val haptics = rememberAetherHaptics()
+    BoxWithConstraints(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(AetherColors.SurfaceSecondary)
+            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
+            .padding(4.dp)
+    ) {
+        val count = tabs.size.coerceAtLeast(1)
+        val slotW = maxWidth / count
+        val idx = tabs.indexOf(selected).coerceAtLeast(0)
+        val pillOffset by animateDpAsState(
+            targetValue = slotW * idx,
+            animationSpec = AetherMotion.pillSpring(),
+            label = "mtzPillOffset"
+        )
+
+        Box(
+            modifier = Modifier
+                .offset { IntOffset(pillOffset.roundToPx(), 0) }
+                .width(slotW)
+                .height(36.dp)
+                .clip(RoundedCornerShape(18.dp))
+                .background(AetherColors.Accent)
+        )
+
+        Row(modifier = Modifier.fillMaxWidth()) {
+            tabs.forEach { tab ->
+                val isSelected = tab == selected
+                val fg by animateColorAsState(
+                    targetValue = if (isSelected) AetherColors.OnAccent else AetherColors.LabelSecondary,
+                    animationSpec = AetherMotion.expressiveEffectsSpring(),
+                    label = "mtzTabFg"
+                )
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .tactileClick(pressedScale = 0.96f) {
+                            if (!isSelected) {
+                                haptics.tick()
+                                onSelect(tab)
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = tab.label,
+                        style = AetherTypography.Caption.copy(
+                            color = fg,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                }
+            }
+        }
+    }
+}

@@ -1,0 +1,36 @@
+*.iml
+.gradle
+/local.properties
+/.idea/
+.DS_Store
+desktop.ini
+thumbs.db
+/build
+/*/build
+/*/*/build
+/captures
+.externalNativeBuild
+.cxx
+
+# Release signing & local secrets
+*.jks
+*.keystore
+keystore.properties
+.env
+.env.*
+
+# Kotlin & local artifacts
+.kotlin/
+.patch_backups/
+output/
+scrcpy/
+*.apk
+*.aab
+*.zip
+
+# Temporary root patcher scripts
+fix_*.bat
+polish_*.bat
+cleanup_*.bat
+feature_*.bat
+remove_*.bat

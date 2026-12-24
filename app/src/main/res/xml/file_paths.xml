@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<paths>
+    <files-path name="widget_renders" path="widget_renders/" />
+    <files-path name="widget_exports" path="widget_exports/" />
+    <cache-path name="updates" path="updates/" />
+</paths>

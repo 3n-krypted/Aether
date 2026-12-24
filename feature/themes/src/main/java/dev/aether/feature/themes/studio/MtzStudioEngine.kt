@@ -1,0 +1,1319 @@
+package dev.aether.feature.themes.studio
+
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
+import android.graphics.Canvas
+import android.graphics.Color as AndroidColor
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.PorterDuff
+import android.graphics.PorterDuffXfermode
+import android.graphics.Rect
+import android.net.Uri
+import android.util.LruCache
+import dev.aether.feature.themes.model.ThemePackage
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.withContext
+import org.xmlpull.v1.XmlPullParser
+import org.xmlpull.v1.XmlPullParserFactory
+import java.io.BufferedOutputStream
+import java.io.ByteArrayOutputStream
+import java.io.File
+import java.io.FileInputStream
+import java.io.FileOutputStream
+import java.io.StringReader
+import java.util.Locale
+import java.util.zip.CRC32
+import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
+import java.util.zip.ZipOutputStream
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.max
+import kotlin.math.min
+import kotlin.math.pow
+import kotlin.math.roundToInt
+import kotlin.math.sign
+import kotlin.math.sin
+
+data class MtzMetadata(
+    val title: String = "Untitled Pack",
+    val author: String = "Aether Studio",
+    val designer: String = "Aether Studio",
+    val version: String = "1.0",
+    val uiVersion: String = "17",
+    val miuiAdapterVersion: String = "3.3",
+    val rawOriginalXml: String? = null
+)
+
+data class MtzTransformConfig(
+    val enabled: Boolean = true,
+    val scalePercent: Int = 60,
+    val monochromeGlyph: Boolean = true,
+    val glyphColorHex: String = "#FFF2F4F4",
+    val rawOriginalXml: String? = null,
+    val isModified: Boolean = false
+)
+
+data class MtzModuleItem(
+    val key: String,
+    val displayName: String,
+    val isNestedZip: Boolean,
+    val isFolderPrefix: Boolean,
+    val sizeBytes: Long,
+    val included: Boolean = true,
+    val externalSourceMtzPath: String? = null,
+    val externalSourceTitle: String? = null
+)
+
+data class MtzIconEntry(
+    val entryPath: String,
+    val packageKey: String,
+    val sizeBytes: Long = 0L,
+    val overrideFilePath: String? = null,
+    val deleted: Boolean = false,
+    val isNew: Boolean = false,
+    val relatedActivityPaths: List<String> = emptyList(),
+    val updateRelatedActivities: Boolean = true,
+    val hasAnimatedConflict: Boolean = false,
+    val removeAnimatedConflict: Boolean = false
+)
+
+data class MtzStudioWorkspace(
+    val sourceTheme: ThemePackage?,
+    val workDir: File,
+    val sourceIconsZipFile: File?,
+    val drawableDir: String,
+    val metadata: MtzMetadata,
+    val transformConfig: MtzTransformConfig,
+    val modules: List<MtzModuleItem>,
+    val icons: List<MtzIconEntry>,
+    val iconPatternFilePath: String?,
+    val iconPatternModified: Boolean,
+    val folderBgFilePath: String?,
+    val folderBgModified: Boolean,
+    val previewFilePath: String?,
+    val previewModified: Boolean,
+    val previewCleared: Boolean,
+    val homeWallpaperFilePath: String?,
+    val homeWallpaperModified: Boolean,
+    val homeWallpaperCleared: Boolean,
+    val lockWallpaperFilePath: String?,
+    val lockWallpaperModified: Boolean,
+    val lockWallpaperCleared: Boolean,
+    val animatedPackages: Set<String>
+)
+
+object MtzIconThumbCache {
+    private val cache = object : LruCache<String, Bitmap>(12 * 1024) {
+        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    }
+
+    fun get(key: String): Bitmap? = cache.get(key)?.takeUnless { it.isRecycled }
+
+    fun put(key: String, bmp: Bitmap) {
+        cache.put(key, bmp)
+    }
+
+    fun clear() {
+        cache.evictAll()
+    }
+}
+
+object MtzStudioEngine {
+
+    private const val MAX_ENTRIES = 12_000
+    private const val MAX_XML_BYTES = 256 * 1024
+    private const val DEFAULT_DRAWABLE_DIR = "res/drawable-xxhdpi"
+
+    private val FOLDER_ASSET_NAMES = listOf(
+        "icon_folder.png",
+        "icon_folder_light.png",
+        "folder_bg_grid_four_reserved.png",
+        "folder_bg_grid_four_light_reserved.png"
+    )
+
+    private val SPECIAL_ICON_PREFIXES = listOf("icon_", "folder_bg_")
+
+    private val MODULE_DISPLAY_NAMES = mapOf(
+        "icons" to "Icons",
+        "lockscreen" to "Lockscreen",
+        "com.android.systemui" to "SystemUI (Status Bar)",
+        "miui.systemui.plugin" to "Control Center (HyperOS)",
+        "com.miui.home" to "Home Launcher",
+        "framework-res" to "Android Framework",
+        "framework-miui-res" to "MIUI / HyperOS Framework",
+        "com.android.settings" to "Settings",
+        "com.android.contacts" to "Contacts & Dialer",
+        "com.android.mms" to "Messages",
+        "com.miui.notification" to "Notifications",
+        "com.miui.securitycenter" to "Security",
+        "com.miui.gallery" to "Gallery",
+        "com.miui.aod" to "Always-On Display",
+        "com.miui.personalassistant" to "App Vault",
+        "wallpaper" to "Wallpapers",
+        "fonts" to "Fonts",
+        "boots" to "Boot Animation",
+        "clock_2x4" to "Clock Widget 2×4",
+        "clock_1x2" to "Clock Widget 1×2",
+        "clock_2x2" to "Clock Widget 2×2"
+    )
+
+    suspend fun createBlankWorkspace(workDir: File): MtzStudioWorkspace = withContext(Dispatchers.IO) {
+        workDir.mkdirs()
+        MtzStudioWorkspace(
+            sourceTheme = null,
+            workDir = workDir,
+            sourceIconsZipFile = null,
+            drawableDir = DEFAULT_DRAWABLE_DIR,
+            metadata = MtzMetadata(
+                title = "My Icon Pack",
+                author = "Aether Studio",
+                designer = "Aether Studio",
+                version = "1.0",
+                uiVersion = "17",
+                miuiAdapterVersion = "3.3",
+                rawOriginalXml = null
+            ),
+            transformConfig = MtzTransformConfig(
+                enabled = true,
+                scalePercent = 60,
+                monochromeGlyph = true,
+                glyphColorHex = "#FFF2F4F4",
+                rawOriginalXml = null,
+                isModified = true
+            ),
+            modules = listOf(
+                MtzModuleItem(
+                    key = "icons",
+                    displayName = "Icons",
+                    isNestedZip = true,
+                    isFolderPrefix = false,
+                    sizeBytes = 0L,
+                    included = true
+                )
+            ),
+            icons = emptyList(),
+            iconPatternFilePath = null,
+            iconPatternModified = false,
+            folderBgFilePath = null,
+            folderBgModified = false,
+            previewFilePath = null,
+            previewModified = false,
+            previewCleared = false,
+            homeWallpaperFilePath = null,
+            homeWallpaperModified = false,
+            homeWallpaperCleared = false,
+            lockWallpaperFilePath = null,
+            lockWallpaperModified = false,
+            lockWallpaperCleared = false,
+            animatedPackages = emptySet()
+        )
+    }
+
+    suspend fun loadWorkspace(theme: ThemePackage, workDir: File): Result<MtzStudioWorkspace> = withContext(Dispatchers.IO) {
+        runCatching {
+            val mtzFile = File(theme.filePath)
+            require(mtzFile.isFile) { "Theme .mtz file not found on disk" }
+            workDir.mkdirs()
+
+            var rawDescXml: String? = null
+            var previewFilePath: String? = null
+            var homeWpFilePath: String? = null
+            var lockWpFilePath: String? = null
+            var sourceIconsZipFile: File? = null
+
+            val moduleBuckets = linkedMapOf<String, MutableList<ZipEntry>>()
+            val nestedZipKeys = hashSetOf<String>()
+
+            ZipFile(mtzFile).use { zip ->
+                val entries = zip.entries().asSequence().toList()
+                require(entries.size <= MAX_ENTRIES) { "Archive exceeds safe entry limit" }
+
+                var bestPreviewEntry: ZipEntry? = null
+                var homeWpEntry: ZipEntry? = null
+                var lockWpEntry: ZipEntry? = null
+
+                for (entry in entries) {
+                    if (entry.isDirectory) continue
+                    val norm = normalizeSafePath(entry.name) ?: continue
+                    val lower = norm.lowercase(Locale.US)
+
+                    when {
+                        lower == "description.xml" -> {
+                            rawDescXml = readEntryLimitedUtf8(zip, entry, MAX_XML_BYTES)
+                        }
+                        lower.startsWith("preview/") -> {
+                            if (lower.endsWith(".jpg") || lower.endsWith(".jpeg") || lower.endsWith(".png") || lower.endsWith(".webp")) {
+                                if (bestPreviewEntry == null || lower.contains("launcher")) {
+                                    bestPreviewEntry = entry
+                                }
+                            }
+                        }
+                        lower.startsWith("wallpaper/") -> {
+                            moduleBuckets.getOrPut("wallpaper") { mutableListOf() }.add(entry)
+                            if (lower.contains("lock")) {
+                                lockWpEntry = entry
+                            } else if (homeWpEntry == null || lower.contains("default_wallpaper")) {
+                                homeWpEntry = entry
+                            }
+                        }
+                        else -> {
+                            val top = norm.substringBefore('/')
+                            if (top.isNotBlank()) {
+                                moduleBuckets.getOrPut(top) { mutableListOf() }.add(entry)
+                                if (!norm.contains('/')) {
+                                    if (hasZipMagic(zip, entry)) {
+                                        nestedZipKeys.add(top)
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+
+                if (bestPreviewEntry != null) {
+                    val out = File(workDir, "orig_preview.jpg")
+                    copyEntryToFile(zip, bestPreviewEntry, out)
+                    previewFilePath = out.absolutePath
+                }
+                if (homeWpEntry != null) {
+                    val out = File(workDir, "orig_home_wp.jpg")
+                    copyEntryToFile(zip, homeWpEntry, out)
+                    homeWpFilePath = out.absolutePath
+                }
+                if (lockWpEntry != null) {
+                    val out = File(workDir, "orig_lock_wp.jpg")
+                    copyEntryToFile(zip, lockWpEntry, out)
+                    lockWpFilePath = out.absolutePath
+                }
+
+                val iconsEntry = zip.getEntry("icons")
+                if (iconsEntry != null && !iconsEntry.isDirectory && hasZipMagic(zip, iconsEntry)) {
+                    val extractedIconsZip = File(workDir, "source_icons.zip")
+                    copyEntryToFile(zip, iconsEntry, extractedIconsZip)
+                    sourceIconsZipFile = extractedIconsZip
+                }
+            }
+
+            val metadata = parseMetadata(rawDescXml, theme)
+
+            val modules = moduleBuckets.map { (key, list) ->
+                val isSingleFile = list.size == 1 && !normalizeSafePath(list[0].name).orEmpty().contains('/')
+                val isZip = key in nestedZipKeys
+                val totalBytes = list.sumOf { it.size.coerceAtLeast(0L) }
+                MtzModuleItem(
+                    key = key,
+                    displayName = displayNameForModule(key),
+                    isNestedZip = isZip,
+                    isFolderPrefix = !isSingleFile,
+                    sizeBytes = totalBytes,
+                    included = true
+                )
+            }
+
+            var drawableDir = DEFAULT_DRAWABLE_DIR
+            var transformConfig = MtzTransformConfig(enabled = false)
+            var iconPatternPath: String? = null
+            var folderBgPath: String? = null
+            val animatedPackages = hashSetOf<String>()
+            val appIconEntries = mutableListOf<Pair<String, Long>>()
+
+            if (sourceIconsZipFile != null && sourceIconsZipFile.isFile) {
+                ZipFile(sourceIconsZipFile).use { izip ->
+                    val iEntries = izip.entries().asSequence().toList()
+                    require(iEntries.size <= MAX_ENTRIES) { "Icons module exceeds safe entry limit" }
+
+                    val dirCounts = mutableMapOf<String, Int>()
+                    var iconPatternEntry: ZipEntry? = null
+                    var folderEntry: ZipEntry? = null
+
+                    for (entry in iEntries) {
+                        if (entry.isDirectory) continue
+                        val norm = normalizeSafePath(entry.name) ?: continue
+                        val lower = norm.lowercase(Locale.US)
+
+                        when {
+                            lower == "transform_config.xml" -> {
+                                val xml = readEntryLimitedUtf8(izip, entry, MAX_XML_BYTES)
+                                transformConfig = parseTransformConfig(xml)
+                            }
+                            lower.startsWith("layer_animating_icons/") || lower.startsWith("fancy_icons/") -> {
+                                val parts = norm.split('/')
+                                if (parts.size >= 2 && parts[1].isNotBlank()) {
+                                    animatedPackages.add(parts[1])
+                                }
+                            }
+                            lower.startsWith("res/drawable") && lower.endsWith(".png") -> {
+                                val dir = norm.substringBeforeLast('/')
+                                val fileName = norm.substringAfterLast('/')
+                                val fileLower = fileName.lowercase(Locale.US)
+                                dirCounts[dir] = (dirCounts[dir] ?: 0) + 1
+
+                                when {
+                                    fileLower == "icon_pattern.png" -> iconPatternEntry = entry
+                                    fileLower in FOLDER_ASSET_NAMES -> {
+                                        if (folderEntry == null || fileLower == "icon_folder.png") {
+                                            folderEntry = entry
+                                        }
+                                    }
+                                    isSpecialIconAsset(fileLower) -> Unit
+                                    else -> {
+                                        appIconEntries.add(norm to entry.size.coerceAtLeast(0L))
+                                    }
+                                }
+                            }
+                        }
+                    }
+
+                    drawableDir = dirCounts.maxByOrNull { it.value }?.key ?: DEFAULT_DRAWABLE_DIR
+
+                    if (iconPatternEntry != null) {
+                        val out = File(workDir, "orig_icon_pattern.png")
+                        copyEntryToFile(izip, iconPatternEntry, out)
+                        iconPatternPath = out.absolutePath
+                    }
+                    if (folderEntry != null) {
+                        val out = File(workDir, "orig_folder_bg.png")
+                        copyEntryToFile(izip, folderEntry, out)
+                        folderBgPath = out.absolutePath
+                    }
+                }
+            }
+
+            val allPathsByPkg = appIconEntries.map { it.first }
+            val icons = appIconEntries
+                .map { (path, size) ->
+                    val pkgKey = path.substringAfterLast('/').removeSuffix(".png")
+                    val related = allPathsByPkg.filter { other ->
+                        other != path && other.substringAfterLast('/').startsWith("$pkgKey.")
+                    }
+                    MtzIconEntry(
+                        entryPath = path,
+                        packageKey = pkgKey,
+                        sizeBytes = size,
+                        relatedActivityPaths = related,
+                        hasAnimatedConflict = pkgKey in animatedPackages,
+                        removeAnimatedConflict = pkgKey in animatedPackages
+                    )
+                }
+                .sortedBy { it.packageKey.lowercase(Locale.US) }
+
+            MtzStudioWorkspace(
+                sourceTheme = theme,
+                workDir = workDir,
+                sourceIconsZipFile = sourceIconsZipFile,
+                drawableDir = drawableDir,
+                metadata = metadata,
+                transformConfig = transformConfig,
+                modules = modules,
+                icons = icons,
+                iconPatternFilePath = iconPatternPath,
+                iconPatternModified = false,
+                folderBgFilePath = folderBgPath,
+                folderBgModified = false,
+                previewFilePath = previewFilePath,
+                previewModified = false,
+                previewCleared = false,
+                homeWallpaperFilePath = homeWpFilePath,
+                homeWallpaperModified = false,
+                homeWallpaperCleared = false,
+                lockWallpaperFilePath = lockWpFilePath,
+                lockWallpaperModified = false,
+                lockWallpaperCleared = false,
+                animatedPackages = animatedPackages
+            )
+        }
+    }
+
+    suspend fun inspectExternalModules(theme: ThemePackage): List<MtzModuleItem> = withContext(Dispatchers.IO) {
+        val file = File(theme.filePath)
+        if (!file.isFile) return@withContext emptyList()
+        runCatching {
+            val buckets = linkedMapOf<String, MutableList<ZipEntry>>()
+            val nestedZipKeys = hashSetOf<String>()
+            ZipFile(file).use { zip ->
+                val entries = zip.entries().asSequence().take(MAX_ENTRIES).toList()
+                for (entry in entries) {
+                    if (entry.isDirectory) continue
+                    val norm = normalizeSafePath(entry.name) ?: continue
+                    val lower = norm.lowercase(Locale.US)
+                    if (lower == "description.xml" || lower.startsWith("preview/")) continue
+                    val top = norm.substringBefore('/')
+                    if (top.isNotBlank()) {
+                        buckets.getOrPut(top) { mutableListOf() }.add(entry)
+                        if (!norm.contains('/') && hasZipMagic(zip, entry)) {
+                            nestedZipKeys.add(top)
+                        }
+                    }
+                }
+            }
+            buckets.map { (key, list) ->
+                val isSingleFile = list.size == 1 && !normalizeSafePath(list[0].name).orEmpty().contains('/')
+                MtzModuleItem(
+                    key = key,
+                    displayName = displayNameForModule(key),
+                    isNestedZip = key in nestedZipKeys,
+                    isFolderPrefix = !isSingleFile,
+                    sizeBytes = list.sumOf { it.size.coerceAtLeast(0L) },
+                    included = true,
+                    externalSourceMtzPath = file.absolutePath,
+                    externalSourceTitle = theme.title
+                )
+            }
+        }.getOrDefault(emptyList())
+    }
+
+    fun peekIconThumb(sourceIconsZipFile: File?, icon: MtzIconEntry): Bitmap? =
+        MtzIconThumbCache.get(
+            icon.overrideFilePath?.let { "ovr:$it" }
+                ?: "${sourceIconsZipFile?.absolutePath}:${icon.entryPath}"
+        )
+
+    fun peekDiskThumb(filePath: String?, maxDimPx: Int): Bitmap? {
+        if (filePath.isNullOrBlank()) return null
+        val file = File(filePath)
+        return MtzIconThumbCache.get("disk:${file.absolutePath}:${file.lastModified()}:$maxDimPx")
+    }
+
+    suspend fun loadIconThumb(
+        sourceIconsZipFile: File?,
+        icon: MtzIconEntry,
+        maxDimPx: Int = 144
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val cacheKey = icon.overrideFilePath?.let { "ovr:$it" }
+            ?: "${sourceIconsZipFile?.absolutePath}:${icon.entryPath}"
+        MtzIconThumbCache.get(cacheKey)?.let { return@withContext it }
+
+        val bmp = if (!icon.overrideFilePath.isNullOrBlank()) {
+            decodeFileDownsampled(File(icon.overrideFilePath), maxDimPx)
+        } else if (sourceIconsZipFile != null && sourceIconsZipFile.isFile) {
+            runCatching {
+                ZipFile(sourceIconsZipFile).use { zip ->
+                    val entry = zip.getEntry(icon.entryPath) ?: return@use null
+                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                    decodeBytesDownsampled(bytes, maxDimPx)
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+
+        if (bmp != null) {
+            MtzIconThumbCache.put(cacheKey, bmp)
+        }
+        bmp
+    }
+
+    suspend fun loadDiskThumb(filePath: String?, maxDimPx: Int = 256): Bitmap? = withContext(Dispatchers.IO) {
+        if (filePath.isNullOrBlank()) return@withContext null
+        val file = File(filePath)
+        if (!file.isFile) return@withContext null
+        val cacheKey = "disk:${file.absolutePath}:${file.lastModified()}:$maxDimPx"
+        MtzIconThumbCache.get(cacheKey)?.let { return@withContext it }
+        decodeFileDownsampled(file, maxDimPx)?.also { MtzIconThumbCache.put(cacheKey, it) }
+    }
+
+    suspend fun prepareIconPng(
+        context: Context,
+        sourceUri: Uri,
+        destFile: File,
+        targetSizePx: Int = 512,
+        applySquircleMask: Boolean = true
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = decodeUriBitmap(context, sourceUri, targetSizePx * 2)
+                ?: error("Could not decode selected image")
+            try {
+                val square = centerCropSquare(raw, targetSizePx)
+                val outBmp = if (applySquircleMask) {
+                    applyContinuousSquircleMask(square)
+                } else {
+                    square
+                }
+                try {
+                    destFile.parentFile?.mkdirs()
+                    FileOutputStream(destFile).use { fos ->
+                        check(outBmp.compress(Bitmap.CompressFormat.PNG, 100, fos)) {
+                            "Failed to encode PNG"
+                        }
+                    }
+                    destFile
+                } finally {
+                    if (outBmp !== square) outBmp.recycle()
+                    square.recycle()
+                }
+            } finally {
+                raw.recycle()
+            }
+        }
+    }
+
+    suspend fun prepareJpegAsset(
+        context: Context,
+        sourceUri: Uri,
+        destFile: File,
+        maxWidth: Int = 1220,
+        maxHeight: Int = 2712
+    ): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val raw = decodeUriBitmap(context, sourceUri, max(maxWidth, maxHeight))
+                ?: error("Could not decode selected image")
+            try {
+                val scale = min(
+                    1f,
+                    min(maxWidth.toFloat() / raw.width.coerceAtLeast(1), maxHeight.toFloat() / raw.height.coerceAtLeast(1))
+                )
+                val finalBmp = if (scale < 0.995f) {
+                    Bitmap.createScaledBitmap(
+                        raw,
+                        (raw.width * scale).roundToInt().coerceAtLeast(1),
+                        (raw.height * scale).roundToInt().coerceAtLeast(1),
+                        true
+                    )
+                } else {
+                    raw
+                }
+                try {
+                    destFile.parentFile?.mkdirs()
+                    FileOutputStream(destFile).use { fos ->
+                        check(finalBmp.compress(Bitmap.CompressFormat.JPEG, 90, fos)) {
+                            "Failed to encode JPEG"
+                        }
+                    }
+                    destFile
+                } finally {
+                    if (finalBmp !== raw) finalBmp.recycle()
+                }
+            } finally {
+                raw.recycle()
+            }
+        }
+    }
+
+    suspend fun buildMtzArchive(
+        workspace: MtzStudioWorkspace,
+        outputFile: File,
+        onProgress: (String) -> Unit = {}
+    ): Result<File> = withContext(Dispatchers.IO) {
+        val tempOut = File(workspace.workDir, "build_${System.currentTimeMillis()}.mtz.tmp")
+        val tempIconsZip = File(workspace.workDir, "rebuilt_icons_${System.currentTimeMillis()}.zip")
+        val tempStreamFile = File(workspace.workDir, "entry_copy_${System.currentTimeMillis()}.bin")
+
+        try {
+            onProgress("Preparing description.xml…")
+            val descXmlBytes = buildDescriptionXml(workspace.metadata).toByteArray(Charsets.UTF_8)
+            val descFile = File(workspace.workDir, "description_out.xml").apply {
+                writeBytes(descXmlBytes)
+            }
+
+            val iconsModule = workspace.modules.firstOrNull { it.key == "icons" }
+            val includeIcons = iconsModule?.included == true
+            val iconsImportedExternally = includeIcons && !iconsModule?.externalSourceMtzPath.isNullOrBlank()
+
+            val iconsChanged = workspace.sourceTheme == null ||
+                workspace.icons.any { it.overrideFilePath != null || it.deleted || it.isNew } ||
+                workspace.iconPatternModified ||
+                workspace.folderBgModified ||
+                workspace.transformConfig.isModified
+
+            val rebuiltIconsReady: File? = if (includeIcons && !iconsImportedExternally && iconsChanged) {
+                onProgress("Packing icons module (STORED)…")
+                buildIconsSubZip(workspace, tempIconsZip, tempStreamFile)
+                tempIconsZip
+            } else {
+                null
+            }
+
+            onProgress("Building .mtz archive…")
+            outputFile.parentFile?.mkdirs()
+            val writtenNames = hashSetOf<String>()
+
+            ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOut), 64 * 1024)).use { zos ->
+                zos.putStoredFile("description.xml", descFile)
+                writtenNames.add("description.xml")
+
+                if (!workspace.previewCleared && !workspace.previewFilePath.isNullOrBlank()) {
+                    val pFile = File(workspace.previewFilePath)
+                    if (pFile.isFile) {
+                        zos.putStoredFile("preview/preview_launcher_0.jpg", pFile)
+                        writtenNames.add("preview/preview_launcher_0.jpg")
+                    }
+                } else if (!workspace.previewCleared && !workspace.previewModified && workspace.sourceTheme != null) {
+                    copyEntriesMatchingPrefix(
+                        File(workspace.sourceTheme.filePath),
+                        "preview/",
+                        zos,
+                        tempStreamFile,
+                        writtenNames
+                    )
+                }
+
+                val wallpaperMod = workspace.modules.firstOrNull { it.key == "wallpaper" }
+                val includeWallpapers = (wallpaperMod == null || wallpaperMod.included)
+                if (includeWallpapers) {
+                    val wpExternal = wallpaperMod?.externalSourceMtzPath
+                    if (!wpExternal.isNullOrBlank() && !workspace.homeWallpaperModified && !workspace.lockWallpaperModified) {
+                        copyEntriesMatchingPrefix(File(wpExternal), "wallpaper/", zos, tempStreamFile, writtenNames)
+                    } else {
+                        if (!workspace.homeWallpaperCleared && !workspace.homeWallpaperFilePath.isNullOrBlank()) {
+                            val hw = File(workspace.homeWallpaperFilePath)
+                            if (hw.isFile) {
+                                zos.putStoredFile("wallpaper/default_wallpaper.jpg", hw)
+                                writtenNames.add("wallpaper/default_wallpaper.jpg")
+                            }
+                        }
+                        if (!workspace.lockWallpaperCleared && !workspace.lockWallpaperFilePath.isNullOrBlank()) {
+                            val lw = File(workspace.lockWallpaperFilePath)
+                            if (lw.isFile) {
+                                zos.putStoredFile("wallpaper/default_lock_wallpaper.jpg", lw)
+                                writtenNames.add("wallpaper/default_lock_wallpaper.jpg")
+                            }
+                        }
+                    }
+                }
+
+                if (includeIcons) {
+                    when {
+                        rebuiltIconsReady != null -> {
+                            zos.putStoredFile("icons", rebuiltIconsReady)
+                            writtenNames.add("icons")
+                        }
+                        iconsImportedExternally -> {
+                            val extFile = File(iconsModule!!.externalSourceMtzPath!!)
+                            copyModuleFromMtz(extFile, "icons", zos, tempStreamFile, writtenNames)
+                        }
+                        workspace.sourceTheme != null -> {
+                            copyModuleFromMtz(File(workspace.sourceTheme.filePath), "icons", zos, tempStreamFile, writtenNames)
+                        }
+                    }
+                }
+
+                val otherModules = workspace.modules.filter { it.included && it.key != "icons" && it.key != "wallpaper" }
+                for (mod in otherModules) {
+                    onProgress("Copying ${mod.displayName}…")
+                    val srcMtz = mod.externalSourceMtzPath?.let { File(it) }
+                        ?: workspace.sourceTheme?.let { File(it.filePath) }
+                        ?: continue
+                    if (srcMtz.isFile) {
+                        copyModuleFromMtz(srcMtz, mod.key, zos, tempStreamFile, writtenNames)
+                    }
+                }
+            }
+
+            onProgress("Verifying archive integrity…")
+            ZipFile(tempOut).use { verifyZip ->
+                val count = verifyZip.size()
+                check(count > 0) { "Generated .mtz archive is empty" }
+                check(verifyZip.getEntry("description.xml") != null) { "Missing description.xml in built .mtz" }
+            }
+
+            if (outputFile.exists()) {
+                outputFile.delete()
+            }
+            if (!tempOut.renameTo(outputFile)) {
+                tempOut.copyTo(outputFile, overwrite = true)
+                tempOut.delete()
+            }
+
+            Result.success(outputFile)
+        } catch (t: Throwable) {
+            runCatching { tempOut.delete() }
+            Result.failure(t)
+        } finally {
+            runCatching { tempIconsZip.delete() }
+            runCatching { tempStreamFile.delete() }
+        }
+    }
+
+    private fun buildIconsSubZip(
+        workspace: MtzStudioWorkspace,
+        destZip: File,
+        tempCopyFile: File
+    ) {
+        val drawableDir = workspace.drawableDir.trim('/')
+        val deletedPaths = hashSetOf<String>()
+        val replacedFiles = linkedMapOf<String, File>()
+        val removedAnimatedPkgs = hashSetOf<String>()
+
+        for (icon in workspace.icons) {
+            if (icon.deleted) {
+                deletedPaths.add(icon.entryPath)
+                if (icon.updateRelatedActivities) {
+                    deletedPaths.addAll(icon.relatedActivityPaths)
+                }
+                continue
+            }
+            if (!icon.overrideFilePath.isNullOrBlank()) {
+                val f = File(icon.overrideFilePath)
+                if (f.isFile) {
+                    replacedFiles[icon.entryPath] = f
+                    if (icon.updateRelatedActivities) {
+                        for (relPath in icon.relatedActivityPaths) {
+                            replacedFiles[relPath] = f
+                        }
+                    }
+                }
+                if (icon.hasAnimatedConflict && icon.removeAnimatedConflict) {
+                    removedAnimatedPkgs.add(icon.packageKey)
+                }
+            }
+        }
+
+        if (workspace.iconPatternModified && !workspace.iconPatternFilePath.isNullOrBlank()) {
+            val pf = File(workspace.iconPatternFilePath)
+            if (pf.isFile) {
+                replacedFiles["$drawableDir/icon_pattern.png"] = pf
+            }
+        }
+
+        if (workspace.folderBgModified && !workspace.folderBgFilePath.isNullOrBlank()) {
+            val ff = File(workspace.folderBgFilePath)
+            if (ff.isFile) {
+                for (name in FOLDER_ASSET_NAMES) {
+                    replacedFiles["$drawableDir/$name"] = ff
+                }
+            }
+        }
+
+        val written = hashSetOf<String>()
+
+        ZipOutputStream(BufferedOutputStream(FileOutputStream(destZip), 64 * 1024)).use { zos ->
+            if (workspace.transformConfig.enabled) {
+                val xmlStr = if (!workspace.transformConfig.isModified && !workspace.transformConfig.rawOriginalXml.isNullOrBlank()) {
+                    workspace.transformConfig.rawOriginalXml
+                } else {
+                    buildTransformConfigXml(workspace.transformConfig)
+                }
+                val tf = File(workspace.workDir, "transform_out.xml").apply {
+                    writeBytes(xmlStr.toByteArray(Charsets.UTF_8))
+                }
+                zos.putStoredFile("transform_config.xml", tf)
+                written.add("transform_config.xml")
+            }
+
+            val srcIcons = workspace.sourceIconsZipFile
+            if (srcIcons != null && srcIcons.isFile) {
+                ZipFile(srcIcons).use { srcZip ->
+                    val entries = srcZip.entries()
+                    while (entries.hasMoreElements()) {
+                        val entry = entries.nextElement()
+                        if (entry.isDirectory) continue
+                        val norm = normalizeSafePath(entry.name) ?: continue
+                        val lower = norm.lowercase(Locale.US)
+
+                        if (lower == "transform_config.xml") continue
+                        if (norm in deletedPaths) continue
+                        if (norm in replacedFiles) continue
+                        if (norm in written) continue
+
+                        if (lower.startsWith("layer_animating_icons/") || lower.startsWith("fancy_icons/")) {
+                            val pkgDir = norm.split('/').getOrNull(1)
+                            if (pkgDir != null && pkgDir in removedAnimatedPkgs) {
+                                continue
+                            }
+                        }
+
+                        if (workspace.folderBgModified && lower.substringAfterLast('/') in FOLDER_ASSET_NAMES) {
+                            continue
+                        }
+
+                        copyEntryToFile(srcZip, entry, tempCopyFile)
+                        zos.putStoredFile(norm, tempCopyFile)
+                        written.add(norm)
+                    }
+                }
+            }
+
+            for ((entryPath, file) in replacedFiles) {
+                if (entryPath in written) continue
+                zos.putStoredFile(entryPath, file)
+                written.add(entryPath)
+            }
+        }
+    }
+
+    private fun copyModuleFromMtz(
+        srcMtzFile: File,
+        moduleKey: String,
+        zos: ZipOutputStream,
+        tempCopyFile: File,
+        writtenNames: MutableSet<String>
+    ) {
+        ZipFile(srcMtzFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val norm = normalizeSafePath(entry.name) ?: continue
+                val top = norm.substringBefore('/')
+                if (top != moduleKey) continue
+                if (norm in writtenNames) continue
+
+                val forceStored = entry.method == ZipEntry.STORED ||
+                    norm.lowercase(Locale.US).endsWith("bootanimation.zip") ||
+                    norm == "icons"
+
+                if (forceStored) {
+                    copyEntryToFile(zip, entry, tempCopyFile)
+                    zos.putStoredFile(norm, tempCopyFile)
+                } else {
+                    zos.putNextEntry(ZipEntry(norm).apply { method = ZipEntry.DEFLATED })
+                    zip.getInputStream(entry).use { input ->
+                        input.copyTo(zos, 64 * 1024)
+                    }
+                    zos.closeEntry()
+                }
+                writtenNames.add(norm)
+            }
+        }
+    }
+
+    private fun copyEntriesMatchingPrefix(
+        srcMtzFile: File,
+        prefix: String,
+        zos: ZipOutputStream,
+        tempCopyFile: File,
+        writtenNames: MutableSet<String>
+    ) {
+        if (!srcMtzFile.isFile) return
+        ZipFile(srcMtzFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val norm = normalizeSafePath(entry.name) ?: continue
+                if (!norm.lowercase(Locale.US).startsWith(prefix.lowercase(Locale.US))) continue
+                if (norm in writtenNames) continue
+                copyEntryToFile(zip, entry, tempCopyFile)
+                zos.putStoredFile(norm, tempCopyFile)
+                writtenNames.add(norm)
+            }
+        }
+    }
+
+    private fun ZipOutputStream.putStoredFile(entryName: String, file: File) {
+        val crc = CRC32()
+        val buf = ByteArray(64 * 1024)
+        FileInputStream(file).use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                crc.update(buf, 0, n)
+            }
+        }
+        val length = file.length()
+        putNextEntry(ZipEntry(entryName).apply {
+            method = ZipEntry.STORED
+            size = length
+            compressedSize = length
+            this.crc = crc.value
+        })
+        FileInputStream(file).use { input ->
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                write(buf, 0, n)
+            }
+        }
+        closeEntry()
+    }
+
+    private fun buildDescriptionXml(meta: MtzMetadata): String {
+        val cleanTitle = escapeXml(meta.title.trim().ifBlank { "Untitled Pack" })
+        val cleanAuthor = escapeXml(meta.author.trim().ifBlank { "Aether Studio" })
+        val cleanDesigner = escapeXml(meta.designer.trim().ifBlank { meta.author.trim().ifBlank { "Aether Studio" } })
+        val cleanVersion = escapeXml(meta.version.trim().ifBlank { "1.0" })
+        val cleanUi = escapeXml(meta.uiVersion.trim().ifBlank { "17" })
+        val cleanAdapter = escapeXml(meta.miuiAdapterVersion.trim().ifBlank { "3.3" })
+
+        val original = meta.rawOriginalXml
+        if (!original.isNullOrBlank() && original.contains("<MIUI-Theme", ignoreCase = true)) {
+            var updated = original
+            updated = upsertXmlTag(updated, "title", cleanTitle)
+            updated = upsertXmlTag(updated, "designer", cleanDesigner)
+            updated = upsertXmlTag(updated, "author", cleanAuthor)
+            updated = upsertXmlTag(updated, "version", cleanVersion)
+            updated = upsertXmlTag(updated, "uiVersion", cleanUi)
+            updated = upsertXmlTag(updated, "miuiAdapterVersion", cleanAdapter)
+            return updated.replace("\r\n", "\n")
+        }
+
+        return buildString {
+            append("<?xml version=\"1.0\" encoding=\"utf-8\"?>\n")
+            append("<MIUI-Theme>\n")
+            append("\t<title>").append(cleanTitle).append("</title>\n")
+            append("\t<designer>").append(cleanDesigner).append("</designer>\n")
+            append("\t<author>").append(cleanAuthor).append("</author>\n")
+            append("\t<version>").append(cleanVersion).append("</version>\n")
+            append("\t<uiVersion>").append(cleanUi).append("</uiVersion>\n")
+            append("\t<resourceType>theme</resourceType>\n")
+            append("\t<miuiAdapterVersion>").append(cleanAdapter).append("</miuiAdapterVersion>\n")
+            append("</MIUI-Theme>\n")
+        }
+    }
+
+    private fun upsertXmlTag(xml: String, tagName: String, escapedValue: String): String {
+        val regex = Regex("<$tagName>([\\s\\S]*?)</$tagName>", RegexOption.IGNORE_CASE)
+        val match = regex.find(xml)
+        if (match != null) {
+            return xml.substring(0, match.range.first) +
+                "<$tagName>$escapedValue</$tagName>" +
+                xml.substring(match.range.last + 1)
+        }
+        val closeIdx = xml.lastIndexOf("</MIUI-Theme>", ignoreCase = true)
+        if (closeIdx > 0) {
+            return xml.substring(0, closeIdx) + "\t<$tagName>$escapedValue</$tagName>\n" + xml.substring(closeIdx)
+        }
+        return xml
+    }
+
+    private fun buildTransformConfigXml(cfg: MtzTransformConfig): String {
+        val pct = cfg.scalePercent.coerceIn(40, 95)
+        val span = (90f * pct / 100f).roundToInt().coerceIn(36, 86)
+        val inset = ((90 - span) / 2f).roundToInt().coerceIn(2, 27)
+        val far = 90 - inset
+        val normalizedHex = normalizeArgbHex(cfg.glyphColorHex)
+
+        return buildString {
+            append("<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n")
+            append("<IconTransform>\n")
+            append("    <PointsMapping>\n")
+            append("        <Point fromX=\"0\" fromY=\"0\" toX=\"").append(inset).append("\" toY=\"").append(inset).append("\"/>\n")
+            append("        <Point fromX=\"0\" fromY=\"90\" toX=\"").append(inset).append("\" toY=\"").append(far).append("\"/>\n")
+            append("        <Point fromX=\"90\" fromY=\"90\" toX=\"").append(far).append("\" toY=\"").append(far).append("\"/>\n")
+            append("        <Point fromX=\"90\" fromY=\"0\" toX=\"").append(far).append("\" toY=\"").append(inset).append("\"/>\n")
+            append("    </PointsMapping>\n")
+            if (cfg.monochromeGlyph) {
+                append("    <IconFilters>\n")
+                append("        <Filter name=\"Hsl\">\n")
+                append("            <Param name=\"SaturationModify\" value=\"0\"/>\n")
+                append("            <Param name=\"SaturationAdjust\" value=\"0\"/>\n")
+                append("        </Filter>\n")
+                append("        <Filter name=\"Levels\">\n")
+                append("            <Param name=\"InputMin\" value=\"200\"/>\n")
+                append("            <Param name=\"InputMiddle\" value=\"0.5\"/>\n")
+                append("            <Param name=\"InputMax\" value=\"223\"/>\n")
+                append("            <Param name=\"OutputMin\" value=\"0\"/>\n")
+                append("            <Param name=\"OutputMax\" value=\"255\"/>\n")
+                append("        </Filter>\n")
+                append("        <Filter name=\"GrayScale\">\n")
+                append("            <Param name=\"BlackColor\" value=\"#00ffffff\"/>\n")
+                append("            <Param name=\"WhiteColor\" value=\"").append(normalizedHex.lowercase(Locale.US)).append("\"/>\n")
+                append("        </Filter>\n")
+                append("    </IconFilters>\n")
+            }
+            append("</IconTransform>\n")
+        }
+    }
+
+    private fun parseMetadata(rawXml: String?, theme: ThemePackage): MtzMetadata {
+        if (rawXml.isNullOrBlank()) {
+            return MtzMetadata(
+                title = theme.title,
+                author = theme.author.ifBlank { "Aether Studio" },
+                designer = theme.author.ifBlank { "Aether Studio" },
+                version = theme.version.ifBlank { "1.0" },
+                uiVersion = theme.uiVersion.ifBlank { "17" },
+                miuiAdapterVersion = "3.3",
+                rawOriginalXml = null
+            )
+        }
+        var title = ""
+        var author = ""
+        var designer = ""
+        var version = ""
+        var uiVersion = ""
+        var adapter = ""
+        runCatching {
+            val parser = safeXmlPullParser(rawXml)
+            var currentTag = ""
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                when (event) {
+                    XmlPullParser.START_TAG -> currentTag = parser.name.orEmpty().lowercase(Locale.US)
+                    XmlPullParser.TEXT -> {
+                        val t = parser.text?.trim().orEmpty()
+                        if (t.isNotEmpty()) {
+                            when (currentTag) {
+                                "title" -> if (title.isEmpty()) title = t
+                                "author" -> author = t
+                                "designer" -> designer = t
+                                "version" -> version = t
+                                "uiversion" -> uiVersion = t
+                                "miuiadapterversion" -> adapter = t
+                            }
+                        }
+                    }
+                    XmlPullParser.END_TAG -> currentTag = ""
+                }
+                event = parser.next()
+            }
+        }
+        return MtzMetadata(
+            title = title.ifBlank { theme.title },
+            author = author.ifBlank { designer.ifBlank { theme.author.ifBlank { "Aether Studio" } } },
+            designer = designer.ifBlank { author.ifBlank { theme.author.ifBlank { "Aether Studio" } } },
+            version = version.ifBlank { theme.version.ifBlank { "1.0" } },
+            uiVersion = uiVersion.ifBlank { theme.uiVersion.ifBlank { "17" } },
+            miuiAdapterVersion = adapter.ifBlank { "3.3" },
+            rawOriginalXml = rawXml
+        )
+    }
+
+    private fun parseTransformConfig(rawXml: String): MtzTransformConfig {
+        var scalePct = 60
+        var hasGray = false
+        var whiteHex = "#FFF2F4F4"
+
+        runCatching {
+            val parser = safeXmlPullParser(rawXml)
+            var minToX = Int.MAX_VALUE
+            var maxToX = Int.MIN_VALUE
+            var event = parser.eventType
+            while (event != XmlPullParser.END_DOCUMENT) {
+                if (event == XmlPullParser.START_TAG) {
+                    val tag = parser.name.orEmpty()
+                    if (tag.equals("Point", ignoreCase = true)) {
+                        val toX = parser.getAttributeValue(null, "toX")?.toIntOrNull()
+                        if (toX != null) {
+                            minToX = min(minToX, toX)
+                            maxToX = max(maxToX, toX)
+                        }
+                    } else if (tag.equals("Filter", ignoreCase = true)) {
+                        val name = parser.getAttributeValue(null, "name").orEmpty()
+                        if (name.equals("GrayScale", ignoreCase = true)) {
+                            hasGray = true
+                        }
+                    } else if (tag.equals("Param", ignoreCase = true)) {
+                        val name = parser.getAttributeValue(null, "name").orEmpty()
+                        val value = parser.getAttributeValue(null, "value").orEmpty()
+                        if (name.equals("WhiteColor", ignoreCase = true) && value.isNotBlank()) {
+                            whiteHex = normalizeArgbHex(value)
+                            hasGray = true
+                        }
+                    }
+                }
+                event = parser.next()
+            }
+            if (minToX < maxToX && maxToX <= 90) {
+                scalePct = (((maxToX - minToX) / 90f) * 100f).roundToInt().coerceIn(40, 95)
+            }
+        }
+
+        return MtzTransformConfig(
+            enabled = true,
+            scalePercent = scalePct,
+            monochromeGlyph = hasGray,
+            glyphColorHex = whiteHex,
+            rawOriginalXml = rawXml,
+            isModified = false
+        )
+    }
+
+    private fun safeXmlPullParser(xml: String): XmlPullParser {
+        val factory = XmlPullParserFactory.newInstance().apply {
+            isNamespaceAware = false
+            runCatching { setFeature("http://xmlpull.org/v1/doc/features.html#process-docdecl", false) }
+        }
+        return factory.newPullParser().apply {
+            setInput(StringReader(xml))
+        }
+    }
+
+    private fun applyContinuousSquircleMask(src: Bitmap): Bitmap {
+        val size = src.width
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val half = size * 0.5f
+        val radius = half - 1f
+        val path = Path()
+        val steps = 160
+        val exp = 2.0 / 5.0
+        for (i in 0..steps) {
+            val theta = (2.0 * Math.PI * i) / steps
+            val ct = cos(theta)
+            val st = sin(theta)
+            val x = half + (radius * sign(ct) * abs(ct).pow(exp)).toFloat()
+            val y = half + (radius * sign(st) * abs(st).pow(exp)).toFloat()
+            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+        }
+        path.close()
+
+        val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            color = AndroidColor.WHITE
+            style = Paint.Style.FILL
+        }
+        canvas.drawPath(path, maskPaint)
+
+        val imgPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+            xfermode = PorterDuffXfermode(PorterDuff.Mode.SRC_IN)
+        }
+        canvas.drawBitmap(src, 0f, 0f, imgPaint)
+        return out
+    }
+
+    private fun centerCropSquare(src: Bitmap, targetSize: Int): Bitmap {
+        val w = src.width.coerceAtLeast(1)
+        val h = src.height.coerceAtLeast(1)
+        val side = min(w, h)
+        val left = (w - side) / 2
+        val top = (h - side) / 2
+        val out = Bitmap.createBitmap(targetSize, targetSize, Bitmap.Config.ARGB_8888)
+        val canvas = Canvas(out)
+        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        canvas.drawBitmap(
+            src,
+            Rect(left, top, left + side, top + side),
+            Rect(0, 0, targetSize, targetSize),
+            paint
+        )
+        return out
+    }
+
+    private fun decodeUriBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, bounds)
+        }
+        val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+        var sample = 1
+        while (longest / sample > maxDim * 2) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        return context.contentResolver.openInputStream(uri)?.use {
+            BitmapFactory.decodeStream(it, null, opts)
+        }
+    }
+
+    private fun decodeFileDownsampled(file: File, maxDim: Int): Bitmap? {
+        if (!file.isFile) return null
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(file.absolutePath, bounds)
+            val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (longest / sample > maxDim * 2) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = BitmapFactory.decodeFile(file.absolutePath, opts) ?: return@runCatching null
+            scaleDownIfNeeded(raw, maxDim)
+        }.getOrNull()
+    }
+
+    private fun decodeBytesDownsampled(bytes: ByteArray, maxDim: Int): Bitmap? {
+        return runCatching {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+            val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            var sample = 1
+            while (longest / sample > maxDim * 2) sample *= 2
+            val opts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return@runCatching null
+            scaleDownIfNeeded(raw, maxDim)
+        }.getOrNull()
+    }
+
+    private fun scaleDownIfNeeded(raw: Bitmap, maxDim: Int): Bitmap {
+        val longest = max(raw.width, raw.height)
+        if (longest <= maxDim) return raw
+        val scale = maxDim.toFloat() / longest.toFloat()
+        val w = (raw.width * scale).roundToInt().coerceAtLeast(1)
+        val h = (raw.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(raw, w, h, true)
+        if (scaled !== raw) raw.recycle()
+        return scaled
+    }
+
+    private fun hasZipMagic(zip: ZipFile, entry: ZipEntry): Boolean {
+        return runCatching {
+            zip.getInputStream(entry).use { input ->
+                val header = ByteArray(4)
+                val read = input.read(header)
+                read == 4 &&
+                    header[0] == 0x50.toByte() &&
+                    header[1] == 0x4B.toByte() &&
+                    header[2] == 0x03.toByte() &&
+                    header[3] == 0x04.toByte()
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun copyEntryToFile(zip: ZipFile, entry: ZipEntry, dest: File) {
+        dest.parentFile?.mkdirs()
+        zip.getInputStream(entry).use { input ->
+            FileOutputStream(dest).use { output ->
+                input.copyTo(output, 64 * 1024)
+            }
+        }
+    }
+
+    private fun readEntryLimitedUtf8(zip: ZipFile, entry: ZipEntry, maxBytes: Int): String {
+        val baos = ByteArrayOutputStream()
+        val buf = ByteArray(4096)
+        var total = 0
+        zip.getInputStream(entry).use { input ->
+            while (total < maxBytes) {
+                val n = input.read(buf, 0, min(buf.size, maxBytes - total))
+                if (n < 0) break
+                baos.write(buf, 0, n)
+                total += n
+            }
+        }
+        return baos.toString(Charsets.UTF_8.name())
+    }
+
+    private fun normalizeSafePath(raw: String): String? {
+        val cleaned = raw.replace('\\', '/').trimStart('/')
+        if (cleaned.isEmpty() || cleaned.contains("..") || cleaned.startsWith("/")) return null
+        val lower = cleaned.lowercase(Locale.US)
+        if (lower.startsWith("__macosx/") || lower.contains("/__macosx/")) return null
+        return cleaned
+    }
+
+    private fun isSpecialIconAsset(fileLower: String): Boolean {
+        return SPECIAL_ICON_PREFIXES.any { fileLower.startsWith(it) }
+    }
+
+    fun displayNameForModule(key: String): String {
+        return MODULE_DISPLAY_NAMES[key] ?: key
+    }
+
+    fun formatBytes(bytes: Long): String {
+        if (bytes <= 0L) return "New"
+        return when {
+            bytes >= 1024L * 1024L -> String.format(Locale.US, "%.1f MB", bytes / (1024f * 1024f))
+            bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024f)
+            else -> "$bytes B"
+        }
+    }
+
+    fun normalizeArgbHex(input: String): String {
+        val clean = input.trim().removePrefix("#").uppercase(Locale.US)
+        val valid = clean.all { it in '0'..'9' || it in 'A'..'F' }
+        return when {
+            valid && clean.length == 6 -> "#FF$clean"
+            valid && clean.length == 8 -> "#$clean"
+            else -> "#FFF2F4F4"
+        }
+    }
+
+    private fun escapeXml(input: String): String {
+        return input
+            .replace("&", "&amp;")
+            .replace("<", "&lt;")
+            .replace(">", "&gt;")
+            .replace("\"", "&quot;")
+            .replace("'", "&apos;")
+    }
+}

@@ -1,0 +1,217 @@
+package dev.aether.feature.widgets.media
+
+import android.app.Notification
+import android.content.ComponentName
+import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.drawable.BitmapDrawable
+import android.media.MediaMetadata
+import android.media.session.MediaController
+import android.media.session.MediaSessionManager
+import android.media.session.PlaybackState
+import android.service.notification.NotificationListenerService
+import android.service.notification.StatusBarNotification
+import dev.aether.core.storage.AppDirectories
+import dev.aether.core.storage.PreferencesStore
+import dev.aether.feature.widgets.data.WidgetRepository
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.cancel
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import java.lang.ref.WeakReference
+import java.util.concurrent.CopyOnWriteArrayList
+
+class AetherMediaListenerService : NotificationListenerService() {
+
+    private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var refreshDebounceJob: Job? = null
+    private var mediaSessionManager: MediaSessionManager? = null
+    private val attachedControllers = CopyOnWriteArrayList<MediaController>()
+
+    private val repository: WidgetRepository by lazy {
+        WidgetRepository(
+            applicationContext,
+            AppDirectories(applicationContext),
+            PreferencesStore(applicationContext)
+        )
+    }
+
+    private val controllerCallback = object : MediaController.Callback() {
+        override fun onMetadataChanged(metadata: MediaMetadata?) {
+            syncAndScheduleRefresh(debounceMs = 90L)
+        }
+
+        override fun onPlaybackStateChanged(state: PlaybackState?) {
+            syncAndScheduleRefresh(debounceMs = 35L)
+        }
+
+        override fun onSessionDestroyed() {
+            rebindActiveSessions()
+            syncAndScheduleRefresh()
+        }
+    }
+
+    private val sessionsChangedListener =
+        MediaSessionManager.OnActiveSessionsChangedListener { controllers ->
+            attachControllers(controllers.orEmpty())
+            syncAndScheduleRefresh()
+        }
+
+    override fun onListenerConnected() {
+        super.onListenerConnected()
+        activeRef = WeakReference(this)
+        val manager = getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager
+        mediaSessionManager = manager
+        val component = ComponentName(applicationContext, AetherMediaListenerService::class.java)
+        runCatching {
+            manager?.addOnActiveSessionsChangedListener(sessionsChangedListener, component)
+        }
+        scanActiveMediaNotifications()
+        rebindActiveSessions()
+        syncAndScheduleRefresh()
+    }
+
+    override fun onNotificationPosted(sbn: StatusBarNotification?) {
+        super.onNotificationPosted(sbn)
+        val notif = sbn?.notification ?: return
+        if (!isMediaNotification(notif)) return
+
+        cacheNotificationLargeIcon(sbn.packageName, notif)
+        rebindActiveSessions()
+        syncAndScheduleRefresh()
+    }
+
+    override fun onNotificationRemoved(sbn: StatusBarNotification?) {
+        super.onNotificationRemoved(sbn)
+        val notif = sbn?.notification ?: return
+        if (!isMediaNotification(notif)) return
+
+        rebindActiveSessions()
+        syncAndScheduleRefresh()
+    }
+
+    override fun onListenerDisconnected() {
+        if (activeRef?.get() === this) activeRef = null
+        detachAllControllers()
+        runCatching {
+            mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
+        }
+        super.onListenerDisconnected()
+    }
+
+    override fun onDestroy() {
+        if (activeRef?.get() === this) activeRef = null
+        detachAllControllers()
+        runCatching {
+            mediaSessionManager?.removeOnActiveSessionsChangedListener(sessionsChangedListener)
+        }
+        serviceScope.cancel()
+        super.onDestroy()
+    }
+
+    private fun isMediaNotification(notif: Notification): Boolean {
+        val extras = notif.extras
+        val hasSessionToken = extras?.containsKey(Notification.EXTRA_MEDIA_SESSION) == true
+        return hasSessionToken || notif.category == Notification.CATEGORY_TRANSPORT
+    }
+
+    private fun scanActiveMediaNotifications() {
+        runCatching {
+            val active = activeNotifications ?: return
+            for (sbn in active) {
+                val notif = sbn.notification ?: continue
+                if (isMediaNotification(notif)) {
+                    cacheNotificationLargeIcon(sbn.packageName, notif)
+                }
+            }
+        }
+    }
+
+    private fun cacheNotificationLargeIcon(packageName: String, notif: Notification) {
+        serviceScope.launch {
+            val icon = notif.getLargeIcon() ?: return@launch
+            val drawable = runCatching { icon.loadDrawable(applicationContext) }.getOrNull() ?: return@launch
+            val bmp = when (drawable) {
+                is BitmapDrawable -> drawable.bitmap
+                else -> {
+                    val w = drawable.intrinsicWidth.coerceIn(64, 420)
+                    val h = drawable.intrinsicHeight.coerceIn(64, 420)
+                    Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888).also { created ->
+                        val canvas = Canvas(created)
+                        drawable.setBounds(0, 0, w, h)
+                        drawable.draw(canvas)
+                    }
+                }
+            }
+            if (bmp != null && !bmp.isRecycled) {
+                MediaStateStore.updateNotificationArt(applicationContext, packageName, bmp)
+            }
+        }
+    }
+
+    private fun queryFreshControllers(): List<MediaController> {
+        val manager = mediaSessionManager
+            ?: (getSystemService(Context.MEDIA_SESSION_SERVICE) as? MediaSessionManager)?.also {
+                mediaSessionManager = it
+            }
+            ?: return emptyList()
+        val component = ComponentName(applicationContext, AetherMediaListenerService::class.java)
+        return runCatching { manager.getActiveSessions(component) }.getOrNull().orEmpty()
+    }
+
+    private fun rebindActiveSessions() {
+        val controllers = queryFreshControllers()
+        attachControllers(controllers)
+    }
+
+    private fun attachControllers(controllers: List<MediaController>) {
+        detachAllControllers()
+        for (c in controllers) {
+            runCatching {
+                c.registerCallback(controllerCallback)
+                attachedControllers.add(c)
+            }
+        }
+    }
+
+    private fun detachAllControllers() {
+        for (c in attachedControllers) {
+            runCatching { c.unregisterCallback(controllerCallback) }
+        }
+        attachedControllers.clear()
+    }
+
+    private fun syncAndScheduleRefresh(debounceMs: Long = 100L) {
+        val attached = attachedControllers.toList()
+        val best = MediaStateStore.pickBestController(attached)
+            ?: MediaStateStore.pickBestController(queryFreshControllers())
+        MediaStateStore.updateFromController(applicationContext, best)
+
+        refreshDebounceJob?.cancel()
+        refreshDebounceJob = serviceScope.launch {
+            if (debounceMs > 0L) delay(debounceMs)
+            repository.refreshMediaWidgets()
+        }
+    }
+
+    companion object {
+        @Volatile
+        private var activeRef: WeakReference<AetherMediaListenerService>? = null
+
+        fun triggerSync(context: Context) {
+            val svc = activeRef?.get()
+            if (svc != null) {
+                svc.serviceScope.launch {
+                    svc.rebindActiveSessions()
+                    svc.syncAndScheduleRefresh(debounceMs = 0L)
+                }
+            } else {
+                MediaStateStore.requestRebindIfEnabled(context.applicationContext)
+            }
+        }
+    }
+}

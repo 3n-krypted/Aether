@@ -1,0 +1,141 @@
+package dev.aether.app
+
+import android.content.Intent
+import android.graphics.Color
+import android.graphics.PixelFormat
+import android.graphics.drawable.ColorDrawable
+import android.net.Uri
+import android.os.Bundle
+import android.service.quicksettings.TileService
+import android.view.WindowManager
+import androidx.activity.ComponentActivity
+import androidx.activity.SystemBarStyle
+import androidx.activity.compose.setContent
+import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
+import androidx.core.content.IntentCompat
+import androidx.lifecycle.lifecycleScope
+import dev.aether.app.ui.AetherRoot
+import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.theme.AetherTheme
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+
+class MainActivity : ComponentActivity() {
+
+    private var routeRequestSeq by mutableLongStateOf(0L)
+    private var routeTargetTab by mutableIntStateOf(0)
+    private var revealSystemWallpaper by mutableStateOf(false)
+    private var externalBannerSeq by mutableLongStateOf(0L)
+    private var externalBannerMessage by mutableStateOf("")
+    private var externalBannerTone by mutableStateOf(AetherBannerTone.INFO)
+
+    override fun onCreate(savedInstanceState: Bundle?) {
+        enableEdgeToEdge(
+            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
+            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
+        )
+        super.onCreate(savedInstanceState)
+        window.setFormat(PixelFormat.TRANSLUCENT)
+        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+
+        if (savedInstanceState == null) {
+            handleIncomingIntent(intent)
+        }
+
+        val container = (application as AetherApplication).container
+
+        setContent {
+            AetherTheme(transparentCanvas = revealSystemWallpaper) {
+                AetherRoot(
+                    container = container,
+                    routeRequestSeq = routeRequestSeq,
+                    routeTargetTab = routeTargetTab,
+                    externalBannerSeq = externalBannerSeq,
+                    externalBannerMessage = externalBannerMessage,
+                    externalBannerTone = externalBannerTone,
+                    onRevealSystemWallpaperChange = { show ->
+                        if (revealSystemWallpaper != show) {
+                            revealSystemWallpaper = show
+                            applySystemWallpaperWindow(show)
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        handleIncomingIntent(intent)
+    }
+
+    override fun onResume() {
+        super.onResume()
+        val container = (application as AetherApplication).container
+        container.shizuku.refreshStatus()
+        dev.aether.feature.widgets.media.MediaStateStore.requestRebindIfEnabled(this)
+        lifecycleScope.launch {
+            container.wallpapers.syncActiveStateWithSystem()
+        }
+    }
+
+    private fun applySystemWallpaperWindow(reveal: Boolean) {
+        if (reveal) {
+            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+        } else {
+            window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+        }
+        window.decorView.invalidate()
+    }
+
+    private fun showExternalBanner(message: String, tone: AetherBannerTone) {
+        externalBannerMessage = message
+        externalBannerTone = tone
+        externalBannerSeq++
+    }
+
+    private fun handleIncomingIntent(intent: Intent?) {
+        val action = intent?.action ?: return
+        if (action == TileService.ACTION_QS_TILE_PREFERENCES) {
+            routeTargetTab = 0
+            routeRequestSeq++
+            return
+        }
+
+        val uri: Uri? = when (action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEND -> IntentCompat.getParcelableExtra(intent, Intent.EXTRA_STREAM, Uri::class.java)
+            else -> null
+        }
+        if (uri == null) return
+
+        val container = (application as AetherApplication).container
+        routeTargetTab = 2
+        routeRequestSeq++
+
+        lifecycleScope.launch {
+            val isMtz = withContext(Dispatchers.IO) {
+                container.themes.isLikelyMtzUri(uri)
+            }
+            if (!isMtz) {
+                showExternalBanner("Not a valid .mtz theme file", AetherBannerTone.ERROR)
+                return@launch
+            }
+            val result = container.themes.importMtz(uri)
+            result.onSuccess { pkg ->
+                showExternalBanner("Imported '${pkg.title}'", AetherBannerTone.SUCCESS)
+            }.onFailure { err ->
+                showExternalBanner(err.message ?: "Failed to import MTZ file", AetherBannerTone.ERROR)
+            }
+        }
+    }
+}

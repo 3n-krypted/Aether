@@ -1,0 +1,979 @@
+package dev.aether.feature.widgets.data
+
+import kotlinx.coroutines.flow.onEach
+import kotlinx.coroutines.flow.flowOn
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ContentValues
+import android.content.Context
+import android.content.Intent
+import android.graphics.Typeface
+import android.net.Uri
+import android.os.Bundle
+import android.os.Environment
+import android.provider.MediaStore
+import android.provider.OpenableColumns
+import androidx.datastore.preferences.core.edit
+import androidx.datastore.preferences.core.stringPreferencesKey
+import dev.aether.core.storage.AppDirectories
+import dev.aether.core.storage.PreferencesStore
+import dev.aether.core.storage.ai.AiStudioConfigStore
+import dev.aether.core.storage.SafeZipExtractor
+import dev.aether.core.storage.ZipLimits
+import dev.aether.feature.widgets.engine.RemoteViewsDispatcher
+import dev.aether.feature.widgets.engine.TokenResolver
+import dev.aether.feature.widgets.engine.WidgetCanvasRenderer
+import dev.aether.feature.widgets.kwgt.KwgtImporter
+import dev.aether.feature.widgets.model.WidgetBundleRecord
+import dev.aether.feature.widgets.model.WidgetEngineConfig
+import dev.aether.feature.widgets.model.WidgetSlot
+import dev.aether.feature.widgets.model.WidgetStyleOverride
+import dev.aether.feature.widgets.provider.WidgetActionReceiver
+import dev.aether.feature.widgets.provider.WidgetUpdateScheduler
+import dev.aether.feature.widgets.schema.PresetJson
+import dev.aether.feature.widgets.schema.WidgetPreset
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.withContext
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.ByteArrayInputStream
+import java.io.File
+import java.io.FileOutputStream
+import java.io.InputStream
+import java.util.UUID
+import java.util.concurrent.ConcurrentHashMap
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+sealed interface PinWidgetResult {
+    data class Requested(val slot: WidgetSlot) : PinWidgetResult
+    data class Unsupported(val reason: String) : PinWidgetResult
+}
+
+data class WidgetImportOutcome(
+    val record: WidgetBundleRecord,
+    val summaryMessage: String
+)
+
+class WidgetRepository(
+    context: Context,
+    private val directories: AppDirectories,
+    private val preferences: PreferencesStore
+) {
+    private val appContext = context.applicationContext
+    private val json = Json {
+        ignoreUnknownKeys = true
+        encodeDefaults = true
+    }
+
+    // Shared per process so image, font and path caches survive between widget broadcasts
+    private val engine = sharedEngine(appContext)
+    val tokenResolver = engine.first
+    val renderer = engine.second
+    val dispatcher = RemoteViewsDispatcher(appContext, directories, renderer)
+    val aiStore = AiStudioConfigStore(preferences)
+    @Volatile
+    private var cachedAiSkillGuide: String? = null
+
+    @Volatile
+    var lastBundles: List<WidgetBundleRecord> = emptyList()
+        private set
+
+    val bundles: Flow<List<WidgetBundleRecord>> = preferences.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_BUNDLES].orEmpty()
+        if (raw.isBlank()) {
+            emptyList()
+        } else {
+            runCatching { json.decodeFromString<List<WidgetBundleRecord>>(raw) }
+                .getOrDefault(emptyList())
+                .filter { File(it.bundleDirPath, "preset.json").exists() }
+        }
+    }
+        .onEach { lastBundles = it }
+        .flowOn(Dispatchers.IO)
+
+    @Volatile
+    var lastConfig: WidgetEngineConfig = WidgetEngineConfig()
+        private set
+
+    val config: Flow<WidgetEngineConfig> = preferences.dataStore.data.map { prefs ->
+        val raw = prefs[KEY_CONFIG].orEmpty()
+        if (raw.isBlank()) {
+            WidgetEngineConfig()
+        } else {
+            runCatching { json.decodeFromString<WidgetEngineConfig>(raw) }
+                .getOrDefault(WidgetEngineConfig())
+        }
+    }
+        .onEach { lastConfig = it }
+        .flowOn(Dispatchers.IO)
+
+    suspend fun importFromUri(uri: Uri): Result<WidgetBundleRecord> =
+        importFromUriWithReport(uri).map { it.record }
+
+    suspend fun importFromUriWithReport(uri: Uri): Result<WidgetImportOutcome> = withContext(Dispatchers.IO) {
+        runCatching {
+            val displayName = queryDisplayName(uri)
+            val bytes = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                stream.readBytes()
+            } ?: error("Cannot open selected widget file")
+
+            if (bytes.isEmpty()) error("Selected file is empty")
+            if (bytes.size > MAX_IMPORT_BYTES) error("File exceeds 40 MB limit")
+
+            if (isZipHeader(bytes)) {
+                importZipStreamWithReport(ByteArrayInputStream(bytes), displayName).getOrThrow()
+            } else {
+                val rawText = bytes.toString(Charsets.UTF_8)
+                val extracted = extractWidgetJson(rawText)
+                    ?: error("Unsupported file. Pick a .json, .zip, .aether, or .kwgt widget file.")
+                importJsonStringWithReport(extracted).getOrThrow()
+            }
+        }
+    }
+
+    suspend fun importFontFromUri(uri: Uri): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val displayName = queryDisplayName(uri) ?: "Custom Font"
+            val ext = displayName.substringAfterLast('.', "ttf").lowercase().let {
+                if (it == "otf" || it == "ttf") it else "ttf"
+            }
+            val cleanName = displayName.substringBeforeLast('.').ifBlank { "Custom Font" }
+            val destFile = File(directories.widgetFonts, "${UUID.randomUUID()}.$ext")
+            val tmpFile = File(directories.widgetFonts, "${UUID.randomUUID()}.tmp")
+
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                }
+            } ?: error("Cannot read selected font file")
+
+            if (tmpFile.length() <= 0L || tmpFile.length() > MAX_FONT_BYTES) {
+                tmpFile.delete()
+                error("Invalid font file size")
+            }
+
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+
+            // Validate the font actually loads in Android's Typeface parser
+            val loaded = runCatching { Typeface.createFromFile(destFile) }.getOrNull()
+            if (loaded == null) {
+                destFile.delete()
+                error("Unsupported font file. Pick a valid .ttf or .otf font.")
+            }
+
+            destFile.absolutePath to cleanName
+        }
+    }
+
+    suspend fun saveStyleOverride(bundleId: String, styleOverride: WidgetStyleOverride) =
+        withContext(Dispatchers.IO) {
+            val updated = updateConfig { cfg ->
+                val next = cfg.styleOverrides.toMutableMap()
+                if (styleOverride.isDefault()) {
+                    next.remove(bundleId)
+                } else {
+                    next[bundleId] = styleOverride
+                }
+                cfg.copy(styleOverrides = next)
+            }
+            refreshAllWidgets(updated)
+        }
+
+    suspend fun resetStyleOverride(bundleId: String) = withContext(Dispatchers.IO) {
+        val updated = updateConfig { cfg ->
+            cfg.copy(styleOverrides = cfg.styleOverrides - bundleId)
+        }
+        refreshAllWidgets(updated)
+    }
+
+    suspend fun importJsonString(rawJson: String): Result<WidgetBundleRecord> =
+        importJsonStringWithReport(rawJson).map { it.record }
+
+    suspend fun importJsonStringWithReport(rawJson: String): Result<WidgetImportOutcome> =
+        withContext(Dispatchers.IO) {
+            val cleaned = extractWidgetJson(rawJson)
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("No valid widget JSON found in clipboard or file")
+                )
+            val id = UUID.randomUUID().toString()
+            val bundleDir = File(directories.widgets, id)
+            try {
+                val report = PresetJson.decodeWithRepair(cleaned)
+                val preset = report.preset
+                bundleDir.mkdirs()
+                val formatted = runCatching { PresetJson.prettyPrint(cleaned) }
+                    .getOrElse { PresetJson.prettySerializer.encodeToString(preset) }
+                File(bundleDir, "preset.json").writeText(formatted, Charsets.UTF_8)
+
+                val record = WidgetBundleRecord(
+                    id = id,
+                    name = preset.name.ifBlank { "Widget" },
+                    author = preset.author,
+                    bundleDirPath = bundleDir.absolutePath,
+                    canvasWidth = preset.canvas.width,
+                    canvasHeight = preset.canvas.height,
+                    addedAtEpochMs = System.currentTimeMillis()
+                )
+                updateBundles { listOf(record) + it }
+
+                val summary = buildString {
+                    append("Imported '${record.name}'")
+                    if (report.skippedLayers > 0) {
+                        append(" · ${report.skippedLayers} invalid layer skipped")
+                    } else if (report.repairedCount > 0) {
+                        append(" · auto-repaired")
+                    }
+                }
+                Result.success(WidgetImportOutcome(record = record, summaryMessage = summary))
+            } catch (t: Throwable) {
+                bundleDir.deleteRecursively()
+                Result.failure(t)
+            }
+        }
+
+    suspend fun updateBundlePresetJson(
+        bundleId: String,
+        rawJson: String
+    ): Result<Pair<WidgetBundleRecord, Int>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val candidate = extractWidgetJson(rawJson) ?: rawJson
+            val report = PresetJson.decodeWithRepair(candidate)
+            val preset = report.preset
+
+            val current = bundles.first()
+            val target = current.firstOrNull { it.id == bundleId }
+                ?: error("Widget not found")
+
+            val presetFile = File(target.bundleDirPath, "preset.json")
+            val toWrite = PresetJson.sanitizeJsonText(candidate)
+            presetFile.writeText(toWrite, Charsets.UTF_8)
+            presetCache.remove(presetFile.absolutePath)
+
+            val updated = target.copy(
+                name = preset.name.ifBlank { target.name },
+                author = preset.author,
+                canvasWidth = preset.canvas.width,
+                canvasHeight = preset.canvas.height
+            )
+            updateBundles { list -> list.map { if (it.id == bundleId) updated else it } }
+            refreshAllWidgets()
+            updated to report.skippedLayers
+        }
+    }
+
+    fun readAiSkillGuide(): String {
+        cachedAiSkillGuide?.let { return it }
+        val loaded = runCatching {
+            appContext.assets.open("guides/aether_widget_creator_skill.md")
+                .bufferedReader()
+                .use { it.readText() }
+        }.getOrDefault("")
+        if (loaded.isNotBlank()) cachedAiSkillGuide = loaded
+        return loaded
+    }
+
+    suspend fun exportAiSkillMarkdown(): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            val content = appContext.assets.open("guides/aether_widget_creator_skill.md")
+                .bufferedReader()
+                .use { it.readText() }
+            val outFile = File(directories.widgetExports, "SKILL.md")
+            outFile.writeText(content, Charsets.UTF_8)
+            outFile
+        }
+    }
+
+    suspend fun downloadAiSkillMarkdown(): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val bytes = appContext.assets.open("guides/aether_widget_creator_skill.md").use { it.readBytes() }
+            saveBytesToDownloads(
+                subFolder = "Aether/aether-widget-creator",
+                fileName = "SKILL.md",
+                bytes = bytes
+            )
+        }
+    }
+
+    suspend fun downloadBundleArchive(bundleId: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val archiveFile = exportBundleArchive(bundleId).getOrThrow()
+            val bytes = archiveFile.readBytes()
+            saveBytesToDownloads(
+                subFolder = "Aether/Widgets",
+                fileName = archiveFile.name,
+                bytes = bytes
+            )
+        }
+    }
+
+    private fun saveBytesToDownloads(
+        subFolder: String,
+        fileName: String,
+        bytes: ByteArray
+    ): String {
+        val resolver = appContext.contentResolver
+        val cleanSub = subFolder.trim('/')
+        val relPath = if (cleanSub.isEmpty()) {
+            "${Environment.DIRECTORY_DOWNLOADS}/"
+        } else {
+            "${Environment.DIRECTORY_DOWNLOADS}/$cleanSub/"
+        }
+
+        // Remove any prior app-owned copy so Android preserves the exact filename (e.g. SKILL.md)
+        runCatching {
+            val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
+            resolver.delete(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                selection,
+                arrayOf(fileName, relPath, relPath.trimEnd('/'))
+            )
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            // Keep application/octet-stream so MediaProvider never appends .txt/.markdown to SKILL.md or .aether
+            put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not save $fileName to Downloads")
+
+        try {
+            resolver.openOutputStream(uri, "w")?.use { output ->
+                output.write(bytes)
+                output.flush()
+            } ?: error("Could not write $fileName to Downloads")
+
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+
+        val savedName = queryDisplayName(uri) ?: fileName
+        return if (cleanSub.isEmpty()) "Downloads/$savedName" else "Downloads/$cleanSub/$savedName"
+    }
+
+    fun extractWidgetJson(rawInput: String): String? {
+        val text = rawInput.trimStart('\uFEFF').trim()
+        if (text.isEmpty()) return null
+
+        // 1. Check Markdown fenced code blocks first (common when copying directly from AI chats)
+        val fenceRegex = Regex("```(?:json|JSON)?\\s*([\\s\\S]*?)```")
+        val fencedCandidates = fenceRegex.findAll(text)
+            .mapNotNull { extractBalancedJsonObject(it.groupValues[1]) }
+            .toList()
+        if (fencedCandidates.isNotEmpty()) {
+            return fencedCandidates.firstOrNull { it.contains("\"layers\"") || it.contains("\"canvas\"") }
+                ?: fencedCandidates.maxByOrNull { it.length }
+        }
+
+        // 2. Otherwise find the balanced top-level JSON object anywhere in the pasted text
+        return extractBalancedJsonObject(text)
+    }
+
+    private fun extractBalancedJsonObject(input: String): String? {
+        val trimmed = input.trim()
+        val start = trimmed.indexOf('{')
+        if (start < 0) return null
+
+        var depth = 0
+        var inString = false
+        var escaped = false
+        for (i in start until trimmed.length) {
+            val ch = trimmed[i]
+            if (inString) {
+                if (escaped) {
+                    escaped = false
+                } else if (ch == '\\') {
+                    escaped = true
+                } else if (ch == '"') {
+                    inString = false
+                }
+            } else {
+                when (ch) {
+                    '"' -> inString = true
+                    '{' -> depth++
+                    '}' -> {
+                        depth--
+                        if (depth == 0) {
+                            return trimmed.substring(start, i + 1)
+                        }
+                    }
+                }
+            }
+        }
+        return null
+    }
+
+    suspend fun importZipStream(inputStream: InputStream): Result<WidgetBundleRecord> =
+        importZipStreamWithReport(inputStream, null).map { it.record }
+
+    suspend fun importZipStreamWithReport(
+        inputStream: InputStream,
+        displayName: String? = null
+    ): Result<WidgetImportOutcome> =
+        withContext(Dispatchers.IO) {
+            val id = UUID.randomUUID().toString()
+            val extractDir = File(directories.widgets, id)
+            try {
+                SafeZipExtractor.extract(
+                    inputStream = inputStream,
+                    destinationDir = extractDir,
+                    limits = WIDGET_ZIP_LIMITS
+                )
+
+                val presetFile = findPresetFile(extractDir)
+                    ?: error("preset.json not found in archive")
+                val bundleRoot = presetFile.parentFile ?: extractDir
+                val rawPresetText = presetFile.readText(Charsets.UTF_8)
+
+                val isKwgt = KwgtImporter.isKwgtPreset(rawPresetText)
+                val isKwgtFileName = displayName?.endsWith(".kwgt", ignoreCase = true) == true
+                if (!rawPresetText.trimStart('\uFEFF').trim().startsWith("{")) {
+                    if (isKwgtFileName) {
+                        error("This .kwgt preset is locked/encrypted by its creator and cannot be imported.")
+                    }
+                    error("Invalid preset.json in archive")
+                }
+
+                val preset: WidgetPreset
+                val summaryMsg: String
+                if (isKwgt) {
+                    val report = KwgtImporter.convert(
+                        rawJson = rawPresetText,
+                        bundleRoot = bundleRoot,
+                        fallbackTitle = displayName ?: "KWGT Widget"
+                    )
+                    preset = report.preset
+                    // Preserve original Kustom JSON alongside converted Aether Schema v2 preset.json
+                    File(bundleRoot, "kwgt_original.json").writeText(rawPresetText, Charsets.UTF_8)
+                    val encodedAetherJson = PresetJson.serializer.encodeToString(preset)
+                    presetFile.writeText(encodedAetherJson, Charsets.UTF_8)
+
+                    summaryMsg = buildString {
+                        append("Imported KWGT '${preset.name}' · ${report.convertedLayers} layers")
+                        if (report.skippedModules > 0) {
+                            append(", ${report.skippedModules} skipped")
+                        }
+                    }
+                } else {
+                    preset = PresetJson.decode(rawPresetText)
+                    summaryMsg = "Imported '${preset.name.ifBlank { "Widget" }}'"
+                }
+
+                val record = WidgetBundleRecord(
+                    id = id,
+                    name = preset.name.ifBlank { "Widget" },
+                    author = preset.author,
+                    bundleDirPath = bundleRoot.absolutePath,
+                    canvasWidth = preset.canvas.width,
+                    canvasHeight = preset.canvas.height,
+                    addedAtEpochMs = System.currentTimeMillis()
+                )
+
+                val overrideFile = File(bundleRoot, "style_override.json")
+                if (overrideFile.exists()) {
+                    val decodedOverride = runCatching {
+                        json.decodeFromString<WidgetStyleOverride>(overrideFile.readText(Charsets.UTF_8))
+                    }.getOrNull()
+                    if (decodedOverride != null) {
+                        val relFont = decodedOverride.customFontPath
+                        val copiedFontPath = if (!relFont.isNullOrBlank()) {
+                            runCatching {
+                                val canonicalRoot = bundleRoot.canonicalFile
+                                val bundledFont = File(canonicalRoot, relFont).canonicalFile
+                                if (bundledFont.path.startsWith(canonicalRoot.path + File.separator) && bundledFont.exists()) {
+                                    val dstFont = File(
+                                        directories.widgetFonts,
+                                        "${UUID.randomUUID()}.${bundledFont.extension.ifBlank { "ttf" }}"
+                                    )
+                                    bundledFont.copyTo(dstFont, overwrite = true)
+                                    dstFont.absolutePath
+                                } else {
+                                    null
+                                }
+                            }.getOrNull()
+                        } else {
+                            null
+                        }
+                        val resolvedOverride: WidgetStyleOverride = if (copiedFontPath != null) {
+                            decodedOverride.copy(customFontPath = copiedFontPath)
+                        } else {
+                            decodedOverride
+                        }
+                        updateConfig { cfg ->
+                            cfg.copy(styleOverrides = cfg.styleOverrides + (id to resolvedOverride))
+                        }
+                    }
+                }
+
+                updateBundles { listOf(record) + it }
+                Result.success(WidgetImportOutcome(record = record, summaryMessage = summaryMsg))
+            } catch (t: Throwable) {
+                extractDir.deleteRecursively()
+                Result.failure(t)
+            }
+        }
+
+    private val presetCache = ConcurrentHashMap<String, Pair<Long, WidgetPreset>>()
+
+    fun loadPreset(record: WidgetBundleRecord): WidgetPreset? {
+        val file = File(record.bundleDirPath, "preset.json")
+        if (!file.exists()) return null
+        val mod = file.lastModified()
+        val key = file.absolutePath
+        presetCache[key]?.let { (cachedMod, cachedPreset) ->
+            if (cachedMod == mod) return cachedPreset
+        }
+        return runCatching { PresetJson.decode(file.readText(Charsets.UTF_8)) }.getOrNull()?.also {
+            presetCache[key] = mod to it
+        }
+    }
+
+    fun readPresetJson(record: WidgetBundleRecord): String? {
+        val file = File(record.bundleDirPath, "preset.json")
+        if (!file.exists()) return null
+        return runCatching { file.readText(Charsets.UTF_8) }.getOrNull()
+    }
+
+    suspend fun renameBundle(bundleId: String, newName: String): Result<WidgetBundleRecord> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val trimmed = newName.trim().take(48)
+                require(trimmed.isNotBlank()) { "Widget name cannot be empty" }
+
+                val current = bundles.first()
+                val target = current.firstOrNull { it.id == bundleId }
+                    ?: error("Widget not found")
+
+                val presetFile = File(target.bundleDirPath, "preset.json")
+                if (presetFile.exists()) {
+                    val raw = presetFile.readText(Charsets.UTF_8)
+                    val updatedRaw = updateJsonTitleField(raw, trimmed)
+                    presetFile.writeText(updatedRaw, Charsets.UTF_8)
+                    presetCache.remove(presetFile.absolutePath)
+                }
+
+                val updated = target.copy(name = trimmed)
+                updateBundles { list -> list.map { if (it.id == bundleId) updated else it } }
+                updated
+            }
+        }
+
+    suspend fun duplicateBundle(bundleId: String): Result<WidgetBundleRecord> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val current = bundles.first()
+                val source = current.firstOrNull { it.id == bundleId }
+                    ?: error("Widget not found")
+
+                val newId = UUID.randomUUID().toString()
+                val destDir = File(directories.widgets, newId)
+                destDir.mkdirs()
+
+                val srcDir = File(source.bundleDirPath)
+                if (srcDir.exists()) {
+                    srcDir.copyRecursively(destDir, overwrite = true)
+                }
+
+                val copyName = "${source.name} Copy".take(48)
+                val presetFile = File(destDir, "preset.json")
+                if (presetFile.exists()) {
+                    val raw = presetFile.readText(Charsets.UTF_8)
+                    presetFile.writeText(updateJsonTitleField(raw, copyName), Charsets.UTF_8)
+                }
+
+                val record = WidgetBundleRecord(
+                    id = newId,
+                    name = copyName,
+                    author = source.author,
+                    bundleDirPath = destDir.absolutePath,
+                    canvasWidth = source.canvasWidth,
+                    canvasHeight = source.canvasHeight,
+                    addedAtEpochMs = System.currentTimeMillis()
+                )
+
+                val currentCfg = config.first()
+                val sourceOverride = currentCfg.styleOverrides[bundleId]
+                if (sourceOverride != null) {
+                    var copiedFontPath = sourceOverride.customFontPath
+                    if (!copiedFontPath.isNullOrBlank()) {
+                        val srcFont = File(copiedFontPath)
+                        if (srcFont.exists()) {
+                            val dstFont = File(directories.widgetFonts, "${UUID.randomUUID()}.${srcFont.extension.ifBlank { "ttf" }}")
+                            runCatching {
+                                srcFont.copyTo(dstFont, overwrite = true)
+                                copiedFontPath = dstFont.absolutePath
+                            }
+                        }
+                    }
+                    updateConfig { cfg ->
+                        cfg.copy(
+                            styleOverrides = cfg.styleOverrides + (
+                                newId to sourceOverride.copy(customFontPath = copiedFontPath)
+                            )
+                        )
+                    }
+                }
+
+                updateBundles { listOf(record) + it }
+                record
+            }
+        }
+
+    suspend fun exportBundleArchive(bundleId: String): Result<File> =
+        withContext(Dispatchers.IO) {
+            runCatching {
+                val current = bundles.first()
+                val target = current.firstOrNull { it.id == bundleId }
+                    ?: error("Widget not found")
+
+                val cfg = config.first()
+                val styleOverride = cfg.styleOverrides[bundleId] ?: WidgetStyleOverride()
+
+                val safeSlug = target.name.lowercase()
+                    .replace(Regex("[^a-z0-9]+"), "_")
+                    .trim('_')
+                    .ifBlank { "aether_widget" }
+                val outFile = File(directories.widgetExports, "${safeSlug}.aether")
+                if (outFile.exists()) outFile.delete()
+
+                val srcDir = File(target.bundleDirPath)
+                ZipOutputStream(FileOutputStream(outFile).buffered()).use { zos ->
+                    if (srcDir.exists()) {
+                        srcDir.walkTopDown().filter { it.isFile }.forEach { file ->
+                            val rel = file.relativeTo(srcDir).path.replace('\\', '/')
+                            zos.putNextEntry(ZipEntry(rel))
+                            file.inputStream().use { it.copyTo(zos) }
+                            zos.closeEntry()
+                        }
+                    }
+
+                    var exportedOverride = styleOverride
+                    val fontPath = styleOverride.customFontPath
+                    if (!fontPath.isNullOrBlank()) {
+                        val fontFile = File(fontPath)
+                        if (fontFile.exists()) {
+                            val fontEntry = "fonts/custom_override.${fontFile.extension.ifBlank { "ttf" }}"
+                            zos.putNextEntry(ZipEntry(fontEntry))
+                            fontFile.inputStream().use { it.copyTo(zos) }
+                            zos.closeEntry()
+                            exportedOverride = styleOverride.copy(customFontPath = fontEntry)
+                        }
+                    }
+
+                    if (!exportedOverride.isDefault()) {
+                        val overrideJson = json.encodeToString(exportedOverride)
+                        zos.putNextEntry(ZipEntry("style_override.json"))
+                        zos.write(overrideJson.toByteArray(Charsets.UTF_8))
+                        zos.closeEntry()
+                    }
+                }
+
+                outFile
+            }
+        }
+
+    private fun updateJsonTitleField(rawJson: String, newTitle: String): String {
+        val escaped = newTitle.replace("\\", "\\\\").replace("\"", "\\\"")
+        val regex = Regex("(\"name\"\\s*:\\s*\")([^\"]*)(\")")
+        val match = regex.find(rawJson) ?: return rawJson
+        val replacement = "${match.groupValues[1]}$escaped${match.groupValues[3]}"
+        return rawJson.replaceRange(match.range, replacement)
+    }
+
+    suspend fun requestPinToHomeScreen(
+        bundle: WidgetBundleRecord,
+        preferredSlot: WidgetSlot? = null
+    ): PinWidgetResult = withContext(Dispatchers.IO) {
+        val manager = AppWidgetManager.getInstance(appContext)
+        if (!manager.isRequestPinAppWidgetSupported) {
+            return@withContext PinWidgetResult.Unsupported(
+                "Your launcher does not support one-tap pinning. Add Aether widget from Home Screen -> Widgets."
+            )
+        }
+
+        val currentCfg = config.first()
+        val slot = preferredSlot
+            ?: currentCfg.slotBindings.entries.firstOrNull { it.value == bundle.id }?.key
+            ?: WidgetSlot.recommendForCanvas(bundle.canvasWidth, bundle.canvasHeight)
+
+        updateConfig { cfg ->
+            val updatedSlots = if (cfg.slotBindings[slot] == null) {
+                cfg.slotBindings + (slot to bundle.id)
+            } else {
+                cfg.slotBindings
+            }
+            cfg.copy(
+                slotBindings = updatedSlots,
+                pendingPinBundleId = bundle.id,
+                pendingPinSlot = slot,
+                pendingPinEpochMs = System.currentTimeMillis()
+            )
+        }
+
+        val provider = dispatcher.providerComponent(slot)
+        val styleOverride = currentCfg.styleOverrides[bundle.id] ?: WidgetStyleOverride()
+        val previewViews = runCatching {
+            dispatcher.buildPinPreviewRemoteViews(bundle, slot, currentCfg.toggleStates, styleOverride)
+        }.getOrNull()
+        val extras = Bundle().apply {
+            if (previewViews != null) {
+                putParcelable(AppWidgetManager.EXTRA_APPWIDGET_PREVIEW, previewViews)
+            }
+        }
+
+        val callbackIntent = Intent(appContext, WidgetActionReceiver::class.java).apply {
+            action = WidgetActionReceiver.ACTION_PIN_SUCCESS
+            putExtra(WidgetActionReceiver.EXTRA_BUNDLE_ID, bundle.id)
+            putExtra(WidgetActionReceiver.EXTRA_SLOT_NAME, slot.name)
+        }
+        val reqCode = (bundle.id.hashCode() * 31) xor slot.ordinal
+        val successCallback = PendingIntent.getBroadcast(
+            appContext,
+            reqCode,
+            callbackIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_MUTABLE
+        )
+
+        val accepted = runCatching {
+            manager.requestPinAppWidget(provider, extras, successCallback)
+        }.getOrDefault(false)
+
+        if (accepted) {
+            PinWidgetResult.Requested(slot)
+        } else {
+            PinWidgetResult.Unsupported(
+                "Launcher blocked pinning. Enable 'Home screen shortcuts' in Aether App Info -> Other permissions."
+            )
+        }
+    }
+
+    suspend fun bindInstance(appWidgetId: Int, bundleId: String, slot: WidgetSlot) =
+        withContext(Dispatchers.IO) {
+            val updatedCfg = updateConfig { cfg ->
+                val clearPending = cfg.pendingPinBundleId == bundleId && cfg.pendingPinSlot == slot
+                cfg.copy(
+                    instanceBindings = cfg.instanceBindings + (appWidgetId to bundleId),
+                    pendingPinBundleId = if (clearPending) null else cfg.pendingPinBundleId,
+                    pendingPinSlot = if (clearPending) null else cfg.pendingPinSlot,
+                    pendingPinEpochMs = if (clearPending) 0L else cfg.pendingPinEpochMs
+                )
+            }
+            val bundle = bundles.first().firstOrNull { it.id == bundleId }
+            val styleOverride = updatedCfg.styleOverrides[bundleId] ?: WidgetStyleOverride()
+            dispatcher.updateSingleWidget(appWidgetId, slot, bundle, updatedCfg.toggleStates, styleOverride)
+            WidgetUpdateScheduler.syncMinuteAlarm(
+                appContext,
+                updatedCfg.liveTickEnabled && dispatcher.hasAnyActiveWidgets()
+            )
+        }
+
+    suspend fun onWidgetsUpdated(slot: WidgetSlot, appWidgetIds: IntArray) =
+        withContext(Dispatchers.IO) {
+            val now = System.currentTimeMillis()
+            var cfg = config.first()
+            val pendingBundleId = cfg.pendingPinBundleId
+            val pendingFresh = pendingBundleId != null &&
+                cfg.pendingPinSlot == slot &&
+                (now - cfg.pendingPinEpochMs) in 0L..PENDING_PIN_TTL_MS
+
+            if (pendingFresh && pendingBundleId != null) {
+                val unboundNewIds = appWidgetIds.filter { it !in cfg.instanceBindings }
+                if (unboundNewIds.isNotEmpty()) {
+                    cfg = updateConfig { current ->
+                        val nextInstances = current.instanceBindings.toMutableMap()
+                        for (id in unboundNewIds) {
+                            nextInstances[id] = pendingBundleId
+                        }
+                        current.copy(
+                            instanceBindings = nextInstances,
+                            pendingPinBundleId = null,
+                            pendingPinSlot = null,
+                            pendingPinEpochMs = 0L
+                        )
+                    }
+                }
+            }
+
+            val allBundles = bundles.first().associateBy { it.id }
+            val fallbackId = cfg.slotBindings[slot]
+            for (id in appWidgetIds) {
+                val targetId = cfg.instanceBindings[id] ?: fallbackId
+                val bundle = targetId?.let { allBundles[it] }
+                val styleOverride = bundle?.let { cfg.styleOverrides[it.id] } ?: WidgetStyleOverride()
+                dispatcher.updateSingleWidget(id, slot, bundle, cfg.toggleStates, styleOverride)
+            }
+            WidgetUpdateScheduler.syncMinuteAlarm(
+                appContext,
+                cfg.liveTickEnabled && dispatcher.hasAnyActiveWidgets()
+            )
+        }
+
+    suspend fun removeInstances(appWidgetIds: IntArray) = withContext(Dispatchers.IO) {
+        if (appWidgetIds.isEmpty()) return@withContext
+        val removedSet = appWidgetIds.toSet()
+        val updated = updateConfig { cfg ->
+            cfg.copy(instanceBindings = cfg.instanceBindings.filterKeys { it !in removedSet })
+        }
+        WidgetUpdateScheduler.syncMinuteAlarm(
+            appContext,
+            updated.liveTickEnabled && dispatcher.hasAnyActiveWidgets()
+        )
+    }
+
+    suspend fun bindSlot(bundleId: String, slot: WidgetSlot?) {
+        val updatedConfig = updateConfig { cfg ->
+            val mutable = cfg.slotBindings.toMutableMap()
+            mutable.entries.removeIf { it.value == bundleId }
+            if (slot != null) {
+                mutable[slot] = bundleId
+            }
+            cfg.copy(slotBindings = mutable)
+        }
+        refreshAllWidgets(updatedConfig)
+    }
+
+    suspend fun setLiveTickEnabled(enabled: Boolean) {
+        val updated = updateConfig { it.copy(liveTickEnabled = enabled) }
+        WidgetUpdateScheduler.syncMinuteAlarm(
+            appContext,
+            enabled && dispatcher.hasAnyActiveWidgets()
+        )
+        if (enabled) {
+            refreshAllWidgets(updated)
+        }
+    }
+
+    suspend fun toggleStateKey(key: String) {
+        val updated = updateConfig { cfg ->
+            val map = cfg.toggleStates.toMutableMap()
+            map[key] = !(map[key] ?: false)
+            cfg.copy(toggleStates = map)
+        }
+        refreshAllWidgets(updated)
+    }
+
+    suspend fun deleteBundle(bundleId: String) {
+        deleteMany(listOf(bundleId))
+    }
+
+    suspend fun deleteMany(bundleIds: Collection<String>) = withContext(Dispatchers.IO) {
+        if (bundleIds.isEmpty()) return@withContext
+        val idSet = bundleIds.toSet()
+        val current = bundles.first()
+        current.filter { it.id in idSet }.forEach { record ->
+            runCatching { File(directories.widgets, record.id).deleteRecursively() }
+        }
+        updateBundles { list -> list.filterNot { it.id in idSet } }
+        val updatedCfg = updateConfig { cfg ->
+            cfg.copy(
+                slotBindings = cfg.slotBindings.filterValues { it !in idSet },
+                instanceBindings = cfg.instanceBindings.filterValues { it !in idSet },
+                styleOverrides = cfg.styleOverrides.filterKeys { it !in idSet }
+            )
+        }
+        refreshAllWidgets(updatedCfg)
+    }
+
+    suspend fun refreshAllWidgets(overrideConfig: WidgetEngineConfig? = null) =
+        withContext(Dispatchers.IO) {
+            val allBundles = bundles.first()
+            val cfg = overrideConfig ?: config.first()
+            dispatcher.updateAllInstances(allBundles, cfg)
+        }
+
+    suspend fun refreshMediaWidgets(overrideConfig: WidgetEngineConfig? = null) =
+        withContext(Dispatchers.IO) {
+            val allBundles = bundles.first()
+            val cfg = overrideConfig ?: config.first()
+            dispatcher.updateMediaInstances(allBundles, cfg)
+        }
+
+    suspend fun refreshSlotWidget(slot: WidgetSlot, appWidgetId: Int) =
+        withContext(Dispatchers.IO) {
+            val allBundles = bundles.first()
+            val cfg = config.first()
+            val boundId = cfg.instanceBindings[appWidgetId] ?: cfg.slotBindings[slot]
+            val bundle = allBundles.firstOrNull { it.id == boundId }
+            val styleOverride = bundle?.let { cfg.styleOverrides[it.id] } ?: WidgetStyleOverride()
+            dispatcher.updateSingleWidget(appWidgetId, slot, bundle, cfg.toggleStates, styleOverride)
+        }
+
+    private fun queryDisplayName(uri: Uri): String? {
+        return runCatching {
+            appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
+                ?.use { cursor ->
+                    if (cursor.moveToFirst()) cursor.getString(0) else null
+                }
+        }.getOrNull()
+    }
+
+    private fun isZipHeader(bytes: ByteArray): Boolean {
+        return bytes.size >= 4 &&
+            bytes[0] == 0x50.toByte() &&
+            bytes[1] == 0x4B.toByte() &&
+            (bytes[2] == 0x03.toByte() || bytes[2] == 0x05.toByte() || bytes[2] == 0x07.toByte())
+    }
+
+    private fun findPresetFile(root: File): File? {
+        val direct = File(root, "preset.json")
+        if (direct.exists()) return direct
+        return root.walkTopDown().maxDepth(2).firstOrNull { it.isFile && it.name == "preset.json" }
+    }
+
+    private suspend fun updateBundles(transform: (List<WidgetBundleRecord>) -> List<WidgetBundleRecord>) {
+        preferences.dataStore.edit { prefs ->
+            val current = prefs[KEY_BUNDLES]?.takeIf { it.isNotBlank() }?.let {
+                runCatching { json.decodeFromString<List<WidgetBundleRecord>>(it) }.getOrDefault(emptyList())
+            } ?: emptyList()
+            prefs[KEY_BUNDLES] = json.encodeToString(transform(current))
+        }
+    }
+
+    private suspend fun updateConfig(transform: (WidgetEngineConfig) -> WidgetEngineConfig): WidgetEngineConfig {
+        var result = WidgetEngineConfig()
+        preferences.dataStore.edit { prefs ->
+            val current = prefs[KEY_CONFIG]?.takeIf { it.isNotBlank() }?.let {
+                runCatching { json.decodeFromString<WidgetEngineConfig>(it) }.getOrDefault(WidgetEngineConfig())
+            } ?: WidgetEngineConfig()
+            result = transform(current)
+            prefs[KEY_CONFIG] = json.encodeToString(result)
+        }
+        return result
+    }
+
+    companion object {
+        private const val MAX_IMPORT_BYTES = 40 * 1024 * 1024
+        private const val MAX_FONT_BYTES = 12 * 1024 * 1024
+        private const val PENDING_PIN_TTL_MS = 45_000L
+        private var cachedEngine: Pair<TokenResolver, WidgetCanvasRenderer>? = null
+
+        @Synchronized
+        private fun sharedEngine(context: Context): Pair<TokenResolver, WidgetCanvasRenderer> =
+            cachedEngine ?: TokenResolver(context).let { it to WidgetCanvasRenderer(it) }
+                .also { cachedEngine = it }
+
+        private val KEY_BUNDLES = stringPreferencesKey("widgets_bundles_v1")
+        private val KEY_CONFIG = stringPreferencesKey("widgets_config_v1")
+
+        private val WIDGET_ZIP_LIMITS = ZipLimits(
+            maxEntries = 300,
+            maxTotalBytes = 40L * 1024L * 1024L,
+            maxSingleEntryBytes = 12L * 1024L * 1024L
+        )
+    }
+}
