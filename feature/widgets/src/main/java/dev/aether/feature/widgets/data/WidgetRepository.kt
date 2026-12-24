@@ -142,7 +142,7 @@ class WidgetRepository(
             } else {
                 val rawText = bytes.toString(Charsets.UTF_8)
                 val extracted = extractWidgetJson(rawText)
-                    ?: error("Unsupported file. Pick a .json, .zip, or .aether widget file.")
+                    ?: error("Unsupported file. Pick a .aether, .json, or .zip widget file.")
                 importJsonStringWithReport(extracted).getOrThrow()
             }
         }
@@ -1079,12 +1079,14 @@ class WidgetRepository(
         }
 
     private fun queryDisplayName(uri: Uri): String? {
-        return runCatching {
+        val fromResolver = runCatching {
             appContext.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)
                 ?.use { cursor ->
                     if (cursor.moveToFirst()) cursor.getString(0) else null
                 }
         }.getOrNull()
+        return fromResolver?.takeIf { it.isNotBlank() }
+            ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
     }
 
     private fun readBytesLimited(input: InputStream, maxBytes: Int): ByteArray {

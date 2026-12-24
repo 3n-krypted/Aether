@@ -67,6 +67,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherFilePickerBackend
+import dev.aether.core.designsystem.components.AetherFilePickerSheet
 import dev.aether.core.designsystem.components.CompactFrostedTopBar
 import dev.aether.core.designsystem.components.ConfirmBatchDeleteSheet
 import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
@@ -110,6 +112,7 @@ fun ThemesScreen(
     onCheckForUpdates: () -> Unit = {},
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     importEvents: SharedFlow<Unit>? = null,
+    filePickerBackend: AetherFilePickerBackend? = null,
     onSelectionModeChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -141,6 +144,7 @@ fun ThemesScreen(
     var activeApplyingId by remember { mutableStateOf<String?>(null) }
     var isGuardToggling by remember { mutableStateOf(false) }
     var showConsoleSheet by remember { mutableStateOf(false) }
+    var showMtzPickerSheet by remember { mutableStateOf(false) }
 
     val handleToggleGuard: (Boolean) -> Unit = { enable ->
         if (!isGuardToggling) {
@@ -204,23 +208,29 @@ fun ThemesScreen(
 
     BackHandler(enabled = selectionMode, onBack = exitSelection)
 
-    val mtzPicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val res = repository.importMtz(uri)
-                res.onSuccess { theme ->
-                    onBanner("Imported '${theme.title}'", AetherBannerTone.SUCCESS)
-                }.onFailure {
-                    onBanner("Failed to import MTZ file", AetherBannerTone.ERROR)
-                }
+    val handleMtzUri: (Uri) -> Unit = { uri ->
+        scope.launch {
+            val res = repository.importMtz(uri)
+            res.onSuccess { theme ->
+                onBanner("Imported '${theme.title}'", AetherBannerTone.SUCCESS)
+            }.onFailure {
+                onBanner("Failed to import MTZ file", AetherBannerTone.ERROR)
             }
         }
     }
 
+    val mtzPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) handleMtzUri(uri)
+    }
+
     val launchImport = {
-        mtzPicker.launch(arrayOf("*/*"))
+        if (filePickerBackend != null) {
+            showMtzPickerSheet = true
+        } else {
+            mtzPicker.launch(arrayOf("*/*"))
+        }
     }
 
     LaunchedEffect(importEvents) {
@@ -616,6 +626,17 @@ fun ThemesScreen(
                     onBanner(res.message, if (res.isSuccess) AetherBannerTone.SUCCESS else AetherBannerTone.ERROR)
                 }
             }
+        )
+
+        AetherFilePickerSheet(
+            visible = showMtzPickerSheet,
+            title = "Import Theme",
+            allowedExtensions = setOf("mtz"),
+            backend = filePickerBackend,
+            onFileSelected = handleMtzUri,
+            onOpenSystemPicker = { mtzPicker.launch(arrayOf("*/*")) },
+            onError = { msg -> onBanner(msg, AetherBannerTone.ERROR) },
+            onDismiss = { showMtzPickerSheet = false }
         )
     }
 }

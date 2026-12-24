@@ -8,6 +8,7 @@ import android.content.ClipData
 import android.content.ClipboardManager
 import android.content.Context
 import android.graphics.Bitmap
+import android.net.Uri
 import android.os.Handler
 import android.os.Looper
 import android.graphics.Canvas as AndroidCanvas
@@ -129,6 +130,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherFilePickerBackend
+import dev.aether.core.designsystem.components.AetherFilePickerSheet
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
 import dev.aether.core.designsystem.components.HairlineDivider
@@ -195,6 +198,11 @@ private enum class ImagePickTarget {
     SELECTED_SHAPE_FILL
 }
 
+private enum class FontPickTarget {
+    GLOBAL_OVERRIDE,
+    SELECTED_TEXT_LAYER
+}
+
 private val CURATED_ACCENTS = listOf(
     ColorSwatch("Default", null, null),
     ColorSwatch("White", "#FFFFFF", Color(0xFFFFFFFF)),
@@ -244,6 +252,7 @@ fun WidgetStudioScreen(
     onRevealSystemWallpaperChange: (Boolean) -> Unit = {},
     onFetchSystemWallpaperFile: (suspend () -> File?)? = null,
     wallpaperRefreshKey: Int = 0,
+    filePickerBackend: AetherFilePickerBackend? = null,
     onDirtyChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -292,6 +301,7 @@ fun WidgetStudioScreen(
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showRenameSheet by remember { mutableStateOf(false) }
     var showAppPickerSheet by remember { mutableStateOf(false) }
+    var activeFontPickTarget by remember { mutableStateOf<FontPickTarget?>(null) }
     var showJsonEditor by remember { mutableStateOf(false) }
     var jsonDraft by remember(bundle.id) { mutableStateOf("") }
     var jsonBaseline by remember(bundle.id) { mutableStateOf("") }
@@ -357,6 +367,7 @@ fun WidgetStudioScreen(
     BackHandler {
         when {
             showJsonEditor -> requestCloseJson()
+            activeFontPickTarget != null -> activeFontPickTarget = null
             showAppPickerSheet -> showAppPickerSheet = false
             showRenameSheet -> showRenameSheet = false
             showOverflowSheet -> showOverflowSheet = false
@@ -603,44 +614,48 @@ fun WidgetStudioScreen(
         }
     }
 
+    val applyBuilderFontUri: (Uri) -> Unit = { uri ->
+        scope.launch {
+            val res = repository.importBundleFontAsset(bundle.id, uri)
+            res.onSuccess { (relPath, fontName) ->
+                builderState.updateSelectedLayer { layer ->
+                    if (layer is TextLayer) layer.copy(font = relPath) else layer
+                }
+                onBanner("Applied font '$fontName' to text layer", AetherBannerTone.SUCCESS)
+            }.onFailure { err ->
+                onBanner(err.message ?: "Failed to import font", AetherBannerTone.ERROR)
+            }
+        }
+    }
+
+    val applyGlobalFontUri: (Uri) -> Unit = { uri ->
+        scope.launch {
+            val res = repository.importFontFromUri(uri)
+            res.onSuccess { (path, fontName) ->
+                val updated = draftOverride.copy(
+                    fontPreset = WidgetFontPreset.CUSTOM,
+                    customFontPath = path,
+                    customFontName = fontName
+                )
+                draftOverride = updated
+                repository.saveStyleOverride(bundle.id, updated)
+                onBanner("Saved font '$fontName'", AetherBannerTone.SUCCESS)
+            }.onFailure { err ->
+                onBanner(err.message ?: "Failed to import font", AetherBannerTone.ERROR)
+            }
+        }
+    }
+
     val builderFontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val res = repository.importBundleFontAsset(bundle.id, uri)
-                res.onSuccess { (relPath, fontName) ->
-                    builderState.updateSelectedLayer { layer ->
-                        if (layer is TextLayer) layer.copy(font = relPath) else layer
-                    }
-                    onBanner("Applied font '$fontName' to text layer", AetherBannerTone.SUCCESS)
-                }.onFailure { err ->
-                    onBanner(err.message ?: "Failed to import font", AetherBannerTone.ERROR)
-                }
-            }
-        }
+        if (uri != null) applyBuilderFontUri(uri)
     }
 
     val fontPicker = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.OpenDocument()
     ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val res = repository.importFontFromUri(uri)
-                res.onSuccess { (path, fontName) ->
-                    val updated = draftOverride.copy(
-                        fontPreset = WidgetFontPreset.CUSTOM,
-                        customFontPath = path,
-                        customFontName = fontName
-                    )
-                    draftOverride = updated
-                    repository.saveStyleOverride(bundle.id, updated)
-                    onBanner("Saved font '$fontName'", AetherBannerTone.SUCCESS)
-                }.onFailure { err ->
-                    onBanner(err.message ?: "Failed to import font", AetherBannerTone.ERROR)
-                }
-            }
-        }
+        if (uri != null) applyGlobalFontUri(uri)
     }
 
     val saveAllPending: suspend (Boolean) -> Boolean = { showBanner ->
@@ -967,7 +982,13 @@ fun WidgetStudioScreen(
                                         imagePickTarget = ImagePickTarget.SELECTED_SHAPE_FILL
                                         imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                                     },
-                                    onPickFont = { builderFontPicker.launch(arrayOf("*/*")) },
+                                    onPickFont = {
+                                        if (filePickerBackend != null) {
+                                            activeFontPickTarget = FontPickTarget.SELECTED_TEXT_LAYER
+                                        } else {
+                                            builderFontPicker.launch(arrayOf("*/*"))
+                                        }
+                                    },
                                     weatherCity = weatherCity,
                                     calendarGranted = calendarGranted,
                                     onSetWeatherCity = { city ->
@@ -1070,7 +1091,13 @@ fun WidgetStudioScreen(
                             onDraftChange = { draftOverride = it },
                             onSelectPinSlot = { selectedPinSlot = it },
                             onAutoMatch = runAutoMatch,
-                            onPickFont = { fontPicker.launch(arrayOf("*/*")) },
+                            onPickFont = {
+                                if (filePickerBackend != null) {
+                                    activeFontPickTarget = FontPickTarget.GLOBAL_OVERRIDE
+                                } else {
+                                    fontPicker.launch(arrayOf("*/*"))
+                                }
+                            },
                             onOpenAppPicker = { showAppPickerSheet = true },
                             onBanner = onBanner
                         )
@@ -1286,6 +1313,29 @@ fun WidgetStudioScreen(
                     onClose()
                 }
             }
+        )
+
+        AetherFilePickerSheet(
+            visible = activeFontPickTarget != null,
+            title = "Import Font",
+            allowedExtensions = setOf("ttf", "otf"),
+            backend = filePickerBackend,
+            onFileSelected = { uri ->
+                when (activeFontPickTarget) {
+                    FontPickTarget.SELECTED_TEXT_LAYER -> applyBuilderFontUri(uri)
+                    FontPickTarget.GLOBAL_OVERRIDE -> applyGlobalFontUri(uri)
+                    null -> Unit
+                }
+            },
+            onOpenSystemPicker = {
+                when (activeFontPickTarget) {
+                    FontPickTarget.SELECTED_TEXT_LAYER -> builderFontPicker.launch(arrayOf("*/*"))
+                    FontPickTarget.GLOBAL_OVERRIDE -> fontPicker.launch(arrayOf("*/*"))
+                    null -> Unit
+                }
+            },
+            onError = { msg -> onBanner(msg, AetherBannerTone.ERROR) },
+            onDismiss = { activeFontPickTarget = null }
         )
     }
 }

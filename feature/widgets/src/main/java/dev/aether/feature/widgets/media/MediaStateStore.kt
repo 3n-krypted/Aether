@@ -131,6 +131,15 @@ object MediaStateStore {
         runCatching { context.startActivity(intent) }
     }
 
+    fun openAppDetailsSettings(context: Context) {
+        val appContext = context.applicationContext
+        val intent = Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS).apply {
+            data = Uri.fromParts("package", appContext.packageName, null)
+            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+        }
+        runCatching { appContext.startActivity(intent) }
+    }
+
     fun updateNotificationArt(context: Context, packageName: String, bitmap: Bitmap?) {
         if (bitmap == null || bitmap.isRecycled) return
         val appContext = context.applicationContext

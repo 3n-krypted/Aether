@@ -240,6 +240,16 @@ fun AetherRoot(
         ShizukuState.Unavailable -> "Inactive"
     }
 
+    val rootAppContext = LocalContext.current.applicationContext
+    val isShizukuConnected = shizukuState is ShizukuState.Connected
+    val filePickerBackend = remember(rootAppContext, isShizukuConnected) {
+        AetherFileScanner.createBackend(
+            context = rootAppContext,
+            shizuku = container.shizuku,
+            isShizukuConnected = isShizukuConnected
+        )
+    }
+
     val tabs = remember { AetherTab.entries }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -276,6 +286,7 @@ fun AetherRoot(
                         onSelectWidget = { studioWidget = it },
                         onBanner = showBanner,
                         importEvents = widgetImportEvents,
+                        filePickerBackend = filePickerBackend,
                         onSelectionModeChange = { isSelectionModeActive = it }
                     )
 
@@ -319,6 +330,7 @@ fun AetherRoot(
                         },
                         onBanner = showBanner,
                         importEvents = themeImportEvents,
+                        filePickerBackend = filePickerBackend,
                         onSelectionModeChange = { isSelectionModeActive = it }
                     )
                 }
@@ -417,6 +429,7 @@ fun AetherRoot(
                         onRevealSystemWallpaperChange(show)
                     },
                     wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
+                    filePickerBackend = filePickerBackend,
                     onFetchSystemWallpaperFile = {
                         if (shizukuState !is ShizukuState.Connected) return@WidgetStudioScreen null
                         val cacheRoot = appContext.externalCacheDir ?: return@WidgetStudioScreen null

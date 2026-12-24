@@ -3,6 +3,8 @@ package dev.aether.feature.widgets.ui
 import android.content.ClipboardManager
 import android.content.ComponentName
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherFilePickerBackend
+import dev.aether.core.designsystem.components.AetherFilePickerSheet
 import android.content.Context
 import android.content.Intent
 import android.graphics.Bitmap
@@ -107,6 +109,7 @@ fun WidgetsScreen(
     onSelectWidget: (WidgetBundleRecord) -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     importEvents: SharedFlow<Unit>? = null,
+    filePickerBackend: AetherFilePickerBackend? = null,
     onSelectionModeChange: (Boolean) -> Unit = {}
 ) {
     val context = LocalContext.current
@@ -116,20 +119,30 @@ fun WidgetsScreen(
     val config by repository.config.collectAsStateWithLifecycle(initialValue = repository.lastConfig)
 
     var showEngineSheet by remember { mutableStateOf(false) }
+    var showNotificationAccessSheet by remember { mutableStateOf(false) }
     var showAddActionSheet by remember { mutableStateOf(false) }
     var showCreateWidgetSheet by remember { mutableStateOf(false) }
+    var showWidgetFilePickerSheet by remember { mutableStateOf(false) }
     var isCreatingWidget by remember { mutableStateOf(false) }
     var renderTick by remember { mutableLongStateOf(0L) }
     var mediaAccessEnabled by remember { mutableStateOf(MediaStateStore.isListenerEnabled(context)) }
     var exactAlarmEnabled by remember { mutableStateOf(WidgetUpdateScheduler.canScheduleExactAlarms(context)) }
     var hasMusicWidgets by remember { mutableStateOf(false) }
+    var hasNotifWidgets by remember { mutableStateOf(false) }
     LaunchedEffect(bundles) {
-        hasMusicWidgets = withContext(Dispatchers.IO) {
-            bundles.any { b ->
-                val raw = repository.readPresetJson(b)
-                raw != null && raw.contains("{{media_", ignoreCase = true)
+        val (music, notif) = withContext(Dispatchers.IO) {
+            var foundMusic = false
+            var foundNotif = false
+            for (b in bundles) {
+                val raw = repository.readPresetJson(b) ?: continue
+                if (!foundMusic && raw.contains("{{media_", ignoreCase = true)) foundMusic = true
+                if (!foundNotif && raw.contains("{{notif_", ignoreCase = true)) foundNotif = true
+                if (foundMusic && foundNotif) break
             }
+            foundMusic to foundNotif
         }
+        hasMusicWidgets = music
+        hasNotifWidgets = notif
     }
 
     var selectionMode by remember { mutableStateOf(false) }
@@ -139,10 +152,15 @@ fun WidgetsScreen(
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                mediaAccessEnabled = MediaStateStore.isListenerEnabled(context)
+                val enabledNow = MediaStateStore.isListenerEnabled(context)
+                mediaAccessEnabled = enabledNow
                 exactAlarmEnabled = WidgetUpdateScheduler.canScheduleExactAlarms(context)
-                if (mediaAccessEnabled) {
+                if (enabledNow) {
                     MediaStateStore.requestRebindIfEnabled(context)
+                    if (showNotificationAccessSheet) {
+                        showNotificationAccessSheet = false
+                        onBanner("Notification Access enabled", AetherBannerTone.SUCCESS)
+                    }
                 }
                 if (exactAlarmEnabled && repository.lastConfig.liveTickEnabled) {
                     WidgetUpdateScheduler.syncMinuteAlarm(context, repository.dispatcher.hasAnyActiveWidgets())
@@ -195,24 +213,30 @@ fun WidgetsScreen(
 
     BackHandler(enabled = selectionMode, onBack = exitSelection)
 
-    val widgetFilePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        if (uri != null) {
-            scope.launch {
-                val res = repository.importFromUriWithReport(uri)
-                res.onSuccess { outcome ->
-                    onBanner(outcome.summaryMessage, AetherBannerTone.SUCCESS)
-                }.onFailure { err ->
-                    val detail = err.message?.take(180) ?: "Invalid widget file"
-                    onBanner("Import failed: $detail", AetherBannerTone.ERROR)
-                }
+    val handleWidgetUri: (Uri) -> Unit = { uri ->
+        scope.launch {
+            val res = repository.importFromUriWithReport(uri)
+            res.onSuccess { outcome ->
+                onBanner(outcome.summaryMessage, AetherBannerTone.SUCCESS)
+            }.onFailure { err ->
+                val detail = err.message?.take(180) ?: "Invalid widget file"
+                onBanner("Import failed: $detail", AetherBannerTone.ERROR)
             }
         }
     }
 
+    val widgetFilePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) handleWidgetUri(uri)
+    }
+
     val launchImport = {
-        widgetFilePicker.launch(arrayOf("*/*"))
+        if (filePickerBackend != null) {
+            showWidgetFilePickerSheet = true
+        } else {
+            widgetFilePicker.launch(arrayOf("*/*"))
+        }
     }
 
     val pasteFromClipboard: () -> Unit = {
@@ -319,7 +343,7 @@ fun WidgetsScreen(
                 }
             }
 
-            if (!mediaAccessEnabled && hasMusicWidgets && !selectionMode) {
+            if (!mediaAccessEnabled && (hasMusicWidgets || hasNotifWidgets) && !selectionMode) {
                 item(key = "media_access_banner") {
                     Row(
                         modifier = Modifier
@@ -327,7 +351,7 @@ fun WidgetsScreen(
                             .clip(RoundedCornerShape(22.dp))
                             .background(AetherColors.SurfaceSecondary)
                             .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
-                            .tactileClick { MediaStateStore.openListenerSettings(context) }
+                            .tactileClick { showNotificationAccessSheet = true }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
@@ -337,14 +361,18 @@ fun WidgetsScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             BasicText(
-                                text = "Now Playing Access Needed",
+                                text = if (hasNotifWidgets) "Notification Access Needed" else "Now Playing Access Needed",
                                 style = AetherTypography.Caption.copy(
                                     color = Color.White,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             )
                             BasicText(
-                                text = "Enable Notification Access for Aether to show live songs & controls",
+                                text = if (hasNotifWidgets) {
+                                    "Enable Notification Access for live media & notification tokens"
+                                } else {
+                                    "Enable Notification Access for Aether to show live songs & controls"
+                                },
                                 style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
                             )
                         }
@@ -476,7 +504,11 @@ fun WidgetsScreen(
             },
             onOpenMediaAccess = {
                 showEngineSheet = false
-                MediaStateStore.openListenerSettings(context)
+                if (mediaAccessEnabled) {
+                    MediaStateStore.openListenerSettings(context)
+                } else {
+                    showNotificationAccessSheet = true
+                }
             },
             onOpenAutostart = {
                 showEngineSheet = false
@@ -510,6 +542,14 @@ fun WidgetsScreen(
                 }
             },
             onDismiss = { showEngineSheet = false }
+        )
+
+        NotificationAccessGuideSheet(
+            visible = showNotificationAccessSheet,
+            mediaAccessEnabled = mediaAccessEnabled,
+            onOpenAppInfo = { MediaStateStore.openAppDetailsSettings(context) },
+            onOpenNotificationAccess = { MediaStateStore.openListenerSettings(context) },
+            onDismiss = { showNotificationAccessSheet = false }
         )
 
         ConfirmBatchDeleteSheet(
@@ -569,6 +609,17 @@ fun WidgetsScreen(
                 }
             },
             onDismiss = { showCreateWidgetSheet = false }
+        )
+
+        AetherFilePickerSheet(
+            visible = showWidgetFilePickerSheet,
+            title = "Import Widget",
+            allowedExtensions = setOf("aether", "json", "zip"),
+            backend = filePickerBackend,
+            onFileSelected = handleWidgetUri,
+            onOpenSystemPicker = { widgetFilePicker.launch(arrayOf("*/*")) },
+            onError = { msg -> onBanner(msg, AetherBannerTone.ERROR) },
+            onDismiss = { showWidgetFilePickerSheet = false }
         )
     }
 }
