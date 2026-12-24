@@ -381,7 +381,7 @@ fun ThemeConsoleSheet(
                 )
                 HairlineDivider(startIndent = true)
                 IosActionRow(
-                    label = "Accessibility Settings",
+                    label = "Notification Settings",
                     labelColor = AetherColors.LabelPrimary,
                     showChevron = true,
                     onClick = onOpenGuardSettings

@@ -28,6 +28,7 @@
     kotlinx.serialization.KSerializer serializer(...);
 }
 
-# WallpaperService, AppWidgetProviders & Receivers
+# WallpaperService, ThemeGuardService, AppWidgetProviders & Receivers
 -keep class dev.aether.feature.wallpapers.service.AetherWallpaperService { *; }
+-keep class dev.aether.feature.themes.guard.** { *; }
 -keep class dev.aether.feature.widgets.provider.** { *; }

@@ -1,5 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <string name="aether_theme_guard_label">Aether Theme Guard</string>
-    <string name="aether_theme_guard_description">Keeps the Aether anti-revert receiver active in the background to block HyperOS and MIUI theme expiration checks (CHECK_TIME_UP). Scoped only to Aether - never reads screen content or inputs.</string>
+    <string name="aether_theme_guard_description">Keeps the Aether anti-revert receiver active in the background to block HyperOS and MIUI theme expiration checks (CHECK_TIME_UP) without using Accessibility Services.</string>
+    <string name="aether_theme_guard_channel_name">Theme Guard (Silent)</string>
+    <string name="aether_theme_guard_channel_desc">Silent low-priority background service that prevents HyperOS theme reverts. No status bar icon.</string>
+    <string name="aether_theme_guard_notif_title">Theme Guard active</string>
+    <string name="aether_theme_guard_notif_text">Blocking HyperOS theme revert checks</string>
 </resources>

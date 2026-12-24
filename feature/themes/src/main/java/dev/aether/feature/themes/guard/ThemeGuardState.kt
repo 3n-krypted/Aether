@@ -5,7 +5,6 @@ import android.content.Context
 import android.content.Intent
 import android.net.Uri
 import android.provider.Settings
-import dev.aether.core.shizuku.ShellResult
 import dev.aether.core.shizuku.ShizukuBridge
 import dev.aether.core.shizuku.ShizukuState
 import kotlinx.coroutines.Dispatchers
@@ -41,6 +40,7 @@ data class ThemeGuardToggleResult(
 object ThemeGuardState {
 
     private const val PREFS_NAME = "aether_theme_guard_v1"
+    private const val KEY_GUARD_ENABLED = "guard_foreground_enabled"
     private const val KEY_BLOCKED_COUNT = "blocked_count"
     private const val KEY_LAST_BLOCKED_AT = "last_blocked_at"
 
@@ -53,11 +53,25 @@ object ThemeGuardState {
     private val _state = MutableStateFlow(ThemeGuardSnapshot())
     val state: StateFlow<ThemeGuardSnapshot> = _state.asStateFlow()
 
+    fun isDesiredEnabled(context: Context): Boolean {
+        val appContext = context.applicationContext
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+        if (!prefs.contains(KEY_GUARD_ENABLED)) {
+            val migrated = hasLegacyAccessibilityEntry(appContext)
+            if (migrated) {
+                prefs.edit().putBoolean(KEY_GUARD_ENABLED, true).apply()
+                return true
+            }
+            return false
+        }
+        return prefs.getBoolean(KEY_GUARD_ENABLED, false)
+    }
+
     fun refresh(context: Context): ThemeGuardSnapshot {
         val appContext = context.applicationContext
         val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
         val snap = ThemeGuardSnapshot(
-            isEnabledInSettings = isAccessibilityEnabled(appContext),
+            isEnabledInSettings = isDesiredEnabled(appContext),
             isServiceConnected = serviceConnectedFlag,
             blockedCount = prefs.getInt(KEY_BLOCKED_COUNT, 0),
             lastBlockedAtMs = prefs.getLong(KEY_LAST_BLOCKED_AT, 0L)
@@ -66,13 +80,20 @@ object ThemeGuardState {
         return snap
     }
 
+    fun ensureRunningIfEnabled(context: Context) {
+        val appContext = context.applicationContext
+        if (isDesiredEnabled(appContext) && !serviceConnectedFlag) {
+            ThemeGuardService.start(appContext)
+        }
+    }
+
     internal fun setServiceConnected(context: Context, connected: Boolean) {
         serviceConnectedFlag = connected
         refresh(context)
         if (connected) {
-            onGuardEvent?.invoke("[guard] Theme Guard connected — intercepting CHECK_TIME_UP")
+            onGuardEvent?.invoke("[guard] Theme Guard active (silent foreground service) — intercepting CHECK_TIME_UP")
         } else {
-            onGuardEvent?.invoke("[guard] Theme Guard disconnected")
+            onGuardEvent?.invoke("[guard] Theme Guard stopped")
         }
     }
 
@@ -99,19 +120,81 @@ object ThemeGuardState {
         refresh(appContext)
     }
 
-    suspend fun setEnabledViaShizuku(
+    suspend fun setEnabled(
         context: Context,
         shizuku: ShizukuBridge,
         enable: Boolean
     ): ThemeGuardToggleResult = withContext(Dispatchers.IO) {
         val appContext = context.applicationContext
-        if (shizuku.state.value !is ShizukuState.Connected) {
-            return@withContext ThemeGuardToggleResult(
-                isSuccess = false,
-                fallbackToSettings = true,
-                message = "Shizuku offline — opening Accessibility Settings"
+        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+
+        if (enable) {
+            prefs.edit().putBoolean(KEY_GUARD_ENABLED, true).apply()
+            val started = ThemeGuardService.start(appContext)
+
+            if (shizuku.state.value is ShizukuState.Connected) {
+                // Quietly whitelist Aether against Doze / background restrictions to reduce OS kills.
+                shizuku.exec("dumpsys", "deviceidle", "whitelist", "+${appContext.packageName}")
+                shizuku.exec("cmd", "appops", "set", appContext.packageName, "RUN_ANY_IN_BACKGROUND", "allow")
+                cleanupLegacyAccessibilityEntry(appContext, shizuku)
+            }
+
+            repeat(12) {
+                if (refresh(appContext).isActive) return@repeat
+                delay(100L)
+            }
+
+            val finalSnap = refresh(appContext)
+            if (finalSnap.isActive) {
+                onGuardEvent?.invoke("[guard] Theme Guard enabled (no Accessibility Service)")
+                ThemeGuardToggleResult(
+                    isSuccess = true,
+                    fallbackToSettings = false,
+                    message = "Theme Guard active (banking-app safe)"
+                )
+            } else if (!started) {
+                onGuardEvent?.invoke("[guard] Foreground service start blocked by OS — check Autostart & Battery")
+                ThemeGuardToggleResult(
+                    isSuccess = false,
+                    fallbackToSettings = true,
+                    message = "Allow Background Autostart & No restrictions for Aether"
+                )
+            } else {
+                onGuardEvent?.invoke("[guard] Theme Guard did not stay active — check Battery settings")
+                ThemeGuardToggleResult(
+                    isSuccess = false,
+                    fallbackToSettings = true,
+                    message = "Check Background Autostart & Battery restrictions"
+                )
+            }
+        } else {
+            prefs.edit().putBoolean(KEY_GUARD_ENABLED, false).apply()
+            ThemeGuardService.stop(appContext)
+
+            if (shizuku.state.value is ShizukuState.Connected) {
+                cleanupLegacyAccessibilityEntry(appContext, shizuku)
+            }
+
+            repeat(10) {
+                if (!refresh(appContext).isActive) return@repeat
+                delay(80L)
+            }
+
+            refresh(appContext)
+            ThemeGuardToggleResult(
+                isSuccess = true,
+                fallbackToSettings = false,
+                message = "Theme Guard turned off"
             )
         }
+    }
+
+    suspend fun cleanupLegacyAccessibilityEntry(
+        context: Context,
+        shizuku: ShizukuBridge
+    ): Boolean = withContext(Dispatchers.IO) {
+        val appContext = context.applicationContext
+        if (shizuku.state.value !is ShizukuState.Connected) return@withContext false
 
         val expected = ComponentName(appContext, ThemeGuardService::class.java)
         val fullComponent = expected.flattenToString()
@@ -123,28 +206,6 @@ object ThemeGuardState {
                 ComponentName.unflattenFromString(entry) == expected ||
                 (entry.contains(appContext.packageName) &&
                     entry.contains(ThemeGuardService::class.java.simpleName))
-        }
-
-        fun isBlocked(res: ShellResult): Boolean {
-            if (!res.isSuccess) return true
-            val combined = "${res.stdout}\n${res.stderr}"
-            return combined.contains("SecurityException", ignoreCase = true) ||
-                combined.contains("Permission denial", ignoreCase = true) ||
-                combined.contains("WRITE_SECURE_SETTINGS", ignoreCase = true)
-        }
-
-        suspend fun writeEnabledServices(entries: List<String>): ShellResult {
-            return if (entries.isEmpty()) {
-                shizuku.exec("settings", "delete", "secure", "enabled_accessibility_services")
-            } else {
-                shizuku.exec(
-                    "settings",
-                    "put",
-                    "secure",
-                    "enabled_accessibility_services",
-                    entries.joinToString(":")
-                )
-            }
         }
 
         val readRes = shizuku.exec("settings", "get", "secure", "enabled_accessibility_services")
@@ -163,106 +224,30 @@ object ThemeGuardState {
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
-        val hadAether = existingEntries.any { isAetherEntry(it) }
+        if (existingEntries.none { isAetherEntry(it) }) return@withContext false
+
         val otherEntries = existingEntries.filterNot { isAetherEntry(it) }
-
-        if (enable) {
-            // If already registered in Settings but unbound by OS, remove briefly to force a clean rebind.
-            if (hadAether && !serviceConnectedFlag) {
-                val clearRes = writeEnabledServices(otherEntries)
-                if (isBlocked(clearRes)) {
-                    onGuardEvent?.invoke("[guard] Shizuku WRITE_SECURE_SETTINGS blocked — enable USB debugging (Security settings)")
-                    return@withContext ThemeGuardToggleResult(
-                        isSuccess = false,
-                        fallbackToSettings = true,
-                        message = "Enable USB debugging (Security settings) for 1-tap — opening Accessibility"
-                    )
-                }
-                delay(250L)
-            }
-
-            val putRes = writeEnabledServices(otherEntries + fullComponent)
-            if (isBlocked(putRes)) {
-                onGuardEvent?.invoke("[guard] Shizuku WRITE_SECURE_SETTINGS blocked — enable USB debugging (Security settings)")
-                return@withContext ThemeGuardToggleResult(
-                    isSuccess = false,
-                    fallbackToSettings = true,
-                    message = "Enable USB debugging (Security settings) for 1-tap — opening Accessibility"
-                )
-            }
-
-            val flagRes = shizuku.exec("settings", "put", "secure", "accessibility_enabled", "1")
-            if (isBlocked(flagRes)) {
-                onGuardEvent?.invoke("[guard] Shizuku accessibility_enabled blocked — falling back to Settings")
-                return@withContext ThemeGuardToggleResult(
-                    isSuccess = false,
-                    fallbackToSettings = true,
-                    message = "Blocked by HyperOS Security — opening Accessibility Settings"
-                )
-            }
-
-            // Quietly whitelist Aether against Doze / background restrictions to reduce OS kills.
-            shizuku.exec("dumpsys", "deviceidle", "whitelist", "+${appContext.packageName}")
-            shizuku.exec("cmd", "appops", "set", appContext.packageName, "RUN_ANY_IN_BACKGROUND", "allow")
-
-            repeat(12) {
-                if (refresh(appContext).isActive) return@repeat
-                delay(120L)
-            }
-
-            val finalSnap = refresh(appContext)
-            if (finalSnap.isActive) {
-                onGuardEvent?.invoke("[guard] Enabled via Shizuku (10s countdown bypassed)")
-                ThemeGuardToggleResult(
-                    isSuccess = true,
-                    fallbackToSettings = false,
-                    message = "Theme Guard active (10s countdown bypassed)"
-                )
-            } else if (finalSnap.isEnabledInSettings) {
-                onGuardEvent?.invoke("[guard] Registered via Shizuku — awaiting OS bind")
-                ThemeGuardToggleResult(
-                    isSuccess = true,
-                    fallbackToSettings = false,
-                    message = "Theme Guard enabled via Shizuku"
-                )
-            } else {
-                onGuardEvent?.invoke("[guard] Shizuku toggle did not stick — opening Accessibility Settings")
-                ThemeGuardToggleResult(
-                    isSuccess = false,
-                    fallbackToSettings = true,
-                    message = "Could not bind via Shizuku — opening Accessibility Settings"
-                )
-            }
+        val writeRes = if (otherEntries.isEmpty()) {
+            shizuku.exec("settings", "delete", "secure", "enabled_accessibility_services")
         } else {
-            val putRes = writeEnabledServices(otherEntries)
-            if (isBlocked(putRes)) {
-                onGuardEvent?.invoke("[guard] Shizuku disable blocked — opening Accessibility Settings")
-                return@withContext ThemeGuardToggleResult(
-                    isSuccess = false,
-                    fallbackToSettings = true,
-                    message = "Blocked by HyperOS Security — opening Accessibility Settings"
-                )
-            }
-            if (otherEntries.isEmpty()) {
-                shizuku.exec("settings", "put", "secure", "accessibility_enabled", "0")
-            }
-
-            repeat(10) {
-                if (!refresh(appContext).isActive) return@repeat
-                delay(100L)
-            }
-
-            refresh(appContext)
-            onGuardEvent?.invoke("[guard] Disabled via Shizuku")
-            ThemeGuardToggleResult(
-                isSuccess = true,
-                fallbackToSettings = false,
-                message = "Theme Guard turned off"
+            shizuku.exec(
+                "settings",
+                "put",
+                "secure",
+                "enabled_accessibility_services",
+                otherEntries.joinToString(":")
             )
         }
+        if (writeRes.isSuccess && otherEntries.isEmpty()) {
+            shizuku.exec("settings", "put", "secure", "accessibility_enabled", "0")
+        }
+        if (writeRes.isSuccess) {
+            onGuardEvent?.invoke("[guard] Removed legacy Accessibility entry (banking-app safe)")
+        }
+        writeRes.isSuccess
     }
 
-    fun isAccessibilityEnabled(context: Context): Boolean {
+    private fun hasLegacyAccessibilityEntry(context: Context): Boolean {
         val appContext = context.applicationContext
         val expected = ComponentName(appContext, ThemeGuardService::class.java)
         val expectedFull = expected.flattenToString()
@@ -282,11 +267,31 @@ object ThemeGuardState {
         }.getOrDefault(false)
     }
 
-    fun openAccessibilitySettings(context: Context) {
-        val intent = Intent(Settings.ACTION_ACCESSIBILITY_SETTINGS).apply {
-            addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    fun openNotificationChannelSettings(context: Context) {
+        val appContext = context.applicationContext
+        val pkg = appContext.packageName
+        ThemeGuardService.ensureNotificationChannel(appContext)
+
+        val candidates = listOf(
+            Intent(Settings.ACTION_CHANNEL_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+                putExtra(Settings.EXTRA_CHANNEL_ID, ThemeGuardService.CHANNEL_ID)
+            },
+            Intent(Settings.ACTION_APP_NOTIFICATION_SETTINGS).apply {
+                putExtra(Settings.EXTRA_APP_PACKAGE, pkg)
+            },
+            Intent(
+                Settings.ACTION_APPLICATION_DETAILS_SETTINGS,
+                Uri.fromParts("package", pkg, null)
+            )
+        )
+
+        for (candidate in candidates) {
+            val intent = candidate.apply { addFlags(Intent.FLAG_ACTIVITY_NEW_TASK) }
+            if (runCatching { appContext.startActivity(intent); true }.getOrDefault(false)) {
+                return
+            }
         }
-        runCatching { context.startActivity(intent) }
     }
 
     fun openAppBatterySettings(context: Context) {

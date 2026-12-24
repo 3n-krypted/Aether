@@ -188,8 +188,11 @@ class ThemeRepository(
         updateConfig { it.copy(createApplyMeClone = enabled) }
     }
 
-    suspend fun setThemeGuardEnabledViaShizuku(enabled: Boolean): ThemeGuardToggleResult =
-        ThemeGuardState.setEnabledViaShizuku(appContext, shizuku, enabled)
+    suspend fun setThemeGuardEnabled(enabled: Boolean): ThemeGuardToggleResult =
+        ThemeGuardState.setEnabled(appContext, shizuku, enabled)
+
+    suspend fun cleanupLegacyAccessibilityGuard(): Boolean =
+        ThemeGuardState.cleanupLegacyAccessibilityEntry(appContext, shizuku)
 
     fun createStudioWorkDir(tag: String): File {
         val root = File(appContext.cacheDir, "mtz_studio_work")

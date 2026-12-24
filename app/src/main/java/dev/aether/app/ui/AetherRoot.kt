@@ -158,6 +158,12 @@ fun AetherRoot(
         container.updater.checkForUpdates(manual = false)
     }
 
+    LaunchedEffect(shizukuState) {
+        if (shizukuState is ShizukuState.Connected) {
+            container.themes.cleanupLegacyAccessibilityGuard()
+        }
+    }
+
     val hasAvailableUpdate = updateState is UpdateUiState.Available ||
         updateState is UpdateUiState.Downloading ||
         updateState is UpdateUiState.Verifying ||

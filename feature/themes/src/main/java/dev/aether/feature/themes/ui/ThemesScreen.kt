@@ -123,9 +123,11 @@ fun ThemesScreen(
     val guardState by ThemeGuardState.state.collectAsStateWithLifecycle()
 
     DisposableEffect(lifecycleOwner) {
+        ThemeGuardState.ensureRunningIfEnabled(context)
         ThemeGuardState.refresh(context)
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
+                ThemeGuardState.ensureRunningIfEnabled(context)
                 ThemeGuardState.refresh(context)
             }
         }
@@ -142,24 +144,20 @@ fun ThemesScreen(
 
     val handleToggleGuard: (Boolean) -> Unit = { enable ->
         if (!isGuardToggling) {
-            if (shizukuTone != ShizukuPillTone.Connected) {
-                ThemeGuardState.openAccessibilitySettings(context)
-            } else {
-                scope.launch {
-                    isGuardToggling = true
-                    val res = repository.setThemeGuardEnabledViaShizuku(enable)
-                    isGuardToggling = false
-                    if (res.isSuccess) {
-                        haptics.confirm()
-                        onBanner(
-                            res.message,
-                            if (enable) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
-                        )
-                    } else {
-                        onBanner(res.message, AetherBannerTone.INFO)
-                        if (res.fallbackToSettings) {
-                            ThemeGuardState.openAccessibilitySettings(context)
-                        }
+            scope.launch {
+                isGuardToggling = true
+                val res = repository.setThemeGuardEnabled(enable)
+                isGuardToggling = false
+                if (res.isSuccess) {
+                    haptics.confirm()
+                    onBanner(
+                        res.message,
+                        if (enable) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
+                    )
+                } else {
+                    onBanner(res.message, AetherBannerTone.INFO)
+                    if (res.fallbackToSettings) {
+                        ThemeGuardState.openAppBatterySettings(context)
                     }
                 }
             }
@@ -313,7 +311,6 @@ fun ThemesScreen(
 
             if (!guardState.isActive && themes.isNotEmpty() && !selectionMode) {
                 item(key = "theme_guard_banner") {
-                    val shizukuReady = shizukuTone == ShizukuPillTone.Connected
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -343,15 +340,10 @@ fun ThemesScreen(
                                 )
                             )
                             BasicText(
-                                text = when {
-                                    guardState.isPausedBySystem && shizukuReady ->
-                                        "Tap to instantly rebind Theme Guard via Shizuku"
-                                    guardState.isPausedBySystem ->
-                                        "Re-toggle Aether Theme Guard & set Battery to No restrictions"
-                                    shizukuReady ->
-                                        "1-tap activation via Shizuku (skips Xiaomi 10s countdown)"
-                                    else ->
-                                        "Enable Aether Theme Guard in Accessibility to prevent HyperOS revert"
+                                text = if (guardState.isPausedBySystem) {
+                                    "Tap to restart Guard & keep Battery set to No restrictions"
+                                } else {
+                                    "Tap to start silent background Guard (no Accessibility needed)"
                                 },
                                 style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
                             )
@@ -547,7 +539,7 @@ fun ThemesScreen(
             onToggleGuard = handleToggleGuard,
             onOpenGuardSettings = {
                 showConsoleSheet = false
-                ThemeGuardState.openAccessibilitySettings(context)
+                ThemeGuardState.openNotificationChannelSettings(context)
             },
             onOpenBatterySettings = {
                 showConsoleSheet = false
