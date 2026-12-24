@@ -12,8 +12,6 @@ permissions:
 jobs:
   build-and-release:
     runs-on: ubuntu-latest
-    env:
-      TEMP_KEYSTORE_PATH: ${{ runner.temp }}/aether-release.keystore
 
     steps:
       - name: Checkout repository
@@ -35,6 +33,7 @@ jobs:
 
       - name: Decode release keystore
         env:
+          TEMP_KEYSTORE_PATH: ${{ runner.temp }}/aether-release.keystore
           RELEASE_KEYSTORE_BASE64: ${{ secrets.RELEASE_KEYSTORE_BASE64 }}
           RELEASE_KEYSTORE_PASSWORD: ${{ secrets.RELEASE_KEYSTORE_PASSWORD }}
           RELEASE_KEY_ALIAS: ${{ secrets.RELEASE_KEY_ALIAS }}
@@ -60,6 +59,8 @@ jobs:
 
       - name: Clean up temporary keystore
         if: always()
+        env:
+          TEMP_KEYSTORE_PATH: ${{ runner.temp }}/aether-release.keystore
         run: rm -f "$TEMP_KEYSTORE_PATH"
 
       - name: Package APK and SHA-256 checksum
