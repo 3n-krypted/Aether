@@ -35,6 +35,7 @@ import dev.aether.feature.widgets.schema.WidgetPreset
 import java.io.File
 import java.util.Locale
 import java.util.concurrent.ConcurrentHashMap
+import kotlin.math.abs
 import kotlin.math.cos
 import kotlin.math.max
 import kotlin.math.min
@@ -751,47 +752,19 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         if (resolved.isEmpty()) return
 
         val baseColor = parseColor(layer.color, Color.WHITE)
-        val lum = colorLuminance(baseColor)
-        val isAccentText = isAccentColor(baseColor)
-        val isDarkButtonGlyph = lum < 0.16f && !isAccentText
-        val isSecondaryText = !isAccentText && !isDarkButtonGlyph && (lum < 0.72f || layer.alpha < 0.85f)
+        val hasFill = Color.alpha(baseColor) > 0 && layer.alpha > 0.004f
+        val strokeBaseColor = parseOptionalColor(layer.strokeColor)
+        val hasStroke = strokeBaseColor != null &&
+            Color.alpha(strokeBaseColor) > 0 &&
+            layer.strokeWidth > 0f &&
+            layer.alpha > 0.004f
+        if (!hasFill && !hasStroke) return
 
         val textOpacity = styleOverride.textOpacity.coerceIn(0.15f, 1f)
         val secondaryDim = styleOverride.secondaryTextDim.coerceIn(0.30f, 1f)
-
-        val finalColor = when {
-            isDarkButtonGlyph -> applyAlpha(baseColor, layer.alpha)
-            isAccentText -> {
-                val accentCol = maybeApplyAccent(baseColor, accentOverride)
-                applyAlpha(accentCol, layer.alpha * textOpacity)
-            }
-            textColorOverride != null -> {
-                val baseAlphaFactor = if (isSecondaryText) {
-                    (lum / 0.95f).coerceIn(0.45f, 0.76f) * secondaryDim
-                } else {
-                    1f
-                }
-                val replaced = Color.argb(
-                    Color.alpha(baseColor),
-                    Color.red(textColorOverride),
-                    Color.green(textColorOverride),
-                    Color.blue(textColorOverride)
-                )
-                applyAlpha(replaced, layer.alpha * baseAlphaFactor * textOpacity)
-            }
-            else -> {
-                val contrastColor = applyTextContrast(baseColor, styleOverride.textContrast)
-                val factor = if (isSecondaryText) layer.alpha * secondaryDim * textOpacity else layer.alpha * textOpacity
-                applyAlpha(contrastColor, factor)
-            }
-        }
-
-        val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
-            color = finalColor
-            textSize = layer.fontSize.coerceAtLeast(4f)
-            letterSpacing = (layer.letterSpacing + styleOverride.letterSpacingDelta).coerceIn(-0.15f, 0.45f)
-            typeface = resolveTypeface(bundleDir, layer.font, layer.fontWeight, styleOverride)
-        }
+        val resolvedSize = layer.fontSize.coerceAtLeast(4f)
+        val resolvedLetterSpacing = (layer.letterSpacing + styleOverride.letterSpacingDelta).coerceIn(-0.15f, 0.45f)
+        val resolvedTypeface = resolveTypeface(bundleDir, layer.font, layer.fontWeight, styleOverride)
 
         val effectiveShadow = when (styleOverride.textShadowPreset) {
             WidgetTextShadowPreset.DEFAULT -> layer.shadow
@@ -799,29 +772,126 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             WidgetTextShadowPreset.SOFT -> ShadowSpec(radius = 10f, dx = 0f, dy = 2f, color = "#88000000")
             WidgetTextShadowPreset.CRISP -> ShadowSpec(radius = 3.5f, dx = 0f, dy = 1.5f, color = "#CC000000")
         }
-        applyShadow(textPaint, effectiveShadow)
 
         val alignment = when (layer.align.lowercase(Locale.US)) {
             "center" -> Layout.Alignment.ALIGN_CENTER
             "right" -> Layout.Alignment.ALIGN_OPPOSITE
             else -> Layout.Alignment.ALIGN_NORMAL
         }
-
         val layoutWidth = layer.width.roundToInt().coerceAtLeast(1)
-        val staticLayout = StaticLayout.Builder
-            .obtain(resolved, 0, resolved.length, textPaint, layoutWidth)
-            .setAlignment(alignment)
-            .setIncludePad(false)
-            .setEllipsize(TextUtils.TruncateAt.END)
-            .setLineSpacing(0f, layer.lineSpacingMultiplier.coerceAtLeast(0.5f))
-            .setMaxLines(layer.maxLines.coerceAtLeast(1))
-            .build()
+        val lineMult = layer.lineSpacingMultiplier.coerceAtLeast(0.5f)
+        val maxLines = layer.maxLines.coerceAtLeast(1)
 
+        val strokeLayout = if (hasStroke && strokeBaseColor != null) {
+            val isAccentStroke = isAccentColor(strokeBaseColor)
+            val finalStrokeColor = when {
+                isAccentStroke -> {
+                    val accentCol = maybeApplyAccent(strokeBaseColor, accentOverride)
+                    applyAlpha(accentCol, layer.alpha * textOpacity)
+                }
+                textColorOverride != null && !hasFill -> {
+                    val replaced = Color.argb(
+                        Color.alpha(strokeBaseColor),
+                        Color.red(textColorOverride),
+                        Color.green(textColorOverride),
+                        Color.blue(textColorOverride)
+                    )
+                    applyAlpha(replaced, layer.alpha * textOpacity)
+                }
+                else -> applyAlpha(strokeBaseColor, layer.alpha * textOpacity)
+            }
+            val strokePaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = layer.strokeWidth.coerceAtLeast(0.5f)
+                strokeJoin = Paint.Join.ROUND
+                strokeCap = Paint.Cap.ROUND
+                color = finalStrokeColor
+                textSize = resolvedSize
+                letterSpacing = resolvedLetterSpacing
+                typeface = resolvedTypeface
+            }
+            applyShadow(strokePaint, effectiveShadow)
+            StaticLayout.Builder
+                .obtain(resolved, 0, resolved.length, strokePaint, layoutWidth)
+                .setAlignment(alignment)
+                .setIncludePad(false)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .setLineSpacing(0f, lineMult)
+                .setMaxLines(maxLines)
+                .build()
+        } else {
+            null
+        }
+
+        val fillLayout = if (hasFill) {
+            val lum = colorLuminance(baseColor)
+            val isAccentText = isAccentColor(baseColor)
+            val isDarkButtonGlyph = lum < 0.16f && !isAccentText
+            val isSecondaryText = !isAccentText && !isDarkButtonGlyph && (lum < 0.72f || layer.alpha < 0.85f)
+
+            val finalColor = when {
+                isDarkButtonGlyph -> applyAlpha(baseColor, layer.alpha)
+                isAccentText -> {
+                    val accentCol = maybeApplyAccent(baseColor, accentOverride)
+                    applyAlpha(accentCol, layer.alpha * textOpacity)
+                }
+                textColorOverride != null -> {
+                    val baseAlphaFactor = if (isSecondaryText) {
+                        (lum / 0.95f).coerceIn(0.45f, 0.76f) * secondaryDim
+                    } else {
+                        1f
+                    }
+                    val replaced = Color.argb(
+                        Color.alpha(baseColor),
+                        Color.red(textColorOverride),
+                        Color.green(textColorOverride),
+                        Color.blue(textColorOverride)
+                    )
+                    applyAlpha(replaced, layer.alpha * baseAlphaFactor * textOpacity)
+                }
+                else -> {
+                    val contrastColor = applyTextContrast(baseColor, styleOverride.textContrast)
+                    val factor = if (isSecondaryText) layer.alpha * secondaryDim * textOpacity else layer.alpha * textOpacity
+                    applyAlpha(contrastColor, factor)
+                }
+            }
+
+            val fillPaint = TextPaint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                style = Paint.Style.FILL
+                color = finalColor
+                textSize = resolvedSize
+                letterSpacing = resolvedLetterSpacing
+                typeface = resolvedTypeface
+            }
+            if (strokeLayout == null) {
+                applyShadow(fillPaint, effectiveShadow)
+            }
+            StaticLayout.Builder
+                .obtain(resolved, 0, resolved.length, fillPaint, layoutWidth)
+                .setAlignment(alignment)
+                .setIncludePad(false)
+                .setEllipsize(TextUtils.TruncateAt.END)
+                .setLineSpacing(0f, lineMult)
+                .setMaxLines(maxLines)
+                .build()
+        } else {
+            null
+        }
+
+        val layoutHeight = (fillLayout ?: strokeLayout ?: return).height
         val dy = when (layer.verticalAlign.lowercase(Locale.US)) {
-            "center" -> ((layer.height - staticLayout.height) * 0.5f).coerceAtLeast(0f)
-            "bottom" -> (layer.height - staticLayout.height).coerceAtLeast(0f)
+            "center" -> ((layer.height - layoutHeight) * 0.5f).coerceAtLeast(0f)
+            "bottom" -> (layer.height - layoutHeight).coerceAtLeast(0f)
             else -> 0f
         }
+
+        val strokePad = if (hasStroke) (layer.strokeWidth * 0.75f + 2f) else 0f
+        val shadowPad = if (effectiveShadow != null && effectiveShadow.radius > 0f) {
+            effectiveShadow.radius + max(abs(effectiveShadow.dx), abs(effectiveShadow.dy)) + 2f
+        } else {
+            0f
+        }
+        val clipPad = max(strokePad, shadowPad)
 
         val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot)
         canvas.save()
@@ -831,8 +901,14 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             canvas.rotate(rotDeg, px, py)
         }
         canvas.translate(layer.x, layer.y + dy)
-        canvas.clipRect(0f, -dy, layer.width, layer.height.coerceAtLeast(staticLayout.height.toFloat()))
-        staticLayout.draw(canvas)
+        canvas.clipRect(
+            -clipPad,
+            -dy - clipPad,
+            layer.width + clipPad,
+            layer.height.coerceAtLeast(layoutHeight.toFloat()) + clipPad
+        )
+        strokeLayout?.draw(canvas)
+        fillLayout?.draw(canvas)
         canvas.restore()
     }
 

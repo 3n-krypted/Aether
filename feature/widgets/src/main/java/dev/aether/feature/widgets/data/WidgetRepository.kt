@@ -7,6 +7,8 @@ import android.appwidget.AppWidgetManager
 import android.content.ContentValues
 import android.content.Context
 import android.content.Intent
+import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Typeface
 import android.net.Uri
 import android.os.Bundle
@@ -47,6 +49,8 @@ import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
 import java.util.zip.ZipOutputStream
+import kotlin.math.max
+import kotlin.math.roundToInt
 
 sealed interface PinWidgetResult {
     data class Requested(val slot: WidgetSlot) : PinWidgetResult
@@ -237,6 +241,155 @@ class WidgetRepository(
                 Result.failure(t)
             }
         }
+
+    suspend fun createNewBundle(preset: WidgetPreset): Result<WidgetBundleRecord> =
+        withContext(Dispatchers.IO) {
+            val id = UUID.randomUUID().toString()
+            val bundleDir = File(directories.widgets, id)
+            try {
+                bundleDir.mkdirs()
+                val cleanName = preset.name.trim().ifBlank { "Untitled Widget" }
+                val finalPreset = preset.copy(
+                    schemaVersion = 2,
+                    id = preset.id.trim().ifBlank { id.take(8) },
+                    name = cleanName
+                )
+                val formatted = PresetJson.prettySerializer.encodeToString(finalPreset)
+                File(bundleDir, "preset.json").writeText(formatted, Charsets.UTF_8)
+
+                val record = WidgetBundleRecord(
+                    id = id,
+                    name = cleanName,
+                    author = finalPreset.author,
+                    bundleDirPath = bundleDir.absolutePath,
+                    canvasWidth = finalPreset.canvas.width,
+                    canvasHeight = finalPreset.canvas.height,
+                    addedAtEpochMs = System.currentTimeMillis()
+                )
+                updateBundles { listOf(record) + it }
+                Result.success(record)
+            } catch (t: Throwable) {
+                bundleDir.deleteRecursively()
+                Result.failure(t)
+            }
+        }
+
+    suspend fun importBundleImageAsset(
+        bundleId: String,
+        uri: Uri
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val current = bundles.first()
+            val target = current.firstOrNull { it.id == bundleId }
+                ?: error("Widget not found")
+
+            val decoded = decodeDownscaledImageFromUri(uri, MAX_IMAGE_ASSET_DIM_PX)
+                ?: error("Could not decode selected image")
+
+            val assetsDir = File(target.bundleDirPath, "assets").apply { mkdirs() }
+            val fileName = "img_${System.currentTimeMillis()}.png"
+            val destFile = File(assetsDir, fileName)
+            try {
+                FileOutputStream(destFile).use { out ->
+                    if (!decoded.compress(Bitmap.CompressFormat.PNG, 100, out)) {
+                        error("Could not encode image asset")
+                    }
+                    out.flush()
+                }
+            } finally {
+                if (!decoded.isRecycled) decoded.recycle()
+            }
+
+            "assets/$fileName"
+        }
+    }
+
+    suspend fun importBundleFontAsset(
+        bundleId: String,
+        uri: Uri
+    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+        runCatching {
+            val current = bundles.first()
+            val target = current.firstOrNull { it.id == bundleId }
+                ?: error("Widget not found")
+
+            val displayName = queryDisplayName(uri) ?: "Custom Font"
+            val ext = displayName.substringAfterLast('.', "ttf").lowercase().let {
+                if (it == "otf" || it == "ttf") it else "ttf"
+            }
+            val cleanName = displayName.substringBeforeLast('.').ifBlank { "Custom Font" }
+            val safeSlug = cleanName.lowercase()
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .take(28)
+                .ifBlank { "font" }
+
+            val fontsDir = File(target.bundleDirPath, "fonts").apply { mkdirs() }
+            val fileName = "${safeSlug}_${System.currentTimeMillis()}.$ext"
+            val destFile = File(fontsDir, fileName)
+            val tmpFile = File(fontsDir, "${UUID.randomUUID()}.tmp")
+
+            appContext.contentResolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tmpFile).use { output ->
+                    input.copyTo(output, bufferSize = 16 * 1024)
+                }
+            } ?: error("Cannot read selected font file")
+
+            if (tmpFile.length() <= 0L || tmpFile.length() > MAX_FONT_BYTES) {
+                tmpFile.delete()
+                error("Invalid font file size")
+            }
+
+            if (!tmpFile.renameTo(destFile)) {
+                tmpFile.copyTo(destFile, overwrite = true)
+                tmpFile.delete()
+            }
+
+            val loaded = runCatching { Typeface.createFromFile(destFile) }.getOrNull()
+            if (loaded == null) {
+                destFile.delete()
+                error("Unsupported font file. Pick a valid .ttf or .otf font.")
+            }
+
+            "fonts/$fileName" to cleanName
+        }
+    }
+
+    private fun decodeDownscaledImageFromUri(uri: Uri, maxDimPx: Int): Bitmap? {
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        appContext.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        } ?: return null
+
+        val srcW = bounds.outWidth
+        val srcH = bounds.outHeight
+        if (srcW <= 0 || srcH <= 0) return null
+
+        var sample = 1
+        while (max(srcW, srcH) / (sample * 2) >= maxDimPx) {
+            sample *= 2
+        }
+
+        val decodeOpts = BitmapFactory.Options().apply {
+            inSampleSize = sample
+            inPreferredConfig = Bitmap.Config.ARGB_8888
+        }
+        val sampled = appContext.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, decodeOpts)
+        } ?: return null
+
+        val longEdge = max(sampled.width, sampled.height)
+        if (longEdge <= maxDimPx) return sampled
+
+        val scale = maxDimPx.toFloat() / longEdge.toFloat()
+        val dstW = (sampled.width * scale).roundToInt().coerceAtLeast(1)
+        val dstH = (sampled.height * scale).roundToInt().coerceAtLeast(1)
+        val scaled = Bitmap.createScaledBitmap(sampled, dstW, dstH, true)
+        if (scaled !== sampled && !sampled.isRecycled) {
+            sampled.recycle()
+        }
+        return scaled
+    }
 
     suspend fun updateBundlePresetJson(
         bundleId: String,
@@ -959,6 +1112,7 @@ class WidgetRepository(
     companion object {
         private const val MAX_IMPORT_BYTES = 40 * 1024 * 1024
         private const val MAX_FONT_BYTES = 12 * 1024 * 1024
+        private const val MAX_IMAGE_ASSET_DIM_PX = 1024
         private const val PENDING_PIN_TTL_MS = 45_000L
         private var cachedEngine: Pair<TokenResolver, WidgetCanvasRenderer>? = null
 

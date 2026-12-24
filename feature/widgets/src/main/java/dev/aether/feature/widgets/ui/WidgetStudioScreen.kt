@@ -64,10 +64,14 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.automirrored.rounded.Redo
+import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
-import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.GridOn
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -131,8 +135,11 @@ import dev.aether.feature.widgets.model.WidgetSurfacePreset
 import dev.aether.feature.widgets.model.WidgetTapOverride
 import dev.aether.feature.widgets.model.WidgetTextCasePreset
 import dev.aether.feature.widgets.model.WidgetTextShadowPreset
+import dev.aether.feature.widgets.schema.ImageLayer
 import dev.aether.feature.widgets.schema.PresetDecodeReport
+import dev.aether.feature.widgets.schema.TextLayer
 import dev.aether.feature.widgets.schema.PresetJson
+import dev.aether.feature.widgets.schema.WidgetPreset
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.withTimeoutOrNull
@@ -145,10 +152,22 @@ import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.roundToInt
 
+private enum class StudioMode(val label: String) {
+    QUICK_STYLE("Quick Style"),
+    BUILD("Build")
+}
+
 private enum class StudioTab(val label: String) {
     STYLE("Style"),
     TYPE("Type"),
     LAYOUT("Layout")
+}
+
+private enum class BuilderTab(val label: String) {
+    LAYERS("Layers"),
+    EDIT("Edit"),
+    POSITION("Position"),
+    TOUCH("Touch")
 }
 
 private val CURATED_ACCENTS = listOf(
@@ -221,7 +240,15 @@ fun WidgetStudioScreen(
     var draftOverride by remember(bundle.id) { mutableStateOf(cachedOverride) }
     var initializedFromStore by remember(bundle.id) { mutableStateOf(cachedConfig != null) }
 
+    val autoOpenBuild = remember(bundle.id) {
+        bundle.author.equals("Aether Studio", ignoreCase = true) &&
+            (System.currentTimeMillis() - bundle.addedAtEpochMs) in 0L..15_000L
+    }
+    var studioMode by remember(bundle.id) {
+        mutableStateOf(if (autoOpenBuild) StudioMode.BUILD else StudioMode.QUICK_STYLE)
+    }
     var activeTab by remember(bundle.id) { mutableStateOf(StudioTab.STYLE) }
+    var activeBuilderTab by remember(bundle.id) { mutableStateOf(BuilderTab.LAYERS) }
     var selectedPinSlot by remember(bundle.id) { mutableStateOf(recommendedSlot) }
     var displayName by remember(bundle.id, bundle.name) { mutableStateOf(bundle.name) }
 
@@ -234,40 +261,31 @@ fun WidgetStudioScreen(
     var showJsonEditor by remember { mutableStateOf(false) }
     var jsonDraft by remember(bundle.id) { mutableStateOf("") }
     var jsonBaseline by remember(bundle.id) { mutableStateOf("") }
-    var renameDraft by remember(bundle.id) { mutableStateOf(bundle.name) }
-
-    var showAccentHexInput by remember { mutableStateOf(false) }
-    var accentHexText by remember(bundle.id) { mutableStateOf(cachedOverride.accentHex ?: "#FF6A2B") }
-
-    var showSurfaceHexInput by remember { mutableStateOf(false) }
-    var surfaceHexText by remember(bundle.id) { mutableStateOf(cachedOverride.surfaceTintHex ?: "#161B22") }
-
-    var showTextHexInput by remember { mutableStateOf(false) }
-    var textHexText by remember(bundle.id) { mutableStateOf(cachedOverride.textColorHex ?: "#E1E0DC") }
-
-    var showBorderHexInput by remember { mutableStateOf(false) }
-    var borderHexText by remember(bundle.id) { mutableStateOf(cachedOverride.borderColorHex ?: "#E1E0DC") }
 
     LaunchedEffect(bundle.id, configOrNull) {
         val loadedConfig = configOrNull ?: return@LaunchedEffect
         if (!initializedFromStore) {
             val stored = loadedConfig.styleOverrides[bundle.id] ?: WidgetStyleOverride()
             draftOverride = stored
-            accentHexText = stored.accentHex ?: "#FF6A2B"
-            surfaceHexText = stored.surfaceTintHex ?: "#161B22"
-            textHexText = stored.textColorHex ?: "#E1E0DC"
-            borderHexText = stored.borderColorHex ?: "#E1E0DC"
             initializedFromStore = true
         }
     }
 
-    var isDraggingStage by remember { mutableStateOf(false) }
-    var dragDeltaX by remember { mutableFloatStateOf(0f) }
-    var dragDeltaY by remember { mutableFloatStateOf(0f) }
-    var stageBoxSize by remember { mutableStateOf(IntSize.Zero) }
     var renderTick by remember { mutableLongStateOf(0L) }
 
-    val hasUnsavedChanges = initializedFromStore && draftOverride != savedOverride
+    var preset by remember(bundle.id) { mutableStateOf(repository.loadPreset(bundle)) }
+    val builderState = remember(bundle.id) {
+        WidgetBuilderState(
+            initialPreset = preset ?: WidgetPreset(
+                id = bundle.id,
+                name = bundle.name,
+                author = bundle.author
+            )
+        )
+    }
+
+    val styleDirty = initializedFromStore && draftOverride != savedOverride
+    val hasUnsavedChanges = styleDirty || builderState.isDirty
 
     var showDiscardStudio by remember(bundle.id) { mutableStateOf(false) }
     var showDiscardJson by remember(bundle.id) { mutableStateOf(false) }
@@ -288,9 +306,16 @@ fun WidgetStudioScreen(
 
     val openJsonEditor = {
         val raw = repository.readPresetJson(bundle).orEmpty()
-        val pretty = runCatching { PresetJson.prettyPrint(raw) }.getOrDefault(raw)
-        jsonDraft = pretty
-        jsonBaseline = pretty
+        val prettyBaseline = runCatching { PresetJson.prettyPrint(raw) }.getOrDefault(raw)
+        val draftSource = if (builderState.isDirty) {
+            runCatching {
+                PresetJson.prettySerializer.encodeToString(WidgetPreset.serializer(), builderState.preset)
+            }.getOrDefault(prettyBaseline)
+        } else {
+            prettyBaseline
+        }
+        jsonBaseline = prettyBaseline
+        jsonDraft = draftSource
         showOverflowSheet = false
         showJsonEditor = true
     }
@@ -369,12 +394,18 @@ fun WidgetStudioScreen(
 
     val slotAspect = (selectedPinSlot.defaultWidthDp.toFloat() / selectedPinSlot.defaultHeightDp.toFloat())
         .coerceIn(0.85f, 4.1f)
-    var preset by remember(bundle.id) { mutableStateOf(repository.loadPreset(bundle)) }
+    val buildAspect = (
+        builderState.preset.canvas.width.coerceAtLeast(1f) /
+            builderState.preset.canvas.height.coerceAtLeast(1f)
+        ).coerceIn(0.45f, 4.2f)
+    val activeQuickPreset = if (builderState.isDirty) builderState.preset else preset
     var previewBitmap by remember(bundle.id) { mutableStateOf<Bitmap?>(null) }
-    LaunchedEffect(bundle.id, preset, selectedPinSlot, draftOverride, config.toggleStates, renderTick, initializedFromStore) {
+    var buildPreviewBitmap by remember(bundle.id) { mutableStateOf<Bitmap?>(null) }
+    LaunchedEffect(bundle.id, studioMode, activeQuickPreset, selectedPinSlot, draftOverride, config.toggleStates, renderTick, initializedFromStore) {
+        if (studioMode != StudioMode.QUICK_STYLE) return@LaunchedEffect
         // Never draw with the placeholder style while the saved one is still loading
         if (!initializedFromStore) return@LaunchedEffect
-        val p = preset ?: return@LaunchedEffect
+        val p = activeQuickPreset ?: return@LaunchedEffect
         val next = withContext(Dispatchers.Default) {
             val targetW = 900
             val targetH = (targetW / slotAspect).roundToInt().coerceIn(220, 900)
@@ -389,12 +420,64 @@ fun WidgetStudioScreen(
                 useCachedSnapshot = true
             )
         }
-        val old = previewBitmap
         previewBitmap = next
-        old?.takeUnless { it.isRecycled }?.recycle()
     }
-    DisposableEffect(bundle.id) {
-        onDispose { previewBitmap?.takeUnless { it.isRecycled }?.recycle() }
+    LaunchedEffect(bundle.id, studioMode, builderState.preset, config.toggleStates, renderTick) {
+        if (studioMode != StudioMode.BUILD) return@LaunchedEffect
+        val p = builderState.preset
+        val next = withContext(Dispatchers.Default) {
+            val aspect = (p.canvas.width.coerceAtLeast(1f) / p.canvas.height.coerceAtLeast(1f))
+                .coerceIn(0.45f, 4.2f)
+            val targetW = 900
+            val targetH = (targetW / aspect).roundToInt().coerceIn(220, 900)
+            repository.renderer.render(
+                preset = p,
+                bundleDir = File(bundle.bundleDirPath),
+                targetWidthPx = targetW,
+                targetHeightPx = targetH,
+                toggleStates = config.toggleStates,
+                styleOverride = WidgetStyleOverride(),
+                fillTargetBounds = false,
+                useCachedSnapshot = true
+            )
+        }
+        buildPreviewBitmap = next
+    }
+
+    val imageAssetPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = repository.importBundleImageAsset(bundle.id, uri)
+                res.onSuccess { relPath ->
+                    builderState.updateSelectedLayer { layer ->
+                        if (layer is ImageLayer) layer.copy(src = relPath) else layer
+                    }
+                    onBanner("Image imported to widget", AetherBannerTone.SUCCESS)
+                }.onFailure { err ->
+                    onBanner(err.message ?: "Failed to import image", AetherBannerTone.ERROR)
+                }
+            }
+        }
+    }
+
+    val builderFontPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        if (uri != null) {
+            scope.launch {
+                val res = repository.importBundleFontAsset(bundle.id, uri)
+                res.onSuccess { (relPath, fontName) ->
+                    builderState.updateSelectedLayer { layer ->
+                        if (layer is TextLayer) layer.copy(font = relPath) else layer
+                    }
+                    onBanner("Applied font '$fontName' to text layer", AetherBannerTone.SUCCESS)
+                }.onFailure { err ->
+                    onBanner(err.message ?: "Failed to import font", AetherBannerTone.ERROR)
+                }
+            }
+        }
     }
 
     val fontPicker = rememberLauncherForActivityResult(
@@ -419,17 +502,113 @@ fun WidgetStudioScreen(
         }
     }
 
+    val saveAllPending: suspend (Boolean) -> Boolean = { showBanner ->
+        var ok = true
+        val hadPresetChanges = builderState.isDirty
+        val hadStyleChanges = initializedFromStore && draftOverride != savedOverride
+
+        if (hadPresetChanges) {
+            val serialized = runCatching {
+                PresetJson.prettySerializer.encodeToString(WidgetPreset.serializer(), builderState.preset)
+            }.onFailure { err ->
+                ok = false
+                onBanner(err.message ?: "Failed to serialize widget", AetherBannerTone.ERROR)
+            }.getOrNull()
+            if (serialized != null) {
+                val res = repository.updateBundlePresetJson(bundle.id, serialized)
+                res.onSuccess { (updatedRecord, _) ->
+                    val saved = repository.loadPreset(updatedRecord) ?: builderState.preset
+                    preset = saved
+                    displayName = updatedRecord.name
+                    builderState.markSaved(saved)
+                    renderTick++
+                }.onFailure { err ->
+                    ok = false
+                    onBanner(err.message ?: "Failed to save widget", AetherBannerTone.ERROR)
+                }
+            }
+        }
+
+        if (ok && hadStyleChanges) {
+            repository.saveStyleOverride(bundle.id, draftOverride)
+        }
+
+        if (ok && showBanner) {
+            val msg = when {
+                hadPresetChanges && pinnedCount > 0 -> "Saved widget & updated pinned"
+                hadPresetChanges -> "Widget saved"
+                pinnedCount > 0 -> "Saved & updated pinned widgets"
+                else -> "Style saved"
+            }
+            onBanner(msg, AetherBannerTone.SUCCESS)
+        }
+        ok
+    }
+
     val saveCurrentStyle: (Boolean) -> Unit = { showBanner ->
         scope.launch {
-            repository.saveStyleOverride(bundle.id, draftOverride)
-            if (showBanner) {
-                val msg = if (pinnedCount > 0) "Saved & updated pinned widgets" else "Style saved"
-                onBanner(msg, AetherBannerTone.SUCCESS)
-            }
+            saveAllPending(showBanner)
         }
     }
 
-    val latestDraft by rememberUpdatedState(draftOverride)
+    val runAutoMatch: () -> Unit = autoMatch@{
+        if (isAiMatching) return@autoMatch
+        haptics.confirm()
+        val local = WallpaperMatch(
+            surfaceTintHex = wallpaperPalette.surfaceTints.firstOrNull()?.hex,
+            accentHex = wallpaperPalette.accents.firstOrNull()?.hex,
+            textColorHex = wallpaperPalette.textColors.firstOrNull()?.hex,
+            borderColorHex = wallpaperPalette.borderColors.firstOrNull()?.hex
+        )
+        val applyMatch: (WallpaperMatch) -> Unit = { match ->
+            draftOverride = draftOverride.copy(
+                surfaceTintHex = match.surfaceTintHex ?: draftOverride.surfaceTintHex,
+                accentHex = match.accentHex ?: draftOverride.accentHex,
+                textColorHex = match.textColorHex ?: draftOverride.textColorHex,
+                borderColorHex = match.borderColorHex ?: draftOverride.borderColorHex,
+                borderWidthDp = draftOverride.borderWidthDp ?: 1.2f,
+                borderOpacity = if (draftOverride.borderWidthDp == null && draftOverride.borderColorHex == null) 0.32f else draftOverride.borderOpacity
+            )
+        }
+        val bmp = wallpaperBitmap
+        val cached = aiMatch
+        if (!aiSettings.hasApiKey || bmp == null) {
+            applyMatch(local)
+            onBanner("Matched palette to active wallpaper", AetherBannerTone.SUCCESS)
+        } else if (cached != null) {
+            applyMatch(cached)
+            onBanner("AI matched palette to wallpaper", AetherBannerTone.SUCCESS)
+        } else {
+            isAiMatching = true
+            val before = draftOverride
+            val settings = aiSettings
+            scope.launch {
+                val request = async(Dispatchers.IO) {
+                    WallpaperAiMatcher.match(settings, bmp, activeWallpaperColorMatrix)
+                }
+                val result = withTimeoutOrNull(20_000L) { request.await() }
+                if (result == null) request.cancel()
+                isAiMatching = false
+                val now = draftOverride
+                val colorsEdited = now.surfaceTintHex != before.surfaceTintHex ||
+                    now.accentHex != before.accentHex ||
+                    now.textColorHex != before.textColorHex ||
+                    now.borderColorHex != before.borderColorHex
+                val match = result?.getOrNull()
+                if (match != null) aiMatch = match
+                if (colorsEdited) {
+                    onBanner("Kept your color changes", AetherBannerTone.INFO)
+                } else if (match != null) {
+                    applyMatch(match)
+                    onBanner("AI matched palette to wallpaper", AetherBannerTone.SUCCESS)
+                } else {
+                    applyMatch(local)
+                    val reason = result?.exceptionOrNull()?.message ?: "AI took too long."
+                    onBanner("Used on-device colors. $reason", AetherBannerTone.INFO)
+                }
+            }
+        }
+    }
 
     Box(
         modifier = Modifier
@@ -442,219 +621,41 @@ fun WidgetStudioScreen(
                 // Hide the stage under the JSON editor so it cannot show through a transparent overlay
                 .graphicsLayer { alpha = if (showJsonEditor) 0f else 1f }
         ) {
-            // TOP HALF: LIVE WALLPAPER STAGE (DRAGGABLE TO NUDGE INSIDE PINNED SLOT)
-            Box(
+            StudioStageSection(
+                studioMode = studioMode,
+                activeTab = activeTab,
+                displayName = displayName,
+                hasUnsavedChanges = hasUnsavedChanges,
+                wallpaperBitmap = wallpaperBitmap,
+                activeWallpaperColorMatrix = activeWallpaperColorMatrix,
+                useLiveSystemWallpaper = useLiveSystemWallpaper,
+                previewBitmap = previewBitmap,
+                buildPreviewBitmap = buildPreviewBitmap,
+                slotAspect = slotAspect,
+                buildAspect = buildAspect,
+                draftOverride = draftOverride,
+                builderState = builderState,
+                bundleId = bundle.id,
+                selectedPinSlot = selectedPinSlot,
+                onUpdateDraftOffset = { nextX, nextY ->
+                    draftOverride = draftOverride.copy(offsetX = nextX, offsetY = nextY)
+                },
+                onClose = requestClose,
+                onSave = {
+                    haptics.confirm()
+                    saveCurrentStyle(true)
+                },
+                onOpenAi = {
+                    haptics.tick()
+                    showAiAssistantSheet = true
+                },
+                onOpenOverflow = { showOverflowSheet = true },
                 modifier = Modifier
                     .fillMaxWidth()
                     .weight(1f)
-            ) {
-                StageBackdropCanvas(
-                    wallpaperBitmap = wallpaperBitmap,
-                    wallpaperColorMatrix = activeWallpaperColorMatrix,
-                    useLiveSystemWallpaper = useLiveSystemWallpaper,
-                    modifier = Modifier.fillMaxSize()
-                )
+            )
 
-                Box(
-                    modifier = Modifier
-                        .fillMaxSize()
-                        .statusBarsPadding()
-                        .padding(top = 56.dp, bottom = 20.dp, start = 20.dp, end = 20.dp),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .aspectRatio(slotAspect)
-                            .onSizeChanged { stageBoxSize = it }
-                            .pointerInput(bundle.id, selectedPinSlot) {
-                                detectDragGestures(
-                                    onDragStart = {
-                                        isDraggingStage = true
-                                        dragDeltaX = 0f
-                                        dragDeltaY = 0f
-                                    },
-                                    onDragEnd = {
-                                        val w = stageBoxSize.width.toFloat().coerceAtLeast(1f)
-                                        val h = stageBoxSize.height.toFloat().coerceAtLeast(1f)
-                                        val cur = latestDraft
-                                        val rawX = (cur.offsetX + dragDeltaX / w).coerceIn(-0.35f, 0.35f)
-                                        val rawY = (cur.offsetY + dragDeltaY / h).coerceIn(-0.35f, 0.35f)
-                                        val snappedX = if (abs(rawX) < 0.018f) 0f else rawX
-                                        val snappedY = if (abs(rawY) < 0.018f) 0f else rawY
-                                        dragDeltaX = 0f
-                                        dragDeltaY = 0f
-                                        isDraggingStage = false
-                                        draftOverride = cur.copy(offsetX = snappedX, offsetY = snappedY)
-                                    },
-                                    onDragCancel = {
-                                        dragDeltaX = 0f
-                                        dragDeltaY = 0f
-                                        isDraggingStage = false
-                                    }
-                                ) { change, dragAmount ->
-                                    change.consume()
-                                    val w = stageBoxSize.width.toFloat().coerceAtLeast(1f)
-                                    val h = stageBoxSize.height.toFloat().coerceAtLeast(1f)
-                                    val cur = latestDraft
-                                    val minDx = (-0.35f - cur.offsetX) * w
-                                    val maxDx = (0.35f - cur.offsetX) * w
-                                    val minDy = (-0.35f - cur.offsetY) * h
-                                    val maxDy = (0.35f - cur.offsetY) * h
-                                    val prevX = cur.offsetX + dragDeltaX / w
-                                    val prevY = cur.offsetY + dragDeltaY / h
-                                    var nextDx = (dragDeltaX + dragAmount.x).coerceIn(minDx, maxDx)
-                                    var nextDy = (dragDeltaY + dragAmount.y).coerceIn(minDy, maxDy)
-                                    val candX = cur.offsetX + nextDx / w
-                                    val candY = cur.offsetY + nextDy / h
-                                    if (abs(candX) < 0.018f) {
-                                        nextDx = -cur.offsetX * w
-                                        if (abs(prevX) >= 0.018f) haptics.tick()
-                                    }
-                                    if (abs(candY) < 0.018f) {
-                                        nextDy = -cur.offsetY * h
-                                        if (abs(prevY) >= 0.018f) haptics.tick()
-                                    }
-                                    dragDeltaX = nextDx
-                                    dragDeltaY = nextDy
-                                }
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        val bmp = previewBitmap
-                        if (bmp != null && !bmp.isRecycled) {
-                            Image(
-                                bitmap = bmp.asImageBitmap(),
-                                contentDescription = displayName,
-                                contentScale = ContentScale.Fit,
-                                modifier = Modifier
-                                    .fillMaxSize()
-                                    .graphicsLayer {
-                                        translationX = dragDeltaX
-                                        translationY = dragDeltaY
-                                    }
-                            )
-                        }
-
-                        if (isDraggingStage || activeTab == StudioTab.LAYOUT) {
-                            Canvas(modifier = Modifier.fillMaxSize()) {
-                                drawRoundRect(
-                                    color = if (isDraggingStage) Color(0x75FFFFFF) else Color(0x36FFFFFF),
-                                    cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
-                                    style = Stroke(
-                                        width = 1.dp.toPx(),
-                                        pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
-                                    )
-                                )
-                                if (isDraggingStage) {
-                                    val cx = size.width * 0.5f
-                                    val cy = size.height * 0.5f
-                                    if (abs(draftOverride.offsetX) < 0.005f) {
-                                        drawLine(
-                                            color = AetherColors.Accent.copy(alpha = 0.78f),
-                                            start = Offset(cx, 0f),
-                                            end = Offset(cx, size.height),
-                                            strokeWidth = 1.dp.toPx()
-                                        )
-                                    }
-                                    if (abs(draftOverride.offsetY) < 0.005f) {
-                                        drawLine(
-                                            color = AetherColors.Accent.copy(alpha = 0.78f),
-                                            start = Offset(0f, cy),
-                                            end = Offset(size.width, cy),
-                                            strokeWidth = 1.dp.toPx()
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
-                }
-
-                // Floating Top Controls
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .align(Alignment.TopCenter)
-                        .statusBarsPadding()
-                        .padding(horizontal = 16.dp, vertical = 10.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    StudioCircleButton(
-                        icon = Icons.AutoMirrored.Rounded.ArrowBack,
-                        onClick = requestClose
-                    )
-
-                    Box(
-                        modifier = Modifier
-                            .weight(1f, fill = false)
-                            .padding(horizontal = 10.dp)
-                            .clip(CircleShape)
-                            .background(Color(0x88141416))
-                            .border(0.5.dp, Color(0x28FFFFFF), CircleShape)
-                            .padding(horizontal = 14.dp, vertical = 7.dp)
-                    ) {
-                        BasicText(
-                            text = displayName,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis,
-                            style = AetherTypography.Caption.copy(
-                                color = Color.White,
-                                fontWeight = FontWeight.SemiBold
-                            )
-                        )
-                    }
-
-                    Row(
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
-                    ) {
-                        AnimatedVisibility(
-                            visible = hasUnsavedChanges,
-                            enter = fadeIn(AetherMotion.standardSpring()),
-                            exit = fadeOut(AetherMotion.standardSpring())
-                        ) {
-                            Box(
-                                modifier = Modifier
-                                    .height(36.dp)
-                                    .clip(CircleShape)
-                                    .background(AetherColors.Accent)
-                                    .tactileClick {
-                                        haptics.confirm()
-                                        saveCurrentStyle(true)
-                                    }
-                                    .padding(horizontal = 14.dp),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                BasicText(
-                                    text = "Save",
-                                    style = AetherTypography.Caption.copy(
-                                        color = AetherColors.OnAccent,
-                                        fontWeight = FontWeight.Bold
-                                    )
-                                )
-                            }
-                        }
-
-                        StudioCircleButton(
-                            icon = Icons.Rounded.AutoAwesome,
-                            onClick = {
-                                haptics.tick()
-                                showAiAssistantSheet = true
-                            }
-                        )
-
-                        StudioCircleButton(
-                            icon = Icons.Rounded.MoreHoriz,
-                            onClick = { showOverflowSheet = true }
-                        )
-                    }
-                }
-
-            }
-
-            // BOTTOM HALF: COMPACT 3-TAB M3E CONTROL CARD
+            // BOTTOM HALF: COMPACT MODE SWITCH + CONTROL CARD
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -667,16 +668,71 @@ fun WidgetStudioScreen(
                     )
                     .navigationBarsPadding()
                     .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
+                verticalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                StudioSegmentedBar(
-                    tabs = StudioTab.entries,
-                    selected = activeTab,
-                    onSelect = { activeTab = it }
-                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    StudioSegmentedBar(
+                        tabs = StudioMode.entries,
+                        selected = studioMode,
+                        labelOf = { it.label },
+                        onSelect = { next -> studioMode = next },
+                        compact = studioMode == StudioMode.BUILD,
+                        modifier = Modifier.weight(1f)
+                    )
+                    if (studioMode == StudioMode.BUILD) {
+                        BuilderMiniToolbar(
+                            canUndo = builderState.canUndo,
+                            canRedo = builderState.canRedo,
+                            snapEnabled = builderState.snapEnabled,
+                            showTouchZones = builderState.showTouchZones,
+                            onUndo = {
+                                haptics.tick()
+                                builderState.undo()
+                            },
+                            onRedo = {
+                                haptics.tick()
+                                builderState.redo()
+                            },
+                            onToggleSnap = {
+                                val next = !builderState.snapEnabled
+                                haptics.toggle(next)
+                                builderState.snapEnabled = next
+                            },
+                            onToggleZones = {
+                                val next = !builderState.showTouchZones
+                                haptics.toggle(next)
+                                builderState.showTouchZones = next
+                            },
+                            onOpenJson = {
+                                haptics.tick()
+                                openJsonEditor()
+                            }
+                        )
+                    }
+                }
+
+                if (studioMode == StudioMode.BUILD) {
+                    StudioSegmentedBar(
+                        tabs = BuilderTab.entries,
+                        selected = activeBuilderTab,
+                        labelOf = { it.label },
+                        onSelect = { activeBuilderTab = it }
+                    )
+                } else {
+                    StudioSegmentedBar(
+                        tabs = StudioTab.entries,
+                        selected = activeTab,
+                        labelOf = { it.label },
+                        onSelect = { activeTab = it }
+                    )
+                }
 
                 // A new state per tab starts at the top on the very first frame
-                val controlsScrollState = remember(activeTab) { ScrollState(0) }
+                val controlsScrollState = remember(studioMode, activeTab, activeBuilderTab) { ScrollState(0) }
 
                 Column(
                     modifier = Modifier
@@ -685,635 +741,60 @@ fun WidgetStudioScreen(
                         .verticalScroll(controlsScrollState),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    when (activeTab) {
-                        StudioTab.STYLE -> {
-                            if (!wallpaperPalette.isEmpty) {
-                                WallpaperAutoMatchCard(
-                                    palette = wallpaperPalette,
-                                    useAi = aiSettings.hasApiKey && wallpaperBitmap != null,
-                                    isMatching = isAiMatching,
-                                    onAutoMatch = onAutoMatch@{
-                                        if (isAiMatching) return@onAutoMatch
-                                        haptics.confirm()
-                                        val local = WallpaperMatch(
-                                            surfaceTintHex = wallpaperPalette.surfaceTints.firstOrNull()?.hex,
-                                            accentHex = wallpaperPalette.accents.firstOrNull()?.hex,
-                                            textColorHex = wallpaperPalette.textColors.firstOrNull()?.hex,
-                                            borderColorHex = wallpaperPalette.borderColors.firstOrNull()?.hex
-                                        )
-                                        val applyMatch: (WallpaperMatch) -> Unit = { match ->
-                                            draftOverride = draftOverride.copy(
-                                                surfaceTintHex = match.surfaceTintHex ?: draftOverride.surfaceTintHex,
-                                                accentHex = match.accentHex ?: draftOverride.accentHex,
-                                                textColorHex = match.textColorHex ?: draftOverride.textColorHex,
-                                                borderColorHex = match.borderColorHex ?: draftOverride.borderColorHex,
-                                                borderWidthDp = draftOverride.borderWidthDp ?: 1.2f,
-                                                borderOpacity = if (draftOverride.borderWidthDp == null && draftOverride.borderColorHex == null) 0.32f else draftOverride.borderOpacity
-                                            )
-                                            match.surfaceTintHex?.let { surfaceHexText = it }
-                                            match.accentHex?.let { accentHexText = it }
-                                            match.textColorHex?.let { textHexText = it }
-                                            match.borderColorHex?.let { borderHexText = it }
-                                        }
-                                        val bmp = wallpaperBitmap
-                                        val cached = aiMatch
-                                        if (!aiSettings.hasApiKey || bmp == null) {
-                                            applyMatch(local)
-                                            onBanner("Matched palette to active wallpaper", AetherBannerTone.SUCCESS)
-                                        } else if (cached != null) {
-                                            applyMatch(cached)
-                                            onBanner("AI matched palette to wallpaper", AetherBannerTone.SUCCESS)
-                                        } else {
-                                            isAiMatching = true
-                                            val before = draftOverride
-                                            val settings = aiSettings
-                                            scope.launch {
-                                                // The request runs on its own so the wait can be cut short
-                                                val request = async(Dispatchers.IO) {
-                                                    WallpaperAiMatcher.match(settings, bmp, activeWallpaperColorMatrix)
-                                                }
-                                                val result = withTimeoutOrNull(20_000L) { request.await() }
-                                                if (result == null) request.cancel()
-                                                isAiMatching = false
-                                                val now = draftOverride
-                                                val colorsEdited = now.surfaceTintHex != before.surfaceTintHex ||
-                                                    now.accentHex != before.accentHex ||
-                                                    now.textColorHex != before.textColorHex ||
-                                                    now.borderColorHex != before.borderColorHex
-                                                val match = result?.getOrNull()
-                                                if (match != null) aiMatch = match
-                                                if (colorsEdited) {
-                                                    onBanner("Kept your color changes", AetherBannerTone.INFO)
-                                                } else if (match != null) {
-                                                    applyMatch(match)
-                                                    onBanner("AI matched palette to wallpaper", AetherBannerTone.SUCCESS)
-                                                } else {
-                                                    applyMatch(local)
-                                                    val reason = result?.exceptionOrNull()?.message ?: "AI took too long."
-                                                    onBanner("Used on-device colors. $reason", AetherBannerTone.INFO)
-                                                }
-                                            }
-                                        }
-                                    }
-                                )
-                            }
-
-                            StudioSliderRow(
-                                label = "Background Opacity",
-                                valueLabel = "${(draftOverride.backgroundOpacity * 100f).roundToInt()}%",
-                                value = draftOverride.backgroundOpacity,
-                                valueRange = 0f..1f,
+                    if (studioMode == StudioMode.BUILD) {
+                        when (activeBuilderTab) {
+                            BuilderTab.LAYERS -> BuilderLayersTab(state = builderState)
+                            BuilderTab.EDIT -> BuilderEditTab(
+                                state = builderState,
                                 isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    draftOverride = draftOverride.copy(backgroundOpacity = next)
-                                }
-                            )
-
-                            StudioLabeledSection(label = "Surface") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    WidgetSurfacePreset.entries.forEach { presetOption ->
-                                        StudioChip(
-                                            label = presetOption.label,
-                                            selected = draftOverride.surfacePreset == presetOption,
-                                            onClick = {
-                                                draftOverride = draftOverride.copy(surfacePreset = presetOption)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
+                                onPickImage = { imageAssetPicker.launch(arrayOf("image/*")) },
+                                onPickFont = { builderFontPicker.launch(arrayOf("*/*")) },
+                                hasQuickStyleOverride = !draftOverride.isDefault(),
+                                onClearQuickStyle = {
+                                    haptics.confirm()
+                                    draftOverride = WidgetStyleOverride()
+                                    scope.launch {
+                                        repository.resetStyleOverride(bundle.id)
+                                        onBanner("Quick Style overrides cleared", AetherBannerTone.INFO)
                                     }
-                                }
-                            }
-
-                            StudioColorRowSection(
-                                label = "Surface Tint",
-                                swatches = CURATED_SURFACE_TINTS,
-                                wallpaperSwatches = wallpaperPalette.surfaceTints,
-                                selectedHex = draftOverride.surfaceTintHex,
-                                showHexInput = showSurfaceHexInput,
-                                hexDraft = surfaceHexText,
-                                onSelectHex = { hex ->
-                                    showSurfaceHexInput = false
-                                    draftOverride = draftOverride.copy(surfaceTintHex = hex)
-                                    if (hex != null) surfaceHexText = hex
                                 },
-                                onToggleHexInput = {
-                                    surfaceHexText = draftOverride.surfaceTintHex ?: "#161B22"
-                                    showSurfaceHexInput = !showSurfaceHexInput
-                                },
-                                onHexDraftChange = { surfaceHexText = it },
-                                onApplyHex = { normalized ->
-                                    if (normalized != null) {
-                                        surfaceHexText = normalized
-                                        draftOverride = draftOverride.copy(surfaceTintHex = normalized)
-                                        showSurfaceHexInput = false
-                                    } else {
-                                        onBanner("Enter valid hex like #161B22", AetherBannerTone.ERROR)
-                                    }
-                                }
+                                onBanner = onBanner
                             )
-
-                            StudioColorRowSection(
-                                label = "Accent",
-                                swatches = CURATED_ACCENTS,
-                                wallpaperSwatches = wallpaperPalette.accents,
-                                selectedHex = draftOverride.accentHex,
-                                showHexInput = showAccentHexInput,
-                                hexDraft = accentHexText,
-                                onSelectHex = { hex ->
-                                    showAccentHexInput = false
-                                    draftOverride = draftOverride.copy(accentHex = hex)
-                                    if (hex != null) accentHexText = hex
-                                },
-                                onToggleHexInput = {
-                                    accentHexText = draftOverride.accentHex ?: "#FF6A2B"
-                                    showAccentHexInput = !showAccentHexInput
-                                },
-                                onHexDraftChange = { accentHexText = it },
-                                onApplyHex = { normalized ->
-                                    if (normalized != null) {
-                                        accentHexText = normalized
-                                        draftOverride = draftOverride.copy(accentHex = normalized)
-                                        showAccentHexInput = false
-                                    } else {
-                                        onBanner("Enter valid hex like #FF6A2B", AetherBannerTone.ERROR)
-                                    }
-                                }
+                            BuilderTab.POSITION -> BuilderPositionTab(
+                                state = builderState,
+                                isParentScrolling = controlsScrollState.isScrollInProgress
                             )
-
-                            val baseRadius = (preset?.canvas?.cornerRadius ?: 24f).coerceIn(0f, 48f)
-                            val radiusValue = (draftOverride.cornerRadius ?: baseRadius).coerceIn(0f, 48f)
-                            StudioSliderRow(
-                                label = "Corner Radius",
-                                valueLabel = if (draftOverride.cornerRadius == null) "Default" else "${radiusValue.roundToInt()}dp",
-                                value = radiusValue,
-                                valueRange = 0f..48f,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    draftOverride = draftOverride.copy(cornerRadius = next.roundToInt().toFloat())
-                                }
-                            )
-
-                            val borderW = (draftOverride.borderWidthDp ?: 1.2f).coerceIn(0f, 3f)
-                            val borderWLabel = when {
-                                draftOverride.borderWidthDp == null -> "Preset"
-                                borderW <= 0.05f -> "Off"
-                                else -> String.format(Locale.US, "%.1fdp", borderW)
-                            }
-                            StudioSliderRow(
-                                label = "Card Border",
-                                valueLabel = borderWLabel,
-                                value = borderW,
-                                valueRange = 0f..3f,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    val snapped = (next * 10f).roundToInt() / 10f
-                                    draftOverride = draftOverride.copy(
-                                        borderWidthDp = if (snapped <= 0.05f) 0f else snapped
-                                    )
-                                }
-                            )
-
-                            if (draftOverride.borderWidthDp == null || borderW > 0.05f) {
-                                StudioColorRowSection(
-                                    label = "Border Color",
-                                    swatches = CURATED_BORDER_COLORS,
-                                    wallpaperSwatches = wallpaperPalette.borderColors,
-                                    selectedHex = draftOverride.borderColorHex,
-                                    showHexInput = showBorderHexInput,
-                                    hexDraft = borderHexText,
-                                    onSelectHex = { hex ->
-                                        showBorderHexInput = false
-                                        draftOverride = draftOverride.copy(
-                                            borderColorHex = hex,
-                                            borderOpacity = if (hex != null && !draftOverride.hasCustomBorder()) 0.36f else draftOverride.borderOpacity
-                                        )
-                                        if (hex != null) borderHexText = hex
-                                    },
-                                    onToggleHexInput = {
-                                        borderHexText = draftOverride.borderColorHex ?: "#E1E0DC"
-                                        showBorderHexInput = !showBorderHexInput
-                                    },
-                                    onHexDraftChange = { borderHexText = it },
-                                    onApplyHex = { normalized ->
-                                        if (normalized != null) {
-                                            borderHexText = normalized
-                                            draftOverride = draftOverride.copy(
-                                                borderColorHex = normalized,
-                                                borderOpacity = if (!draftOverride.hasCustomBorder()) 0.36f else draftOverride.borderOpacity
-                                            )
-                                            showBorderHexInput = false
-                                        } else {
-                                            onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
-                                        }
-                                    }
-                                )
-
-                                StudioSliderRow(
-                                    label = "Border Opacity",
-                                    valueLabel = "${(draftOverride.borderOpacity * 100f).roundToInt()}%",
-                                    value = draftOverride.borderOpacity,
-                                    valueRange = 0.05f..1f,
-                                    isParentScrolling = controlsScrollState.isScrollInProgress,
-                                    onValueChange = { next ->
-                                        draftOverride = draftOverride.copy(borderOpacity = next)
-                                    }
-                                )
-                            }
+                            BuilderTab.TOUCH -> BuilderTouchTab(state = builderState)
                         }
-
-                        StudioTab.TYPE -> {
-                            StudioLabeledSection(
-                                label = "Font",
-                                trailing = if (draftOverride.fontPreset == WidgetFontPreset.CUSTOM) {
-                                    draftOverride.customFontName ?: "Custom"
-                                } else {
-                                    draftOverride.fontPreset.label
-                                }
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    listOf(
-                                        WidgetFontPreset.DEFAULT,
-                                        WidgetFontPreset.SANS,
-                                        WidgetFontPreset.LIGHT,
-                                        WidgetFontPreset.MONO
-                                    ).forEach { fontOption ->
-                                        StudioChip(
-                                            label = fontOption.label,
-                                            selected = draftOverride.fontPreset == fontOption,
-                                            onClick = {
-                                                draftOverride = draftOverride.copy(fontPreset = fontOption)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-
-                                Spacer(modifier = Modifier.height(8.dp))
-
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                                    verticalAlignment = Alignment.CenterVertically
-                                ) {
-                                    if (!draftOverride.customFontPath.isNullOrBlank()) {
-                                        StudioChip(
-                                            label = draftOverride.customFontName ?: "Custom Font",
-                                            selected = draftOverride.fontPreset == WidgetFontPreset.CUSTOM,
-                                            onClick = {
-                                                draftOverride = draftOverride.copy(fontPreset = WidgetFontPreset.CUSTOM)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                    Row(
-                                        modifier = Modifier
-                                            .weight(1f)
-                                            .height(36.dp)
-                                            .clip(RoundedCornerShape(10.dp))
-                                            .background(AetherColors.SurfaceElevated)
-                                            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
-                                            .tactileClick { fontPicker.launch(arrayOf("*/*")) }
-                                            .padding(horizontal = 10.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
-                                    ) {
-                                        AetherIcon(
-                                            imageVector = Icons.Rounded.Add,
-                                            tint = AetherColors.Accent,
-                                            modifier = Modifier.size(15.dp)
-                                        )
-                                        BasicText(
-                                            text = "Import .ttf / .otf",
-                                            maxLines = 1,
-                                            style = AetherTypography.Caption.copy(
-                                                color = AetherColors.Accent,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-
-                            StudioColorRowSection(
-                                label = "Text Color",
-                                swatches = CURATED_TEXT_COLORS,
-                                wallpaperSwatches = wallpaperPalette.textColors,
-                                selectedHex = draftOverride.textColorHex,
-                                showHexInput = showTextHexInput,
-                                hexDraft = textHexText,
-                                onSelectHex = { hex ->
-                                    showTextHexInput = false
-                                    draftOverride = draftOverride.copy(textColorHex = hex)
-                                    if (hex != null) textHexText = hex
-                                },
-                                onToggleHexInput = {
-                                    textHexText = draftOverride.textColorHex ?: "#E1E0DC"
-                                    showTextHexInput = !showTextHexInput
-                                },
-                                onHexDraftChange = { textHexText = it },
-                                onApplyHex = { normalized ->
-                                    if (normalized != null) {
-                                        textHexText = normalized
-                                        draftOverride = draftOverride.copy(textColorHex = normalized)
-                                        showTextHexInput = false
-                                    } else {
-                                        onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
-                                    }
-                                }
-                            )
-
-                            StudioSliderRow(
-                                label = "Text Opacity",
-                                valueLabel = "${(draftOverride.textOpacity * 100f).roundToInt()}%",
-                                value = draftOverride.textOpacity,
-                                valueRange = 0.15f..1f,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    draftOverride = draftOverride.copy(textOpacity = next)
-                                }
-                            )
-
-                            StudioSliderRow(
-                                label = "Subtext Opacity",
-                                valueLabel = "${(draftOverride.secondaryTextDim * 100f).roundToInt()}%",
-                                value = draftOverride.secondaryTextDim,
-                                valueRange = 0.30f..1f,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    draftOverride = draftOverride.copy(secondaryTextDim = next)
-                                }
-                            )
-
-                            StudioLabeledSection(label = "Text Shadow") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    WidgetTextShadowPreset.entries.forEach { shadowOpt ->
-                                        StudioChip(
-                                            label = shadowOpt.label,
-                                            selected = draftOverride.textShadowPreset == shadowOpt,
-                                            onClick = {
-                                                draftOverride = draftOverride.copy(textShadowPreset = shadowOpt)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-
-                            val trackingVal = draftOverride.letterSpacingDelta.coerceIn(-0.15f, 0.15f)
-                            val trackingLabel = when {
-                                abs(trackingVal) < 0.005f -> "Preset"
-                                trackingVal > 0f -> String.format(Locale.US, "+%.2fem", trackingVal)
-                                else -> String.format(Locale.US, "%.2fem", trackingVal)
-                            }
-                            StudioSliderRow(
-                                label = "Letter Spacing",
-                                valueLabel = trackingLabel,
-                                value = trackingVal,
-                                valueRange = -0.15f..0.15f,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    val snapped = if (abs(next) < 0.008f) 0f else (next * 100f).roundToInt() / 100f
-                                    draftOverride = draftOverride.copy(letterSpacingDelta = snapped)
-                                }
-                            )
-
-                            StudioLabeledSection(label = "Text Case") {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    WidgetTextCasePreset.entries.forEach { caseOpt ->
-                                        StudioChip(
-                                            label = caseOpt.label,
-                                            selected = draftOverride.textCasePreset == caseOpt,
-                                            onClick = {
-                                                draftOverride = draftOverride.copy(textCasePreset = caseOpt)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-
-                            StudioLabeledSection(label = "Clock Format") {
-                                val clockOptions: List<Pair<Boolean?, String>> = listOf(
-                                    null to "Preset",
-                                    true to "12h",
-                                    false to "24h"
-                                )
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    clockOptions.forEach { (value, label) ->
-                                        StudioChip(
-                                            label = label,
-                                            selected = draftOverride.use12HourClock == value,
-                                            onClick = {
-                                                draftOverride = draftOverride.copy(use12HourClock = value)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
-
-                        StudioTab.LAYOUT -> {
-                            StudioLabeledSection(
-                                label = "Pin Size",
-                                trailing = if (pinnedCount > 0) "$pinnedCount active" else null
-                            ) {
-                                Row(
-                                    modifier = Modifier.fillMaxWidth(),
-                                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                ) {
-                                    WidgetSlot.entries.forEach { slot ->
-                                        StudioChip(
-                                            label = slot.label,
-                                            selected = selectedPinSlot == slot,
-                                            onClick = { selectedPinSlot = slot },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-
-                            StudioLabeledSection(
-                                label = "Anchor Inside Pin",
-                                trailing = "Drag widget above to fine-tune"
-                            ) {
-                                val anchorRows = listOf(
-                                    listOf(WidgetAnchor.TOP_LEFT, WidgetAnchor.TOP_CENTER, WidgetAnchor.TOP_RIGHT),
-                                    listOf(WidgetAnchor.CENTER_LEFT, WidgetAnchor.CENTER, WidgetAnchor.CENTER_RIGHT),
-                                    listOf(WidgetAnchor.BOTTOM_LEFT, WidgetAnchor.BOTTOM_CENTER, WidgetAnchor.BOTTOM_RIGHT)
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    anchorRows.forEach { rowItems ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            rowItems.forEach { anchor ->
-                                                StudioChip(
-                                                    label = anchor.shortLabel,
-                                                    selected = draftOverride.anchor == anchor,
-                                                    onClick = {
-                                                        draftOverride = draftOverride.copy(
-                                                            anchor = anchor,
-                                                            offsetX = 0f,
-                                                            offsetY = 0f
-                                                        )
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                        }
-                                    }
-                                }
-                            }
-
-                            StudioSliderRow(
-                                label = "Horizontal Nudge (X)",
-                                valueLabel = formatSignedPercent(draftOverride.offsetX),
-                                value = draftOverride.offsetX,
-                                valueRange = -0.35f..0.35f,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    val snapped = if (abs(next) < 0.015f) 0f else next
-                                    draftOverride = draftOverride.copy(offsetX = snapped)
-                                }
-                            )
-
-                            StudioSliderRow(
-                                label = "Vertical Nudge (Y)",
-                                valueLabel = formatSignedPercent(draftOverride.offsetY),
-                                value = draftOverride.offsetY,
-                                valueRange = -0.35f..0.35f,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    val snapped = if (abs(next) < 0.015f) 0f else next
-                                    draftOverride = draftOverride.copy(offsetY = snapped)
-                                }
-                            )
-
-                            val isFreeformScale = preset?.let {
-                                WidgetCanvasRenderer.isFreeformScalable(it, draftOverride)
-                            } ?: false
-                            val maxScale = preset?.let {
-                                WidgetCanvasRenderer.maxScaleFor(it, draftOverride)
-                            } ?: WidgetCanvasRenderer.MAX_FRAMED_SCALE
-                            val clampedScale = draftOverride.contentScale
-                                .coerceIn(WidgetCanvasRenderer.MIN_SCALE, maxScale)
-
-                            StudioSliderRow(
-                                label = if (isFreeformScale) "Scale · Freeform" else "Scale / Inner Zoom",
-                                valueLabel = "${(clampedScale * 100f).roundToInt()}%",
-                                value = clampedScale,
-                                valueRange = WidgetCanvasRenderer.MIN_SCALE..maxScale,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onValueChange = { next ->
-                                    val snapped = if (abs(next - 1f) < 0.025f) 1f else next
-                                    draftOverride = draftOverride.copy(contentScale = snapped)
-                                }
-                            )
-
-                            val fitMaxTarget = preset?.let {
-                                WidgetCanvasRenderer.computeAutoFitMaxScale(it, slotAspect, draftOverride)
-                            } ?: maxScale
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                            ) {
-                                StudioChip(
-                                    label = "75%",
-                                    selected = abs(clampedScale - 0.75f) < 0.02f,
-                                    onClick = { draftOverride = draftOverride.copy(contentScale = 0.75f) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StudioChip(
-                                    label = "100%",
-                                    selected = abs(clampedScale - 1.0f) < 0.02f,
-                                    onClick = { draftOverride = draftOverride.copy(contentScale = 1.0f) },
-                                    modifier = Modifier.weight(1f)
-                                )
-                                StudioChip(
-                                    label = if (isFreeformScale) {
-                                        "Fit Max (${(fitMaxTarget * 100f).roundToInt()}%)"
-                                    } else {
-                                        "Max (${(maxScale * 100f).roundToInt()}%)"
-                                    },
-                                    selected = abs(clampedScale - fitMaxTarget) < 0.03f,
-                                    onClick = {
-                                        draftOverride = draftOverride.copy(contentScale = fitMaxTarget)
-                                    },
-                                    modifier = Modifier.weight(1.4f)
-                                )
-                            }
-
-                            StudioLabeledSection(
-                                label = "On Tap Action",
-                                trailing = if (draftOverride.tapOverride == WidgetTapOverride.CUSTOM_APP) {
-                                    draftOverride.customTapLabel ?: draftOverride.customTapPackage
-                                } else {
-                                    null
-                                }
-                            ) {
-                                val tapRows = listOf(
-                                    listOf(WidgetTapOverride.PRESET, WidgetTapOverride.CLOCK, WidgetTapOverride.CALENDAR),
-                                    listOf(WidgetTapOverride.MUSIC, WidgetTapOverride.REFRESH, WidgetTapOverride.OPEN_AETHER)
-                                )
-                                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                    tapRows.forEach { rowItems ->
-                                        Row(
-                                            modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                        ) {
-                                            rowItems.forEach { tapOption ->
-                                                StudioChip(
-                                                    label = tapOption.label,
-                                                    selected = draftOverride.tapOverride == tapOption,
-                                                    onClick = {
-                                                        draftOverride = draftOverride.copy(tapOverride = tapOption)
-                                                    },
-                                                    modifier = Modifier.weight(1f)
-                                                )
-                                            }
-                                        }
-                                    }
-                                    val isCustomApp = draftOverride.tapOverride == WidgetTapOverride.CUSTOM_APP
-                                    val customChipLabel = if (isCustomApp && !draftOverride.customTapLabel.isNullOrBlank()) {
-                                        "App · ${draftOverride.customTapLabel} (Change)"
-                                    } else {
-                                        "Choose Any Installed App…"
-                                    }
-                                    StudioChip(
-                                        label = customChipLabel,
-                                        selected = isCustomApp,
-                                        onClick = { showAppPickerSheet = true },
-                                        modifier = Modifier.fillMaxWidth()
-                                    )
-                                }
-                            }
-                        }
+                    } else {
+                        QuickStyleControlsContent(
+                            activeTab = activeTab,
+                            preset = activeQuickPreset,
+                            draftOverride = draftOverride,
+                            selectedPinSlot = selectedPinSlot,
+                            pinnedCount = pinnedCount,
+                            slotAspect = slotAspect,
+                            wallpaperPalette = wallpaperPalette,
+                            useAiMatch = aiSettings.hasApiKey && wallpaperBitmap != null,
+                            isAiMatching = isAiMatching,
+                            isParentScrolling = controlsScrollState.isScrollInProgress,
+                            onDraftChange = { draftOverride = it },
+                            onSelectPinSlot = { selectedPinSlot = it },
+                            onAutoMatch = runAutoMatch,
+                            onPickFont = { fontPicker.launch(arrayOf("*/*")) },
+                            onOpenAppPicker = { showAppPickerSheet = true },
+                            onBanner = onBanner
+                        )
                     }
                 }
 
-                val isUpdateMode = hasUnsavedChanges && pinnedCount > 0
+                val isUpdateMode = hasUnsavedChanges && (pinnedCount > 0 || builderState.isDirty)
                 IosPillButton(
-                    label = if (isUpdateMode) {
-                        "Save & Update Pinned"
-                    } else {
-                        "Pin to Home Screen · ${selectedPinSlot.label}"
+                    label = when {
+                        isUpdateMode && builderState.isDirty && pinnedCount > 0 -> "Save & Update Pinned"
+                        isUpdateMode && builderState.isDirty -> "Save Widget"
+                        isUpdateMode -> "Save & Update Pinned"
+                        else -> "Pin to Home Screen · ${selectedPinSlot.label}"
                     },
                     containerColor = AetherColors.Accent,
                     contentColor = AetherColors.OnAccent,
@@ -1327,7 +808,8 @@ fun WidgetStudioScreen(
                         } else {
                             scope.launch {
                                 if (hasUnsavedChanges) {
-                                    repository.saveStyleOverride(bundle.id, draftOverride)
+                                    val savedOk = saveAllPending(false)
+                                    if (!savedOk) return@launch
                                 }
                                 when (val res = repository.requestPinToHomeScreen(bundle, selectedPinSlot)) {
                                     is PinWidgetResult.Requested -> {
@@ -1344,169 +826,29 @@ fun WidgetStudioScreen(
             }
         }
 
-        // Floating Top-Right Overflow Menu Sheet
-        IosModalSheet(
+        StudioOverflowMenuSheet(
             visible = showOverflowSheet,
-            title = displayName,
-            onDismiss = { showOverflowSheet = false }
-        ) {
-            val copiedStyle = WidgetStyleClipboard.copiedStyle
-            val copiedSource = WidgetStyleClipboard.sourceName
-            IosGroupedSection {
-                IosActionRow(
-                    label = "Copy Style",
-                    labelColor = AetherColors.LabelPrimary,
-                    onClick = {
-                        showOverflowSheet = false
-                        haptics.tick()
-                        WidgetStyleClipboard.copyFrom(draftOverride, displayName)
-                        onBanner("Style copied from '$displayName'", AetherBannerTone.SUCCESS)
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Paste Style",
-                    labelColor = if (copiedStyle != null) AetherColors.Accent else AetherColors.LabelTertiary,
-                    trailingText = copiedSource,
-                    enabled = copiedStyle != null,
-                    onClick = {
-                        val src = WidgetStyleClipboard.copiedStyle ?: return@IosActionRow
-                        showOverflowSheet = false
-                        haptics.confirm()
-                        val merged = draftOverride.applyVisualStyleFrom(src)
-                        draftOverride = merged
-                        accentHexText = merged.accentHex ?: "#FF6A2B"
-                        surfaceHexText = merged.surfaceTintHex ?: "#161B22"
-                        textHexText = merged.textColorHex ?: "#E1E0DC"
-                        borderHexText = merged.borderColorHex ?: "#E1E0DC"
-                        val fromLabel = copiedSource?.let { " from '$it'" }.orEmpty()
-                        onBanner("Pasted style$fromLabel", AetherBannerTone.SUCCESS)
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Reset Style",
-                    labelColor = AetherColors.LabelPrimary,
-                    onClick = {
-                        showOverflowSheet = false
-                        if (draftOverride.isDefault() && savedOverride.isDefault()) {
-                            onBanner("Style is already at preset default", AetherBannerTone.INFO)
-                        } else {
-                            showResetStyleConfirm = true
-                        }
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "AI Widget Studio",
-                    labelColor = AetherColors.Accent,
-                    onClick = {
-                        showOverflowSheet = false
-                        showAiAssistantSheet = true
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Google AI Studio Key",
-                    labelColor = AetherColors.LabelPrimary,
-                    onClick = {
-                        showOverflowSheet = false
-                        showAiSettingsSheet = true
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Edit JSON",
-                    labelColor = AetherColors.LabelPrimary,
-                    onClick = { openJsonEditor() }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Copy Preset JSON",
-                    labelColor = AetherColors.LabelPrimary,
-                    onClick = {
-                        showOverflowSheet = false
-                        val raw = repository.readPresetJson(bundle)
-                        if (raw != null) {
-                            val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            cm?.setPrimaryClip(ClipData.newPlainText(displayName, raw))
-                            onBanner("Preset JSON copied", AetherBannerTone.SUCCESS)
-                        } else {
-                            onBanner("Could not read preset.json", AetherBannerTone.ERROR)
-                        }
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Rename",
-                    labelColor = AetherColors.LabelPrimary,
-                    onClick = {
-                        showOverflowSheet = false
-                        renameDraft = displayName
-                        showRenameSheet = true
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Duplicate",
-                    labelColor = AetherColors.LabelPrimary,
-                    onClick = {
-                        showOverflowSheet = false
-                        haptics.confirm()
-                        scope.launch {
-                            if (hasUnsavedChanges) {
-                                repository.saveStyleOverride(bundle.id, draftOverride)
-                            }
-                            val res = repository.duplicateBundle(bundle.id)
-                            res.onSuccess { copy ->
-                                onBanner("Duplicated '${copy.name}'", AetherBannerTone.SUCCESS)
-                            }.onFailure { err ->
-                                onBanner(err.message ?: "Duplicate failed", AetherBannerTone.ERROR)
-                            }
-                        }
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Download .aether",
-                    labelColor = AetherColors.LabelPrimary,
-                    trailingText = "Downloads",
-                    onClick = {
-                        showOverflowSheet = false
-                        haptics.tick()
-                        scope.launch {
-                            if (hasUnsavedChanges) {
-                                repository.saveStyleOverride(bundle.id, draftOverride)
-                            }
-                            val res = repository.downloadBundleArchive(bundle.id)
-                            res.onSuccess { savedPath ->
-                                onBanner("Saved to $savedPath", AetherBannerTone.SUCCESS)
-                            }.onFailure { err ->
-                                onBanner(err.message ?: "Download failed", AetherBannerTone.ERROR)
-                            }
-                        }
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Refresh",
-                    onClick = {
-                        showOverflowSheet = false
-                        renderTick++
-                        scope.launch { repository.refreshAllWidgets() }
-                    }
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Delete",
-                    labelColor = AetherColors.Red,
-                    onClick = {
-                        showOverflowSheet = false
-                        showDeleteWidgetConfirm = true
-                    }
-                )
-            }
-        }
+            displayName = displayName,
+            bundle = bundle,
+            repository = repository,
+            draftOverride = draftOverride,
+            savedOverride = savedOverride,
+            hasUnsavedChanges = hasUnsavedChanges,
+            onDismiss = { showOverflowSheet = false },
+            onApplyPastedStyle = { merged -> draftOverride = merged },
+            onRequestResetStyle = { showResetStyleConfirm = true },
+            onOpenAiAssistant = { showAiAssistantSheet = true },
+            onOpenAiSettings = { showAiSettingsSheet = true },
+            onOpenJsonEditor = { openJsonEditor() },
+            onOpenRename = { showRenameSheet = true },
+            onSaveAllPending = { saveAllPending(false) },
+            onRefresh = {
+                renderTick++
+                scope.launch { repository.refreshAllWidgets() }
+            },
+            onRequestDelete = { showDeleteWidgetConfirm = true },
+            onBanner = onBanner
+        )
 
         StudioAppPickerSheet(
             visible = showAppPickerSheet,
@@ -1527,58 +869,18 @@ fun WidgetStudioScreen(
             onDismiss = { showAppPickerSheet = false }
         )
 
-        IosModalSheet(
+        StudioRenameSheet(
             visible = showRenameSheet,
-            title = "Rename Widget",
-            onDismiss = { showRenameSheet = false }
-        ) {
-            IosGroupedSection {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp)
-                ) {
-                    BasicText(
-                        text = "NAME",
-                        style = AetherTypography.SectionTitle
-                    )
-                    BasicTextField(
-                        value = renameDraft,
-                        onValueChange = { if (it.length <= 48) renameDraft = it },
-                        singleLine = true,
-                        cursorBrush = SolidColor(AetherColors.Accent),
-                        textStyle = AetherTypography.Body.copy(color = Color.White),
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(10.dp))
-                            .background(AetherColors.SurfaceElevated)
-                            .padding(horizontal = 12.dp, vertical = 10.dp)
-                    )
-                }
-            }
-            Spacer(modifier = Modifier.height(14.dp))
-            IosGroupedSection {
-                IosActionRow(
-                    label = "Save Name",
-                    labelColor = AetherColors.Accent,
-                    onClick = {
-                        val candidate = renameDraft
-                        showRenameSheet = false
-                        haptics.confirm()
-                        scope.launch {
-                            val res = repository.renameBundle(bundle.id, candidate)
-                            res.onSuccess { updated ->
-                                displayName = updated.name
-                                onBanner("Renamed to '${updated.name}'", AetherBannerTone.SUCCESS)
-                            }.onFailure { err ->
-                                onBanner(err.message ?: "Rename failed", AetherBannerTone.ERROR)
-                            }
-                        }
-                    }
-                )
-            }
-        }
+            initialName = displayName,
+            bundleId = bundle.id,
+            repository = repository,
+            onDismiss = { showRenameSheet = false },
+            onRenamed = { updatedName ->
+                displayName = updatedName
+                onBanner("Renamed to '$updatedName'", AetherBannerTone.SUCCESS)
+            },
+            onBanner = onBanner
+        )
 
         androidx.compose.animation.AnimatedVisibility(
             visible = showJsonEditor,
@@ -1598,7 +900,11 @@ fun WidgetStudioScreen(
                 onJsonDraftChange = { jsonDraft = it },
                 onClose = { requestCloseJson() },
                 onSaved = { updatedRecord, skippedCount ->
-                    preset = repository.loadPreset(updatedRecord)
+                    val loaded = repository.loadPreset(updatedRecord)
+                    preset = loaded
+                    if (loaded != null) {
+                        builderState.syncFromExternal(loaded, resetDirty = true)
+                    }
                     displayName = updatedRecord.name
                     renderTick++
                     showJsonEditor = false
@@ -1638,10 +944,6 @@ fun WidgetStudioScreen(
             onConfirm = {
                 showResetStyleConfirm = false
                 draftOverride = WidgetStyleOverride()
-                showAccentHexInput = false
-                showSurfaceHexInput = false
-                showTextHexInput = false
-                showBorderHexInput = false
                 scope.launch {
                     repository.resetStyleOverride(bundle.id)
                     onBanner("Style reset to preset default", AetherBannerTone.INFO)
@@ -1668,7 +970,11 @@ fun WidgetStudioScreen(
                     val res = repository.updateBundlePresetJson(bundle.id, prevJson)
                     res.onSuccess { (updatedRecord, _) ->
                         lastAiUndoJson = null
-                        preset = repository.loadPreset(updatedRecord)
+                        val loaded = repository.loadPreset(updatedRecord)
+                        preset = loaded
+                        if (loaded != null) {
+                            builderState.syncFromExternal(loaded, resetDirty = true)
+                        }
                         displayName = updatedRecord.name
                         renderTick++
                         showAiAssistantSheet = false
@@ -1689,7 +995,11 @@ fun WidgetStudioScreen(
                         if (!snapshotBefore.isNullOrBlank()) {
                             lastAiUndoJson = snapshotBefore
                         }
-                        preset = repository.loadPreset(updatedRecord)
+                        val loaded = repository.loadPreset(updatedRecord)
+                        preset = loaded
+                        if (loaded != null) {
+                            builderState.syncFromExternal(loaded, resetDirty = true)
+                        }
                         displayName = updatedRecord.name
                         renderTick++
                         showAiAssistantSheet = false
@@ -1741,6 +1051,1137 @@ fun WidgetStudioScreen(
                 }
             }
         )
+    }
+}
+
+@Composable
+private fun StudioStageSection(
+    studioMode: StudioMode,
+    activeTab: StudioTab,
+    displayName: String,
+    hasUnsavedChanges: Boolean,
+    wallpaperBitmap: Bitmap?,
+    activeWallpaperColorMatrix: FloatArray?,
+    useLiveSystemWallpaper: Boolean,
+    previewBitmap: Bitmap?,
+    buildPreviewBitmap: Bitmap?,
+    slotAspect: Float,
+    buildAspect: Float,
+    draftOverride: WidgetStyleOverride,
+    builderState: WidgetBuilderState,
+    bundleId: String,
+    selectedPinSlot: WidgetSlot,
+    onUpdateDraftOffset: (Float, Float) -> Unit,
+    onClose: () -> Unit,
+    onSave: () -> Unit,
+    onOpenAi: () -> Unit,
+    onOpenOverflow: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val haptics = rememberAetherHaptics()
+    val latestDraft by rememberUpdatedState(draftOverride)
+    var isDraggingStage by remember { mutableStateOf(false) }
+    var dragDeltaX by remember { mutableFloatStateOf(0f) }
+    var dragDeltaY by remember { mutableFloatStateOf(0f) }
+    var stageBoxSize by remember { mutableStateOf(IntSize.Zero) }
+
+    Box(modifier = modifier) {
+        StageBackdropCanvas(
+            wallpaperBitmap = wallpaperBitmap,
+            wallpaperColorMatrix = activeWallpaperColorMatrix,
+            useLiveSystemWallpaper = useLiveSystemWallpaper,
+            modifier = Modifier.fillMaxSize()
+        )
+
+        BoxWithConstraints(
+            modifier = Modifier
+                .fillMaxSize()
+                .statusBarsPadding()
+                .padding(top = 56.dp, bottom = 20.dp, start = 20.dp, end = 20.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            if (studioMode == StudioMode.BUILD) {
+                val availW = maxWidth.value.coerceAtLeast(1f)
+                val availH = maxHeight.value.coerceAtLeast(1f)
+                val fitW = if (availW / availH > buildAspect) {
+                    (availH * buildAspect).dp
+                } else {
+                    availW.dp
+                }
+                Box(
+                    modifier = Modifier
+                        .width(fitW)
+                        .aspectRatio(buildAspect),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = buildPreviewBitmap
+                    if (bmp != null && !bmp.isRecycled) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = displayName,
+                            contentScale = ContentScale.FillBounds,
+                            modifier = Modifier.fillMaxSize()
+                        )
+                    }
+                    BuilderCanvasOverlay(
+                        state = builderState,
+                        modifier = Modifier.fillMaxSize()
+                    )
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(slotAspect)
+                        .onSizeChanged { stageBoxSize = it }
+                        .pointerInput(bundleId, selectedPinSlot) {
+                            detectDragGestures(
+                                onDragStart = {
+                                    isDraggingStage = true
+                                    dragDeltaX = 0f
+                                    dragDeltaY = 0f
+                                },
+                                onDragEnd = {
+                                    val w = stageBoxSize.width.toFloat().coerceAtLeast(1f)
+                                    val h = stageBoxSize.height.toFloat().coerceAtLeast(1f)
+                                    val cur = latestDraft
+                                    val rawX = (cur.offsetX + dragDeltaX / w).coerceIn(-0.35f, 0.35f)
+                                    val rawY = (cur.offsetY + dragDeltaY / h).coerceIn(-0.35f, 0.35f)
+                                    val snappedX = if (abs(rawX) < 0.018f) 0f else rawX
+                                    val snappedY = if (abs(rawY) < 0.018f) 0f else rawY
+                                    dragDeltaX = 0f
+                                    dragDeltaY = 0f
+                                    isDraggingStage = false
+                                    onUpdateDraftOffset(snappedX, snappedY)
+                                },
+                                onDragCancel = {
+                                    dragDeltaX = 0f
+                                    dragDeltaY = 0f
+                                    isDraggingStage = false
+                                }
+                            ) { change, dragAmount ->
+                                change.consume()
+                                val w = stageBoxSize.width.toFloat().coerceAtLeast(1f)
+                                val h = stageBoxSize.height.toFloat().coerceAtLeast(1f)
+                                val cur = latestDraft
+                                val minDx = (-0.35f - cur.offsetX) * w
+                                val maxDx = (0.35f - cur.offsetX) * w
+                                val minDy = (-0.35f - cur.offsetY) * h
+                                val maxDy = (0.35f - cur.offsetY) * h
+                                val prevX = cur.offsetX + dragDeltaX / w
+                                val prevY = cur.offsetY + dragDeltaY / h
+                                var nextDx = (dragDeltaX + dragAmount.x).coerceIn(minDx, maxDx)
+                                var nextDy = (dragDeltaY + dragAmount.y).coerceIn(minDy, maxDy)
+                                val candX = cur.offsetX + nextDx / w
+                                val candY = cur.offsetY + nextDy / h
+                                if (abs(candX) < 0.018f) {
+                                    nextDx = -cur.offsetX * w
+                                    if (abs(prevX) >= 0.018f) haptics.tick()
+                                }
+                                if (abs(candY) < 0.018f) {
+                                    nextDy = -cur.offsetY * h
+                                    if (abs(prevY) >= 0.018f) haptics.tick()
+                                }
+                                dragDeltaX = nextDx
+                                dragDeltaY = nextDy
+                            }
+                        },
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = previewBitmap
+                    if (bmp != null && !bmp.isRecycled) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = displayName,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .graphicsLayer {
+                                    translationX = dragDeltaX
+                                    translationY = dragDeltaY
+                                }
+                        )
+                    }
+
+                    if (isDraggingStage || activeTab == StudioTab.LAYOUT) {
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            drawRoundRect(
+                                color = if (isDraggingStage) Color(0x75FFFFFF) else Color(0x36FFFFFF),
+                                cornerRadius = CornerRadius(18.dp.toPx(), 18.dp.toPx()),
+                                style = Stroke(
+                                    width = 1.dp.toPx(),
+                                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 10f), 0f)
+                                )
+                            )
+                            if (isDraggingStage) {
+                                val cx = size.width * 0.5f
+                                val cy = size.height * 0.5f
+                                if (abs(draftOverride.offsetX) < 0.005f) {
+                                    drawLine(
+                                        color = AetherColors.Accent.copy(alpha = 0.78f),
+                                        start = Offset(cx, 0f),
+                                        end = Offset(cx, size.height),
+                                        strokeWidth = 1.dp.toPx()
+                                    )
+                                }
+                                if (abs(draftOverride.offsetY) < 0.005f) {
+                                    drawLine(
+                                        color = AetherColors.Accent.copy(alpha = 0.78f),
+                                        start = Offset(0f, cy),
+                                        end = Offset(size.width, cy),
+                                        strokeWidth = 1.dp.toPx()
+                                    )
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        }
+
+        // Floating Top Controls
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .align(Alignment.TopCenter)
+                .statusBarsPadding()
+                .padding(horizontal = 16.dp, vertical = 10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            StudioCircleButton(
+                icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                onClick = onClose
+            )
+
+            Box(
+                modifier = Modifier
+                    .weight(1f, fill = false)
+                    .padding(horizontal = 10.dp)
+                    .clip(CircleShape)
+                    .background(Color(0x88141416))
+                    .border(0.5.dp, Color(0x28FFFFFF), CircleShape)
+                    .padding(horizontal = 14.dp, vertical = 7.dp)
+            ) {
+                BasicText(
+                    text = displayName,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AetherTypography.Caption.copy(
+                        color = Color.White,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+
+            Row(
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AnimatedVisibility(
+                    visible = hasUnsavedChanges,
+                    enter = fadeIn(AetherMotion.standardSpring()),
+                    exit = fadeOut(AetherMotion.standardSpring())
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .height(36.dp)
+                            .clip(CircleShape)
+                            .background(AetherColors.Accent)
+                            .tactileClick(onClick = onSave)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "Save",
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.OnAccent,
+                                fontWeight = FontWeight.Bold
+                            )
+                        )
+                    }
+                }
+
+                StudioCircleButton(
+                    icon = Icons.Rounded.AutoAwesome,
+                    onClick = onOpenAi
+                )
+
+                StudioCircleButton(
+                    icon = Icons.Rounded.MoreHoriz,
+                    onClick = onOpenOverflow
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun QuickStyleControlsContent(
+    activeTab: StudioTab,
+    preset: WidgetPreset?,
+    draftOverride: WidgetStyleOverride,
+    selectedPinSlot: WidgetSlot,
+    pinnedCount: Int,
+    slotAspect: Float,
+    wallpaperPalette: WallpaperColorPalette,
+    useAiMatch: Boolean,
+    isAiMatching: Boolean,
+    isParentScrolling: Boolean,
+    onDraftChange: (WidgetStyleOverride) -> Unit,
+    onSelectPinSlot: (WidgetSlot) -> Unit,
+    onAutoMatch: () -> Unit,
+    onPickFont: () -> Unit,
+    onOpenAppPicker: () -> Unit,
+    onBanner: (String, AetherBannerTone) -> Unit
+) {
+    var showAccentHexInput by remember { mutableStateOf(false) }
+    var accentHexText by remember { mutableStateOf(draftOverride.accentHex ?: "#FF6A2B") }
+
+    var showSurfaceHexInput by remember { mutableStateOf(false) }
+    var surfaceHexText by remember { mutableStateOf(draftOverride.surfaceTintHex ?: "#161B22") }
+
+    var showTextHexInput by remember { mutableStateOf(false) }
+    var textHexText by remember { mutableStateOf(draftOverride.textColorHex ?: "#E1E0DC") }
+
+    var showBorderHexInput by remember { mutableStateOf(false) }
+    var borderHexText by remember { mutableStateOf(draftOverride.borderColorHex ?: "#E1E0DC") }
+
+    LaunchedEffect(draftOverride.accentHex) {
+        draftOverride.accentHex?.let { accentHexText = it }
+    }
+    LaunchedEffect(draftOverride.surfaceTintHex) {
+        draftOverride.surfaceTintHex?.let { surfaceHexText = it }
+    }
+    LaunchedEffect(draftOverride.textColorHex) {
+        draftOverride.textColorHex?.let { textHexText = it }
+    }
+    LaunchedEffect(draftOverride.borderColorHex) {
+        draftOverride.borderColorHex?.let { borderHexText = it }
+    }
+
+    when (activeTab) {
+        StudioTab.STYLE -> {
+            if (!wallpaperPalette.isEmpty) {
+                WallpaperAutoMatchCard(
+                    palette = wallpaperPalette,
+                    useAi = useAiMatch,
+                    isMatching = isAiMatching,
+                    onAutoMatch = onAutoMatch
+                )
+            }
+
+            StudioSliderRow(
+                label = "Background Opacity",
+                valueLabel = "${(draftOverride.backgroundOpacity * 100f).roundToInt()}%",
+                value = draftOverride.backgroundOpacity,
+                valueRange = 0f..1f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    onDraftChange(draftOverride.copy(backgroundOpacity = next))
+                }
+            )
+
+            StudioLabeledSection(label = "Surface") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WidgetSurfacePreset.entries.forEach { presetOption ->
+                        StudioChip(
+                            label = presetOption.label,
+                            selected = draftOverride.surfacePreset == presetOption,
+                            onClick = {
+                                onDraftChange(draftOverride.copy(surfacePreset = presetOption))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            StudioColorRowSection(
+                label = "Surface Tint",
+                swatches = CURATED_SURFACE_TINTS,
+                wallpaperSwatches = wallpaperPalette.surfaceTints,
+                selectedHex = draftOverride.surfaceTintHex,
+                showHexInput = showSurfaceHexInput,
+                hexDraft = surfaceHexText,
+                onSelectHex = { hex ->
+                    showSurfaceHexInput = false
+                    onDraftChange(draftOverride.copy(surfaceTintHex = hex))
+                    if (hex != null) surfaceHexText = hex
+                },
+                onToggleHexInput = {
+                    surfaceHexText = draftOverride.surfaceTintHex ?: "#161B22"
+                    showSurfaceHexInput = !showSurfaceHexInput
+                },
+                onHexDraftChange = { surfaceHexText = it },
+                onApplyHex = { normalized ->
+                    if (normalized != null) {
+                        surfaceHexText = normalized
+                        onDraftChange(draftOverride.copy(surfaceTintHex = normalized))
+                        showSurfaceHexInput = false
+                    } else {
+                        onBanner("Enter valid hex like #161B22", AetherBannerTone.ERROR)
+                    }
+                }
+            )
+
+            StudioColorRowSection(
+                label = "Accent",
+                swatches = CURATED_ACCENTS,
+                wallpaperSwatches = wallpaperPalette.accents,
+                selectedHex = draftOverride.accentHex,
+                showHexInput = showAccentHexInput,
+                hexDraft = accentHexText,
+                onSelectHex = { hex ->
+                    showAccentHexInput = false
+                    onDraftChange(draftOverride.copy(accentHex = hex))
+                    if (hex != null) accentHexText = hex
+                },
+                onToggleHexInput = {
+                    accentHexText = draftOverride.accentHex ?: "#FF6A2B"
+                    showAccentHexInput = !showAccentHexInput
+                },
+                onHexDraftChange = { accentHexText = it },
+                onApplyHex = { normalized ->
+                    if (normalized != null) {
+                        accentHexText = normalized
+                        onDraftChange(draftOverride.copy(accentHex = normalized))
+                        showAccentHexInput = false
+                    } else {
+                        onBanner("Enter valid hex like #FF6A2B", AetherBannerTone.ERROR)
+                    }
+                }
+            )
+
+            val baseRadius = (preset?.canvas?.cornerRadius ?: 24f).coerceIn(0f, 48f)
+            val radiusValue = (draftOverride.cornerRadius ?: baseRadius).coerceIn(0f, 48f)
+            StudioSliderRow(
+                label = "Corner Radius",
+                valueLabel = if (draftOverride.cornerRadius == null) "Default" else "${radiusValue.roundToInt()}dp",
+                value = radiusValue,
+                valueRange = 0f..48f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    onDraftChange(draftOverride.copy(cornerRadius = next.roundToInt().toFloat()))
+                }
+            )
+
+            val borderW = (draftOverride.borderWidthDp ?: 1.2f).coerceIn(0f, 3f)
+            val borderWLabel = when {
+                draftOverride.borderWidthDp == null -> "Preset"
+                borderW <= 0.05f -> "Off"
+                else -> String.format(Locale.US, "%.1fdp", borderW)
+            }
+            StudioSliderRow(
+                label = "Card Border",
+                valueLabel = borderWLabel,
+                value = borderW,
+                valueRange = 0f..3f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    val snapped = (next * 10f).roundToInt() / 10f
+                    onDraftChange(
+                        draftOverride.copy(
+                            borderWidthDp = if (snapped <= 0.05f) 0f else snapped
+                        )
+                    )
+                }
+            )
+
+            if (draftOverride.borderWidthDp == null || borderW > 0.05f) {
+                StudioColorRowSection(
+                    label = "Border Color",
+                    swatches = CURATED_BORDER_COLORS,
+                    wallpaperSwatches = wallpaperPalette.borderColors,
+                    selectedHex = draftOverride.borderColorHex,
+                    showHexInput = showBorderHexInput,
+                    hexDraft = borderHexText,
+                    onSelectHex = { hex ->
+                        showBorderHexInput = false
+                        onDraftChange(
+                            draftOverride.copy(
+                                borderColorHex = hex,
+                                borderOpacity = if (hex != null && !draftOverride.hasCustomBorder()) 0.36f else draftOverride.borderOpacity
+                            )
+                        )
+                        if (hex != null) borderHexText = hex
+                    },
+                    onToggleHexInput = {
+                        borderHexText = draftOverride.borderColorHex ?: "#E1E0DC"
+                        showBorderHexInput = !showBorderHexInput
+                    },
+                    onHexDraftChange = { borderHexText = it },
+                    onApplyHex = { normalized ->
+                        if (normalized != null) {
+                            borderHexText = normalized
+                            onDraftChange(
+                                draftOverride.copy(
+                                    borderColorHex = normalized,
+                                    borderOpacity = if (!draftOverride.hasCustomBorder()) 0.36f else draftOverride.borderOpacity
+                                )
+                            )
+                            showBorderHexInput = false
+                        } else {
+                            onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
+                        }
+                    }
+                )
+
+                StudioSliderRow(
+                    label = "Border Opacity",
+                    valueLabel = "${(draftOverride.borderOpacity * 100f).roundToInt()}%",
+                    value = draftOverride.borderOpacity,
+                    valueRange = 0.05f..1f,
+                    isParentScrolling = isParentScrolling,
+                    onValueChange = { next ->
+                        onDraftChange(draftOverride.copy(borderOpacity = next))
+                    }
+                )
+            }
+        }
+
+        StudioTab.TYPE -> {
+            StudioLabeledSection(
+                label = "Font",
+                trailing = if (draftOverride.fontPreset == WidgetFontPreset.CUSTOM) {
+                    draftOverride.customFontName ?: "Custom"
+                } else {
+                    draftOverride.fontPreset.label
+                }
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    listOf(
+                        WidgetFontPreset.DEFAULT,
+                        WidgetFontPreset.SANS,
+                        WidgetFontPreset.LIGHT,
+                        WidgetFontPreset.MONO
+                    ).forEach { fontOption ->
+                        StudioChip(
+                            label = fontOption.label,
+                            selected = draftOverride.fontPreset == fontOption,
+                            onClick = {
+                                onDraftChange(draftOverride.copy(fontPreset = fontOption))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+
+                Spacer(modifier = Modifier.height(8.dp))
+
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    if (!draftOverride.customFontPath.isNullOrBlank()) {
+                        StudioChip(
+                            label = draftOverride.customFontName ?: "Custom Font",
+                            selected = draftOverride.fontPreset == WidgetFontPreset.CUSTOM,
+                            onClick = {
+                                onDraftChange(draftOverride.copy(fontPreset = WidgetFontPreset.CUSTOM))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                    Row(
+                        modifier = Modifier
+                            .weight(1f)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(10.dp))
+                            .background(AetherColors.SurfaceElevated)
+                            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
+                            .tactileClick(onClick = onPickFont)
+                            .padding(horizontal = 10.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally)
+                    ) {
+                        AetherIcon(
+                            imageVector = Icons.Rounded.Add,
+                            tint = AetherColors.Accent,
+                            modifier = Modifier.size(15.dp)
+                        )
+                        BasicText(
+                            text = "Import .ttf / .otf",
+                            maxLines = 1,
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.Accent,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                    }
+                }
+            }
+
+            StudioColorRowSection(
+                label = "Text Color",
+                swatches = CURATED_TEXT_COLORS,
+                wallpaperSwatches = wallpaperPalette.textColors,
+                selectedHex = draftOverride.textColorHex,
+                showHexInput = showTextHexInput,
+                hexDraft = textHexText,
+                onSelectHex = { hex ->
+                    showTextHexInput = false
+                    onDraftChange(draftOverride.copy(textColorHex = hex))
+                    if (hex != null) textHexText = hex
+                },
+                onToggleHexInput = {
+                    textHexText = draftOverride.textColorHex ?: "#E1E0DC"
+                    showTextHexInput = !showTextHexInput
+                },
+                onHexDraftChange = { textHexText = it },
+                onApplyHex = { normalized ->
+                    if (normalized != null) {
+                        textHexText = normalized
+                        onDraftChange(draftOverride.copy(textColorHex = normalized))
+                        showTextHexInput = false
+                    } else {
+                        onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
+                    }
+                }
+            )
+
+            StudioSliderRow(
+                label = "Text Opacity",
+                valueLabel = "${(draftOverride.textOpacity * 100f).roundToInt()}%",
+                value = draftOverride.textOpacity,
+                valueRange = 0.15f..1f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    onDraftChange(draftOverride.copy(textOpacity = next))
+                }
+            )
+
+            StudioSliderRow(
+                label = "Subtext Opacity",
+                valueLabel = "${(draftOverride.secondaryTextDim * 100f).roundToInt()}%",
+                value = draftOverride.secondaryTextDim,
+                valueRange = 0.30f..1f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    onDraftChange(draftOverride.copy(secondaryTextDim = next))
+                }
+            )
+
+            StudioLabeledSection(label = "Text Shadow") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WidgetTextShadowPreset.entries.forEach { shadowOpt ->
+                        StudioChip(
+                            label = shadowOpt.label,
+                            selected = draftOverride.textShadowPreset == shadowOpt,
+                            onClick = {
+                                onDraftChange(draftOverride.copy(textShadowPreset = shadowOpt))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            val trackingVal = draftOverride.letterSpacingDelta.coerceIn(-0.15f, 0.15f)
+            val trackingLabel = when {
+                abs(trackingVal) < 0.005f -> "Preset"
+                trackingVal > 0f -> String.format(Locale.US, "+%.2fem", trackingVal)
+                else -> String.format(Locale.US, "%.2fem", trackingVal)
+            }
+            StudioSliderRow(
+                label = "Letter Spacing",
+                valueLabel = trackingLabel,
+                value = trackingVal,
+                valueRange = -0.15f..0.15f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    val snapped = if (abs(next) < 0.008f) 0f else (next * 100f).roundToInt() / 100f
+                    onDraftChange(draftOverride.copy(letterSpacingDelta = snapped))
+                }
+            )
+
+            StudioLabeledSection(label = "Text Case") {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WidgetTextCasePreset.entries.forEach { caseOpt ->
+                        StudioChip(
+                            label = caseOpt.label,
+                            selected = draftOverride.textCasePreset == caseOpt,
+                            onClick = {
+                                onDraftChange(draftOverride.copy(textCasePreset = caseOpt))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            StudioLabeledSection(label = "Clock Format") {
+                val clockOptions: List<Pair<Boolean?, String>> = listOf(
+                    null to "Preset",
+                    true to "12h",
+                    false to "24h"
+                )
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    clockOptions.forEach { (value, label) ->
+                        StudioChip(
+                            label = label,
+                            selected = draftOverride.use12HourClock == value,
+                            onClick = {
+                                onDraftChange(draftOverride.copy(use12HourClock = value))
+                            },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+        }
+
+        StudioTab.LAYOUT -> {
+            StudioLabeledSection(
+                label = "Pin Size",
+                trailing = if (pinnedCount > 0) "$pinnedCount active" else null
+            ) {
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    WidgetSlot.entries.forEach { slot ->
+                        StudioChip(
+                            label = slot.label,
+                            selected = selectedPinSlot == slot,
+                            onClick = { onSelectPinSlot(slot) },
+                            modifier = Modifier.weight(1f)
+                        )
+                    }
+                }
+            }
+
+            StudioLabeledSection(
+                label = "Anchor Inside Pin",
+                trailing = "Drag widget above to fine-tune"
+            ) {
+                val anchorRows = listOf(
+                    listOf(WidgetAnchor.TOP_LEFT, WidgetAnchor.TOP_CENTER, WidgetAnchor.TOP_RIGHT),
+                    listOf(WidgetAnchor.CENTER_LEFT, WidgetAnchor.CENTER, WidgetAnchor.CENTER_RIGHT),
+                    listOf(WidgetAnchor.BOTTOM_LEFT, WidgetAnchor.BOTTOM_CENTER, WidgetAnchor.BOTTOM_RIGHT)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    anchorRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowItems.forEach { anchor ->
+                                StudioChip(
+                                    label = anchor.shortLabel,
+                                    selected = draftOverride.anchor == anchor,
+                                    onClick = {
+                                        onDraftChange(
+                                            draftOverride.copy(
+                                                anchor = anchor,
+                                                offsetX = 0f,
+                                                offsetY = 0f
+                                            )
+                                        )
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                }
+            }
+
+            StudioSliderRow(
+                label = "Horizontal Nudge (X)",
+                valueLabel = formatSignedPercent(draftOverride.offsetX),
+                value = draftOverride.offsetX,
+                valueRange = -0.35f..0.35f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    val snapped = if (abs(next) < 0.015f) 0f else next
+                    onDraftChange(draftOverride.copy(offsetX = snapped))
+                }
+            )
+
+            StudioSliderRow(
+                label = "Vertical Nudge (Y)",
+                valueLabel = formatSignedPercent(draftOverride.offsetY),
+                value = draftOverride.offsetY,
+                valueRange = -0.35f..0.35f,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    val snapped = if (abs(next) < 0.015f) 0f else next
+                    onDraftChange(draftOverride.copy(offsetY = snapped))
+                }
+            )
+
+            val isFreeformScale = preset?.let {
+                WidgetCanvasRenderer.isFreeformScalable(it, draftOverride)
+            } ?: false
+            val maxScale = preset?.let {
+                WidgetCanvasRenderer.maxScaleFor(it, draftOverride)
+            } ?: WidgetCanvasRenderer.MAX_FRAMED_SCALE
+            val clampedScale = draftOverride.contentScale
+                .coerceIn(WidgetCanvasRenderer.MIN_SCALE, maxScale)
+
+            StudioSliderRow(
+                label = if (isFreeformScale) "Scale · Freeform" else "Scale / Inner Zoom",
+                valueLabel = "${(clampedScale * 100f).roundToInt()}%",
+                value = clampedScale,
+                valueRange = WidgetCanvasRenderer.MIN_SCALE..maxScale,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    val snapped = if (abs(next - 1f) < 0.025f) 1f else next
+                    onDraftChange(draftOverride.copy(contentScale = snapped))
+                }
+            )
+
+            val fitMaxTarget = preset?.let {
+                WidgetCanvasRenderer.computeAutoFitMaxScale(it, slotAspect, draftOverride)
+            } ?: maxScale
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                StudioChip(
+                    label = "75%",
+                    selected = abs(clampedScale - 0.75f) < 0.02f,
+                    onClick = { onDraftChange(draftOverride.copy(contentScale = 0.75f)) },
+                    modifier = Modifier.weight(1f)
+                )
+                StudioChip(
+                    label = "100%",
+                    selected = abs(clampedScale - 1.0f) < 0.02f,
+                    onClick = { onDraftChange(draftOverride.copy(contentScale = 1.0f)) },
+                    modifier = Modifier.weight(1f)
+                )
+                StudioChip(
+                    label = if (isFreeformScale) {
+                        "Fit Max (${(fitMaxTarget * 100f).roundToInt()}%)"
+                    } else {
+                        "Max (${(maxScale * 100f).roundToInt()}%)"
+                    },
+                    selected = abs(clampedScale - fitMaxTarget) < 0.03f,
+                    onClick = {
+                        onDraftChange(draftOverride.copy(contentScale = fitMaxTarget))
+                    },
+                    modifier = Modifier.weight(1.4f)
+                )
+            }
+
+            StudioLabeledSection(
+                label = "On Tap Action",
+                trailing = if (draftOverride.tapOverride == WidgetTapOverride.CUSTOM_APP) {
+                    draftOverride.customTapLabel ?: draftOverride.customTapPackage
+                } else {
+                    null
+                }
+            ) {
+                val tapRows = listOf(
+                    listOf(WidgetTapOverride.PRESET, WidgetTapOverride.CLOCK, WidgetTapOverride.CALENDAR),
+                    listOf(WidgetTapOverride.MUSIC, WidgetTapOverride.REFRESH, WidgetTapOverride.OPEN_AETHER)
+                )
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    tapRows.forEach { rowItems ->
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            rowItems.forEach { tapOption ->
+                                StudioChip(
+                                    label = tapOption.label,
+                                    selected = draftOverride.tapOverride == tapOption,
+                                    onClick = {
+                                        onDraftChange(draftOverride.copy(tapOverride = tapOption))
+                                    },
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
+                        }
+                    }
+                    val isCustomApp = draftOverride.tapOverride == WidgetTapOverride.CUSTOM_APP
+                    val customChipLabel = if (isCustomApp && !draftOverride.customTapLabel.isNullOrBlank()) {
+                        "App · ${draftOverride.customTapLabel} (Change)"
+                    } else {
+                        "Choose Any Installed App…"
+                    }
+                    StudioChip(
+                        label = customChipLabel,
+                        selected = isCustomApp,
+                        onClick = onOpenAppPicker,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StudioOverflowMenuSheet(
+    visible: Boolean,
+    displayName: String,
+    bundle: WidgetBundleRecord,
+    repository: WidgetRepository,
+    draftOverride: WidgetStyleOverride,
+    savedOverride: WidgetStyleOverride,
+    hasUnsavedChanges: Boolean,
+    onDismiss: () -> Unit,
+    onApplyPastedStyle: (WidgetStyleOverride) -> Unit,
+    onRequestResetStyle: () -> Unit,
+    onOpenAiAssistant: () -> Unit,
+    onOpenAiSettings: () -> Unit,
+    onOpenJsonEditor: () -> Unit,
+    onOpenRename: () -> Unit,
+    onSaveAllPending: suspend () -> Boolean,
+    onRefresh: () -> Unit,
+    onRequestDelete: () -> Unit,
+    onBanner: (String, AetherBannerTone) -> Unit
+) {
+    val context = LocalContext.current
+    val scope = rememberCoroutineScope()
+    val haptics = rememberAetherHaptics()
+
+    IosModalSheet(
+        visible = visible,
+        title = displayName,
+        onDismiss = onDismiss
+    ) {
+        val copiedStyle = WidgetStyleClipboard.copiedStyle
+        val copiedSource = WidgetStyleClipboard.sourceName
+        IosGroupedSection {
+            IosActionRow(
+                label = "Copy Style",
+                labelColor = AetherColors.LabelPrimary,
+                onClick = {
+                    onDismiss()
+                    haptics.tick()
+                    WidgetStyleClipboard.copyFrom(draftOverride, displayName)
+                    onBanner("Style copied from '$displayName'", AetherBannerTone.SUCCESS)
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Paste Style",
+                labelColor = if (copiedStyle != null) AetherColors.Accent else AetherColors.LabelTertiary,
+                trailingText = copiedSource,
+                enabled = copiedStyle != null,
+                onClick = {
+                    val src = WidgetStyleClipboard.copiedStyle ?: return@IosActionRow
+                    onDismiss()
+                    haptics.confirm()
+                    val merged = draftOverride.applyVisualStyleFrom(src)
+                    onApplyPastedStyle(merged)
+                    val fromLabel = copiedSource?.let { " from '$it'" }.orEmpty()
+                    onBanner("Pasted style$fromLabel", AetherBannerTone.SUCCESS)
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Reset Style",
+                labelColor = AetherColors.LabelPrimary,
+                onClick = {
+                    onDismiss()
+                    if (draftOverride.isDefault() && savedOverride.isDefault()) {
+                        onBanner("Style is already at preset default", AetherBannerTone.INFO)
+                    } else {
+                        onRequestResetStyle()
+                    }
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "AI Widget Studio",
+                labelColor = AetherColors.Accent,
+                onClick = {
+                    onDismiss()
+                    onOpenAiAssistant()
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Google AI Studio Key",
+                labelColor = AetherColors.LabelPrimary,
+                onClick = {
+                    onDismiss()
+                    onOpenAiSettings()
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Edit JSON",
+                labelColor = AetherColors.LabelPrimary,
+                onClick = onOpenJsonEditor
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Copy Preset JSON",
+                labelColor = AetherColors.LabelPrimary,
+                onClick = {
+                    onDismiss()
+                    val raw = repository.readPresetJson(bundle)
+                    if (raw != null) {
+                        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+                        cm?.setPrimaryClip(ClipData.newPlainText(displayName, raw))
+                        onBanner("Preset JSON copied", AetherBannerTone.SUCCESS)
+                    } else {
+                        onBanner("Could not read preset.json", AetherBannerTone.ERROR)
+                    }
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Rename",
+                labelColor = AetherColors.LabelPrimary,
+                onClick = {
+                    onDismiss()
+                    onOpenRename()
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Duplicate",
+                labelColor = AetherColors.LabelPrimary,
+                onClick = {
+                    onDismiss()
+                    haptics.confirm()
+                    scope.launch {
+                        if (hasUnsavedChanges) {
+                            if (!onSaveAllPending()) return@launch
+                        }
+                        val res = repository.duplicateBundle(bundle.id)
+                        res.onSuccess { copy ->
+                            onBanner("Duplicated '${copy.name}'", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Duplicate failed", AetherBannerTone.ERROR)
+                        }
+                    }
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Download .aether",
+                labelColor = AetherColors.LabelPrimary,
+                trailingText = "Downloads",
+                onClick = {
+                    onDismiss()
+                    haptics.tick()
+                    scope.launch {
+                        if (hasUnsavedChanges) {
+                            if (!onSaveAllPending()) return@launch
+                        }
+                        val res = repository.downloadBundleArchive(bundle.id)
+                        res.onSuccess { savedPath ->
+                            onBanner("Saved to $savedPath", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Download failed", AetherBannerTone.ERROR)
+                        }
+                    }
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Refresh",
+                onClick = {
+                    onDismiss()
+                    onRefresh()
+                }
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Delete",
+                labelColor = AetherColors.Red,
+                onClick = {
+                    onDismiss()
+                    onRequestDelete()
+                }
+            )
+        }
+    }
+}
+
+@Composable
+private fun StudioRenameSheet(
+    visible: Boolean,
+    initialName: String,
+    bundleId: String,
+    repository: WidgetRepository,
+    onDismiss: () -> Unit,
+    onRenamed: (String) -> Unit,
+    onBanner: (String, AetherBannerTone) -> Unit
+) {
+    val scope = rememberCoroutineScope()
+    val haptics = rememberAetherHaptics()
+    var renameDraft by remember(bundleId) { mutableStateOf(initialName) }
+
+    LaunchedEffect(visible, initialName) {
+        if (visible) {
+            renameDraft = initialName
+        }
+    }
+
+    IosModalSheet(
+        visible = visible,
+        title = "Rename Widget",
+        onDismiss = onDismiss
+    ) {
+        IosGroupedSection {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .padding(horizontal = 16.dp, vertical = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BasicText(
+                    text = "NAME",
+                    style = AetherTypography.SectionTitle
+                )
+                BasicTextField(
+                    value = renameDraft,
+                    onValueChange = { if (it.length <= 48) renameDraft = it },
+                    singleLine = true,
+                    cursorBrush = SolidColor(AetherColors.Accent),
+                    textStyle = AetherTypography.Body.copy(color = Color.White),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(10.dp))
+                        .background(AetherColors.SurfaceElevated)
+                        .padding(horizontal = 12.dp, vertical = 10.dp)
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        IosGroupedSection {
+            IosActionRow(
+                label = "Save Name",
+                labelColor = AetherColors.Accent,
+                onClick = {
+                    val candidate = renameDraft
+                    onDismiss()
+                    haptics.confirm()
+                    scope.launch {
+                        val res = repository.renameBundle(bundleId, candidate)
+                        res.onSuccess { updated ->
+                            onRenamed(updated.name)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Rename failed", AetherBannerTone.ERROR)
+                        }
+                    }
+                }
+            )
+        }
     }
 }
 
@@ -2368,19 +2809,27 @@ private fun StudioCircleButton(
 }
 
 @Composable
-private fun StudioSegmentedBar(
-    tabs: List<StudioTab>,
-    selected: StudioTab,
-    onSelect: (StudioTab) -> Unit
+private fun <T> StudioSegmentedBar(
+    tabs: List<T>,
+    selected: T,
+    labelOf: (T) -> String,
+    onSelect: (T) -> Unit,
+    modifier: Modifier = Modifier,
+    compact: Boolean = false
 ) {
     val haptics = rememberAetherHaptics()
+    val outerRadius = if (compact) 18.dp else 22.dp
+    val pillRadius = if (compact) 14.dp else 18.dp
+    val barHeight = if (compact) 30.dp else 36.dp
+    val pad = if (compact) 3.dp else 4.dp
+
     BoxWithConstraints(
-        modifier = Modifier
+        modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
+            .clip(RoundedCornerShape(outerRadius))
             .background(AetherColors.SurfaceSecondary)
-            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
-            .padding(4.dp)
+            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(outerRadius))
+            .padding(pad)
     ) {
         val count = tabs.size.coerceAtLeast(1)
         val slotW = maxWidth / count
@@ -2395,8 +2844,8 @@ private fun StudioSegmentedBar(
             modifier = Modifier
                 .offset { IntOffset(pillOffset.roundToPx(), 0) }
                 .width(slotW)
-                .height(36.dp)
-                .clip(RoundedCornerShape(18.dp))
+                .height(barHeight)
+                .clip(RoundedCornerShape(pillRadius))
                 .background(AetherColors.Accent)
         )
 
@@ -2411,26 +2860,133 @@ private fun StudioSegmentedBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
+                        .height(barHeight)
+                        .clip(RoundedCornerShape(pillRadius))
                         .tactileClick(pressedScale = 0.96f) {
                             if (!isSelected) {
                                 haptics.tick()
                                 onSelect(tab)
                             }
-                        },
+                        }
+                        .padding(horizontal = if (compact) 4.dp else 6.dp),
                     contentAlignment = Alignment.Center
                 ) {
                     BasicText(
-                        text = tab.label,
+                        text = labelOf(tab),
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         style = AetherTypography.Caption.copy(
                             color = fg,
+                            fontSize = if (compact) 11.sp else 12.5.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
             }
         }
+    }
+}
+
+@Composable
+private fun BuilderMiniToolbar(
+    canUndo: Boolean,
+    canRedo: Boolean,
+    snapEnabled: Boolean,
+    showTouchZones: Boolean,
+    onUndo: () -> Unit,
+    onRedo: () -> Unit,
+    onToggleSnap: () -> Unit,
+    onToggleZones: () -> Unit,
+    onOpenJson: () -> Unit
+) {
+    Row(
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(3.dp)
+    ) {
+        BuilderMiniIconButton(
+            icon = Icons.AutoMirrored.Rounded.Undo,
+            contentDescription = "Undo",
+            enabled = canUndo,
+            active = false,
+            onClick = onUndo
+        )
+        BuilderMiniIconButton(
+            icon = Icons.AutoMirrored.Rounded.Redo,
+            contentDescription = "Redo",
+            enabled = canRedo,
+            active = false,
+            onClick = onRedo
+        )
+        BuilderMiniIconButton(
+            icon = Icons.Rounded.GridOn,
+            contentDescription = "Snap",
+            enabled = true,
+            active = snapEnabled,
+            onClick = onToggleSnap
+        )
+        BuilderMiniIconButton(
+            icon = Icons.Rounded.TouchApp,
+            contentDescription = "Zones",
+            enabled = true,
+            active = showTouchZones,
+            onClick = onToggleZones
+        )
+        Box(
+            modifier = Modifier
+                .height(30.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(AetherColors.SurfaceSecondary)
+                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
+                .tactileClick(pressedScale = 0.94f, onClick = onOpenJson)
+                .padding(horizontal = 7.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            BasicText(
+                text = "JSON",
+                maxLines = 1,
+                style = AetherTypography.TabLabel.copy(
+                    color = AetherColors.LabelPrimary,
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold
+                )
+            )
+        }
+    }
+}
+
+@Composable
+private fun BuilderMiniIconButton(
+    icon: ImageVector,
+    contentDescription: String,
+    enabled: Boolean,
+    active: Boolean,
+    onClick: () -> Unit
+) {
+    val bg = if (active) AetherColors.Accent else AetherColors.SurfaceSecondary
+    val tint = when {
+        active -> AetherColors.OnAccent
+        enabled -> AetherColors.LabelPrimary
+        else -> AetherColors.LabelTertiary.copy(alpha = 0.45f)
+    }
+    Box(
+        modifier = Modifier
+            .size(30.dp)
+            .clip(RoundedCornerShape(10.dp))
+            .background(bg)
+            .border(
+                width = 0.5.dp,
+                color = if (active) Color.Transparent else AetherColors.Hairline,
+                shape = RoundedCornerShape(10.dp)
+            )
+            .tactileClick(enabled = enabled, pressedScale = 0.92f, onClick = onClick),
+        contentAlignment = Alignment.Center
+    ) {
+        AetherIcon(
+            imageVector = icon,
+            tint = tint,
+            contentDescription = contentDescription,
+            modifier = Modifier.size(16.dp)
+        )
     }
 }
 

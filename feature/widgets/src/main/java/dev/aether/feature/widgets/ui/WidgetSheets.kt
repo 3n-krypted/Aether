@@ -22,6 +22,7 @@ fun WidgetEngineSheet(
     onLiveTickChange: (Boolean) -> Unit,
     onOpenMediaAccess: () -> Unit,
     onOpenAutostart: () -> Unit,
+    onCreateNewWidget: () -> Unit = {},
     onOpenAiSettings: () -> Unit = {},
     onExportAiSkill: () -> Unit,
     onPasteJson: () -> Unit,
@@ -33,6 +34,17 @@ fun WidgetEngineSheet(
         title = "Widgets",
         onDismiss = onDismiss
     ) {
+        IosGroupedSection(title = "Widget Studio") {
+            IosActionRow(
+                label = "Create New Widget",
+                labelColor = AetherColors.Accent,
+                showChevron = true,
+                onClick = onCreateNewWidget
+            )
+        }
+
+        Spacer(modifier = Modifier.height(14.dp))
+
         IosGroupedSection(title = "Sync & Permissions") {
             IosToggleRow(
                 label = "Live 1-Min Clock Sync",

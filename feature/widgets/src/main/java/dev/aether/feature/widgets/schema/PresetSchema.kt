@@ -122,6 +122,8 @@ data class TextLayer(
     val fontSize: Float = 18f,
     val fontWeight: String = "normal",
     val color: String = "#FFFFFF",
+    val strokeColor: String? = null,
+    val strokeWidth: Float = 0f,
     val align: String = "left",
     val verticalAlign: String = "top",
     val maxLines: Int = 1,
@@ -547,6 +549,14 @@ object PresetJson {
                 }
                 if ("align" !in map && map["textAlign"] is JsonPrimitive) {
                     map["align"] = map["textAlign"]!!
+                    changed = true
+                }
+                if ("strokeColor" !in map && map["outlineColor"] is JsonPrimitive) {
+                    map["strokeColor"] = map["outlineColor"]!!
+                    changed = true
+                }
+                if ("strokeWidth" !in map && map["outlineWidth"] is JsonPrimitive) {
+                    map["strokeWidth"] = map["outlineWidth"]!!
                     changed = true
                 }
             }

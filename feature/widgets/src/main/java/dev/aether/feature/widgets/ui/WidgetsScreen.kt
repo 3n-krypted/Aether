@@ -117,6 +117,9 @@ fun WidgetsScreen(
 
     var showEngineSheet by remember { mutableStateOf(false) }
     var showAiSettingsSheet by remember { mutableStateOf(false) }
+    var showAddActionSheet by remember { mutableStateOf(false) }
+    var showCreateWidgetSheet by remember { mutableStateOf(false) }
+    var isCreatingWidget by remember { mutableStateOf(false) }
     var renderTick by remember { mutableLongStateOf(0L) }
     var mediaAccessEnabled by remember { mutableStateOf(MediaStateStore.isListenerEnabled(context)) }
     var hasMusicWidgets by remember { mutableStateOf(false) }
@@ -208,9 +211,27 @@ fun WidgetsScreen(
         widgetFilePicker.launch(arrayOf("*/*"))
     }
 
+    val pasteFromClipboard: () -> Unit = {
+        val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
+        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        if (clipText.isBlank()) {
+            onBanner("Clipboard is empty", AetherBannerTone.ERROR)
+        } else {
+            scope.launch {
+                val res = repository.importJsonStringWithReport(clipText)
+                res.onSuccess { outcome ->
+                    onBanner(outcome.summaryMessage, AetherBannerTone.SUCCESS)
+                }.onFailure { err ->
+                    val detail = err.message?.take(120) ?: "Invalid JSON"
+                    onBanner("Paste failed: $detail", AetherBannerTone.ERROR)
+                }
+            }
+        }
+    }
+
     LaunchedEffect(importEvents) {
         importEvents?.collect {
-            launchImport()
+            showAddActionSheet = true
         }
     }
 
@@ -351,7 +372,7 @@ fun WidgetsScreen(
                         QuietEmptyState(
                             icon = Icons.Rounded.GridView,
                             title = "No Widgets",
-                            onAction = launchImport
+                            onAction = { showAddActionSheet = true }
                         )
                     }
                 }
@@ -453,6 +474,10 @@ fun WidgetsScreen(
                 showEngineSheet = false
                 openBackgroundAutostart()
             },
+            onCreateNewWidget = {
+                showEngineSheet = false
+                showCreateWidgetSheet = true
+            },
             onOpenAiSettings = {
                 showEngineSheet = false
                 showAiSettingsSheet = true
@@ -470,21 +495,7 @@ fun WidgetsScreen(
             },
             onPasteJson = {
                 showEngineSheet = false
-                val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
-                if (clipText.isBlank()) {
-                    onBanner("Clipboard is empty", AetherBannerTone.ERROR)
-                } else {
-                    scope.launch {
-                        val res = repository.importJsonStringWithReport(clipText)
-                        res.onSuccess { outcome ->
-                            onBanner(outcome.summaryMessage, AetherBannerTone.SUCCESS)
-                        }.onFailure { err ->
-                            val detail = err.message?.take(120) ?: "Invalid JSON"
-                            onBanner("Paste failed: $detail", AetherBannerTone.ERROR)
-                        }
-                    }
-                }
+                pasteFromClipboard()
             },
             onRefreshAll = {
                 scope.launch {
@@ -521,6 +532,46 @@ fun WidgetsScreen(
             store = repository.aiStore,
             onBanner = onBanner,
             onDismiss = { showAiSettingsSheet = false }
+        )
+
+        AddWidgetActionSheet(
+            visible = showAddActionSheet,
+            onCreateNew = {
+                showAddActionSheet = false
+                showCreateWidgetSheet = true
+            },
+            onImportFile = {
+                showAddActionSheet = false
+                launchImport()
+            },
+            onPasteJson = {
+                showAddActionSheet = false
+                pasteFromClipboard()
+            },
+            onDismiss = { showAddActionSheet = false }
+        )
+
+        CreateWidgetSheet(
+            visible = showCreateWidgetSheet,
+            repository = repository,
+            isCreating = isCreatingWidget,
+            onCreate = { preset ->
+                if (!isCreatingWidget) {
+                    scope.launch {
+                        isCreatingWidget = true
+                        val res = repository.createNewBundle(preset)
+                        isCreatingWidget = false
+                        res.onSuccess { record ->
+                            showCreateWidgetSheet = false
+                            onBanner("Created '${record.name}'", AetherBannerTone.SUCCESS)
+                            onSelectWidget(record)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Could not create widget", AetherBannerTone.ERROR)
+                        }
+                    }
+                }
+            },
+            onDismiss = { showCreateWidgetSheet = false }
         )
     }
 }
