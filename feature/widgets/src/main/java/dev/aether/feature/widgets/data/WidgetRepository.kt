@@ -25,7 +25,6 @@ import dev.aether.core.storage.ZipLimits
 import dev.aether.feature.widgets.engine.RemoteViewsDispatcher
 import dev.aether.feature.widgets.engine.TokenResolver
 import dev.aether.feature.widgets.engine.WidgetCanvasRenderer
-import dev.aether.feature.widgets.kwgt.KwgtImporter
 import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.model.WidgetEngineConfig
 import dev.aether.feature.widgets.model.WidgetSlot
@@ -133,7 +132,7 @@ class WidgetRepository(
             } else {
                 val rawText = bytes.toString(Charsets.UTF_8)
                 val extracted = extractWidgetJson(rawText)
-                    ?: error("Unsupported file. Pick a .json, .zip, .aether, or .kwgt widget file.")
+                    ?: error("Unsupported file. Pick a .json, .zip, or .aether widget file.")
                 importJsonStringWithReport(extracted).getOrThrow()
             }
         }
@@ -593,39 +592,12 @@ class WidgetRepository(
                 val bundleRoot = presetFile.parentFile ?: extractDir
                 val rawPresetText = presetFile.readText(Charsets.UTF_8)
 
-                val isKwgt = KwgtImporter.isKwgtPreset(rawPresetText)
-                val isKwgtFileName = displayName?.endsWith(".kwgt", ignoreCase = true) == true
                 if (!rawPresetText.trimStart('\uFEFF').trim().startsWith("{")) {
-                    if (isKwgtFileName) {
-                        error("This .kwgt preset is locked/encrypted by its creator and cannot be imported.")
-                    }
                     error("Invalid preset.json in archive")
                 }
 
-                val preset: WidgetPreset
-                val summaryMsg: String
-                if (isKwgt) {
-                    val report = KwgtImporter.convert(
-                        rawJson = rawPresetText,
-                        bundleRoot = bundleRoot,
-                        fallbackTitle = displayName ?: "KWGT Widget"
-                    )
-                    preset = report.preset
-                    // Preserve original Kustom JSON alongside converted Aether Schema v2 preset.json
-                    File(bundleRoot, "kwgt_original.json").writeText(rawPresetText, Charsets.UTF_8)
-                    val encodedAetherJson = PresetJson.serializer.encodeToString(preset)
-                    presetFile.writeText(encodedAetherJson, Charsets.UTF_8)
-
-                    summaryMsg = buildString {
-                        append("Imported KWGT '${preset.name}' · ${report.convertedLayers} layers")
-                        if (report.skippedModules > 0) {
-                            append(", ${report.skippedModules} skipped")
-                        }
-                    }
-                } else {
-                    preset = PresetJson.decode(rawPresetText)
-                    summaryMsg = "Imported '${preset.name.ifBlank { "Widget" }}'"
-                }
+                val preset: WidgetPreset = PresetJson.decode(rawPresetText)
+                val summaryMsg = "Imported '${preset.name.ifBlank { "Widget" }}'"
 
                 val record = WidgetBundleRecord(
                     id = id,

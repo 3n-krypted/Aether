@@ -44,6 +44,8 @@ import dev.aether.feature.widgets.schema.PresetJson
 import dev.aether.feature.widgets.schema.RefreshAction
 import dev.aether.feature.widgets.schema.ToggleStateAction
 import dev.aether.feature.widgets.schema.TouchZone
+import dev.aether.feature.widgets.schema.VolumeDownAction
+import dev.aether.feature.widgets.schema.VolumeUpAction
 import dev.aether.feature.widgets.schema.WidgetPreset
 import java.io.File
 import java.io.FileOutputStream
@@ -434,6 +436,8 @@ class RemoteViewsDispatcher(
                 is MediaPlayPauseAction,
                 is MediaNextAction,
                 is MediaPrevAction,
+                is VolumeUpAction,
+                is VolumeDownAction,
                 is ToggleStateAction,
                 is RefreshAction -> true
                 else -> false
@@ -554,6 +558,22 @@ class RemoteViewsDispatcher(
             is OpenMediaAppAction -> launchActivityIntent(
                 WidgetLaunchActivity.MODE_MEDIA,
                 null,
+                requestCode,
+                flags
+            )
+
+            is VolumeUpAction -> broadcastActionIntent(
+                WidgetActionReceiver.ACTION_VOLUME_UP,
+                appWidgetId,
+                slot,
+                requestCode,
+                flags
+            )
+
+            is VolumeDownAction -> broadcastActionIntent(
+                WidgetActionReceiver.ACTION_VOLUME_DOWN,
+                appWidgetId,
+                slot,
                 requestCode,
                 flags
             )

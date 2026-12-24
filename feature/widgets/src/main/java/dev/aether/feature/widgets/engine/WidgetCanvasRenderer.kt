@@ -2,8 +2,10 @@ package dev.aether.feature.widgets.engine
 
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.BlendMode
 import android.graphics.Canvas
 import android.graphics.Color
+import android.graphics.DashPathEffect
 import android.graphics.LinearGradient
 import android.graphics.Matrix
 import android.graphics.Paint
@@ -13,6 +15,7 @@ import android.graphics.PorterDuffColorFilter
 import android.graphics.RadialGradient
 import android.graphics.RectF
 import android.graphics.Shader
+import android.graphics.SweepGradient
 import android.graphics.Typeface
 import android.text.Layout
 import android.text.StaticLayout
@@ -26,11 +29,14 @@ import dev.aether.feature.widgets.model.WidgetSurfacePreset
 import dev.aether.feature.widgets.model.WidgetTextCasePreset
 import dev.aether.feature.widgets.model.WidgetTextShadowPreset
 import dev.aether.feature.widgets.schema.GradientSpec
+import dev.aether.feature.widgets.schema.GroupLayer
 import dev.aether.feature.widgets.schema.ImageLayer
 import dev.aether.feature.widgets.schema.PathLayer
 import dev.aether.feature.widgets.schema.ShadowSpec
 import dev.aether.feature.widgets.schema.ShapeLayer
 import dev.aether.feature.widgets.schema.TextLayer
+import dev.aether.feature.widgets.schema.WidgetGlobal
+import dev.aether.feature.widgets.schema.WidgetLayer
 import dev.aether.feature.widgets.schema.WidgetPreset
 import java.io.File
 import java.util.Locale
@@ -55,6 +61,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
     private var cachedSnapshotAtMs: Long = 0L
     @Volatile
     private var cachedToggleStates: Map<String, Boolean> = emptyMap()
+    private var pendingClipNextPath: Path? = null
 
     private fun getSnapshot(toggleStates: Map<String, Boolean>, allowCache: Boolean): SystemSnapshot {
         val now = SystemClock.elapsedRealtime()
@@ -153,10 +160,42 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }
 
         val innerZoom = if (!freeformScalable && contentScale > 1.001f) contentScale else 1f
+        val globals = preset.globals
+        var clipAllSaves = 0
 
         for (layer in preset.layers) {
+            if (!tokenResolver.resolveVisibility(layer.visibleWhen, snapshot, globals, virtualW, virtualH)) {
+                continue
+            }
+
+            if (layer is ShapeLayer && !layer.maskMode.equals("none", ignoreCase = true)) {
+                val maskPath = buildTransformedShapeMaskPath(layer, snapshot, globals, virtualW, virtualH, effectiveCornerRadius)
+                if (maskPath != null) {
+                    if (layer.maskMode.equals("clip_all", ignoreCase = true)) {
+                        canvas.save()
+                        canvas.clipPath(maskPath)
+                        clipAllSaves++
+                        continue
+                    } else if (layer.maskMode.equals("clip_next", ignoreCase = true)) {
+                        // Clip only the next visible layer (handled below)
+                        pendingClipNextPath = maskPath
+                        continue
+                    }
+                }
+            }
+
+            val nextMask = pendingClipNextPath
+            pendingClipNextPath = null
+            if (nextMask != null) {
+                canvas.save()
+                canvas.clipPath(nextMask)
+            }
+
             val isOuterFrame = layer is ShapeLayer && isOuterFrameBorder(layer, virtualW, virtualH)
-            if (isOuterFrame && hasCustomBorder) continue
+            if (isOuterFrame && hasCustomBorder) {
+                if (nextMask != null) canvas.restore()
+                continue
+            }
             val isCircularBackdrop = isTransparentCanvas && layer is ShapeLayer &&
                 isFullCircleBackdrop(layer, virtualW, virtualH)
 
@@ -170,7 +209,9 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 is ShapeLayer -> drawShape(
                     canvas = canvas,
                     layer = layer,
+                    bundleDir = bundleDir,
                     snapshot = snapshot,
+                    globals = globals,
                     virtualW = virtualW,
                     virtualH = virtualH,
                     effectiveCornerRadius = effectiveCornerRadius,
@@ -179,23 +220,46 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                     accentOverride = accentOverride,
                     surfaceTint = surfaceTintOverride
                 )
-                is PathLayer -> drawPath(canvas, layer, snapshot, accentOverride)
+                is PathLayer -> drawPath(canvas, layer, snapshot, globals, virtualW, virtualH, accentOverride)
                 is TextLayer -> drawText(
                     canvas = canvas,
                     layer = layer,
                     bundleDir = bundleDir,
                     snapshot = snapshot,
+                    globals = globals,
+                    virtualW = virtualW,
+                    virtualH = virtualH,
                     styleOverride = styleOverride,
                     accentOverride = accentOverride,
                     textColorOverride = textColorOverride
                 )
-                is ImageLayer -> drawImage(canvas, layer, bundleDir, snapshot, styleOverride, textColorOverride)
+                is ImageLayer -> drawImage(canvas, layer, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride, textColorOverride)
+                is GroupLayer -> drawGroup(
+                    canvas = canvas,
+                    layer = layer,
+                    bundleDir = bundleDir,
+                    snapshot = snapshot,
+                    globals = globals,
+                    virtualW = virtualW,
+                    virtualH = virtualH,
+                    effectiveCornerRadius = effectiveCornerRadius,
+                    isTransparentCanvas = isTransparentCanvas,
+                    styleOverride = styleOverride,
+                    accentOverride = accentOverride,
+                    surfaceTint = surfaceTintOverride,
+                    textColorOverride = textColorOverride
+                )
             }
 
             if (shouldZoomLayer) {
                 canvas.restore()
             }
+            if (nextMask != null) {
+                canvas.restore()
+            }
         }
+        pendingClipNextPath = null
+        repeat(clipAllSaves) { canvas.restore() }
 
         if (hasCustomBorder) {
             drawCustomCardBorder(
@@ -208,6 +272,156 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
 
         canvas.restore()
         return bitmap
+    }
+
+    private fun drawGroup(
+        canvas: Canvas,
+        layer: GroupLayer,
+        bundleDir: File,
+        snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float,
+        effectiveCornerRadius: Float,
+        isTransparentCanvas: Boolean,
+        styleOverride: WidgetStyleOverride,
+        accentOverride: Int?,
+        surfaceTint: Int?,
+        textColorOverride: Int?
+    ) {
+        if (layer.children.isEmpty()) return
+        val groupAlpha = layer.alpha.coerceIn(0f, 1f)
+        if (groupAlpha <= 0.004f) return
+
+        val needsOffscreen = groupAlpha < 0.995f || !layer.blendMode.equals("normal", ignoreCase = true)
+        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
+        val sharedTintInt = resolveDynamicColorStr(layer.tintColor, snapshot, globals, virtualW, virtualH)
+            ?.takeIf { it.isNotBlank() }?.let { parseOptionalColor(it) }
+        val sharedStrokeHex = resolveDynamicColorStr(layer.sharedStrokeColor, snapshot, globals, virtualW, virtualH)
+            ?.takeIf { it.isNotBlank() }
+        val sharedStrokeW = layer.sharedStrokeWidth
+
+        val saveCount = if (needsOffscreen) {
+            val layerPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                alpha = (groupAlpha * 255f).roundToInt().coerceIn(0, 255)
+                applyLayerBlend(layer.blendMode)
+            }
+            canvas.saveLayer(null, layerPaint)
+        } else {
+            canvas.save()
+        }
+
+        if (rotDeg != 0f) {
+            val px = layer.x + layer.width * layer.pivotX
+            val py = layer.y + layer.height * layer.pivotY
+            canvas.rotate(rotDeg, px, py)
+        }
+        applyFlip(canvas, layer)
+        canvas.translate(layer.x, layer.y)
+
+        var groupClipNext: Path? = null
+        var groupClipAllSaves = 0
+
+        for (rawChild in layer.children) {
+            if (!tokenResolver.resolveVisibility(rawChild.visibleWhen, snapshot, globals, virtualW, virtualH)) {
+                continue
+            }
+
+            val child: WidgetLayer = if (sharedTintInt != null || sharedStrokeHex != null || sharedStrokeW != null) {
+                val tintHex = layer.tintColor?.takeIf { it.isNotBlank() }
+                when (rawChild) {
+                    is ShapeLayer -> rawChild.copy(
+                        fillColor = if (tintHex != null && rawChild.fillColor != null) tintHex else rawChild.fillColor,
+                        strokeColor = sharedStrokeHex ?: rawChild.strokeColor,
+                        strokeWidth = sharedStrokeW ?: rawChild.strokeWidth
+                    )
+                    is PathLayer -> rawChild.copy(
+                        fillColor = if (tintHex != null && rawChild.fillColor != null) tintHex else rawChild.fillColor,
+                        strokeColor = sharedStrokeHex ?: rawChild.strokeColor,
+                        strokeWidth = sharedStrokeW ?: rawChild.strokeWidth
+                    )
+                    is TextLayer -> rawChild.copy(
+                        color = if (tintHex != null && Color.alpha(parseColor(rawChild.color, Color.WHITE)) > 0) tintHex else rawChild.color,
+                        strokeColor = sharedStrokeHex ?: rawChild.strokeColor,
+                        strokeWidth = sharedStrokeW ?: rawChild.strokeWidth
+                    )
+                    is ImageLayer -> rawChild.copy(tint = tintHex ?: rawChild.tint)
+                    is GroupLayer -> rawChild
+                }
+            } else rawChild
+
+            if (child is ShapeLayer && !child.maskMode.equals("none", ignoreCase = true)) {
+                val maskPath = buildTransformedShapeMaskPath(child, snapshot, globals, virtualW, virtualH, effectiveCornerRadius)
+                if (maskPath != null) {
+                    if (child.maskMode.equals("clip_all", ignoreCase = true)) {
+                        canvas.save()
+                        canvas.clipPath(maskPath)
+                        groupClipAllSaves++
+                        continue
+                    } else if (child.maskMode.equals("clip_next", ignoreCase = true)) {
+                        groupClipNext = maskPath
+                        continue
+                    }
+                }
+            }
+
+            val nextMask = groupClipNext
+            groupClipNext = null
+            if (nextMask != null) {
+                canvas.save()
+                canvas.clipPath(nextMask)
+            }
+
+            when (child) {
+                is ShapeLayer -> drawShape(
+                    canvas = canvas,
+                    layer = child,
+                    bundleDir = bundleDir,
+                    snapshot = snapshot,
+                    globals = globals,
+                    virtualW = virtualW,
+                    virtualH = virtualH,
+                    effectiveCornerRadius = effectiveCornerRadius,
+                    isTransparentCanvas = isTransparentCanvas,
+                    styleOverride = styleOverride,
+                    accentOverride = accentOverride,
+                    surfaceTint = surfaceTint
+                )
+                is PathLayer -> drawPath(canvas, child, snapshot, globals, virtualW, virtualH, accentOverride)
+                is TextLayer -> drawText(
+                    canvas = canvas,
+                    layer = child,
+                    bundleDir = bundleDir,
+                    snapshot = snapshot,
+                    globals = globals,
+                    virtualW = virtualW,
+                    virtualH = virtualH,
+                    styleOverride = styleOverride,
+                    accentOverride = accentOverride,
+                    textColorOverride = sharedTintInt ?: textColorOverride
+                )
+                is ImageLayer -> drawImage(canvas, child, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride, sharedTintInt ?: textColorOverride)
+                is GroupLayer -> drawGroup(
+                    canvas = canvas,
+                    layer = child,
+                    bundleDir = bundleDir,
+                    snapshot = snapshot,
+                    globals = globals,
+                    virtualW = virtualW,
+                    virtualH = virtualH,
+                    effectiveCornerRadius = effectiveCornerRadius,
+                    isTransparentCanvas = isTransparentCanvas,
+                    styleOverride = styleOverride,
+                    accentOverride = accentOverride,
+                    surfaceTint = surfaceTint,
+                    textColorOverride = sharedTintInt ?: textColorOverride
+                )
+            }
+
+            if (nextMask != null) canvas.restore()
+        }
+        repeat(groupClipAllSaves) { canvas.restore() }
+        canvas.restoreToCount(saveCount)
     }
 
     private fun drawCanvasSurface(
@@ -403,10 +617,59 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         return layer.width >= virtualW * 0.85f && layer.height >= virtualH * 0.85f
     }
 
+    private fun resolveDynamicColorStr(
+        raw: String?,
+        snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float
+    ): String? {
+        if (raw.isNullOrBlank()) return raw
+        if (!raw.contains('$') && !raw.contains("{{")) return raw
+        return tokenResolver.resolveTemplate(raw, snapshot, globals, virtualW, virtualH).trim()
+    }
+
+    private fun buildTransformedShapeMaskPath(
+        layer: ShapeLayer,
+        snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float,
+        effectiveCornerRadius: Float
+    ): Path? {
+        val rect = RectF(layer.x, layer.y, layer.x + layer.width, layer.y + layer.height)
+        val kind = layer.shape.lowercase(Locale.US)
+        val radius = when {
+            kind == "pill" -> min(layer.width, layer.height) * 0.5f
+            isOuterFrameBorder(layer, virtualW, virtualH) -> effectiveCornerRadius
+            else -> layer.cornerRadius
+        }
+        val basePath = buildShapePath(kind, rect, layer.startAngle, layer.sweepAngle) ?: Path().apply {
+            if (kind == "circle") addOval(rect, Path.Direction.CW)
+            else addRoundRect(rect, radius, radius, Path.Direction.CW)
+        }
+        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
+        if (rotDeg != 0f || layer.flipX || layer.flipY) {
+            val matrix = Matrix()
+            val px = layer.x + layer.width * layer.pivotX
+            val py = layer.y + layer.height * layer.pivotY
+            if (layer.flipX || layer.flipY) {
+                matrix.postScale(if (layer.flipX) -1f else 1f, if (layer.flipY) -1f else 1f, layer.x + layer.width * 0.5f, layer.y + layer.height * 0.5f)
+            }
+            if (rotDeg != 0f) {
+                matrix.postRotate(rotDeg, px, py)
+            }
+            basePath.transform(matrix)
+        }
+        return basePath
+    }
+
     private fun drawShape(
         canvas: Canvas,
         layer: ShapeLayer,
+        bundleDir: File,
         snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
         virtualW: Float,
         virtualH: Float,
         effectiveCornerRadius: Float,
@@ -431,30 +694,39 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         val alphaInt = (effectiveAlpha * 255f).roundToInt()
         if (alphaInt <= 0) return
 
-        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot)
+        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
         canvas.save()
         if (rotDeg != 0f) {
             val px = layer.x + layer.width * layer.pivotX
             val py = layer.y + layer.height * layer.pivotY
             canvas.rotate(rotDeg, px, py)
         }
+        applyFlip(canvas, layer)
+
+        val dynFillColor = resolveDynamicColorStr(layer.fillColor, snapshot, globals, virtualW, virtualH)
+        val dynStrokeColor = resolveDynamicColorStr(layer.strokeColor, snapshot, globals, virtualW, virtualH)
+        val dynTrackColor = resolveDynamicColorStr(layer.trackColor, snapshot, globals, virtualW, virtualH)
 
         val kind = layer.shape.lowercase(Locale.US)
         when (kind) {
             "arc" -> {
                 val inset = layer.strokeWidth * 0.5f
                 val arcRect = RectF(rect.left + inset, rect.top + inset, rect.right - inset, rect.bottom - inset)
-                val progress = tokenResolver.resolveProgress(layer.progressToken, snapshot)
+                val progress = tokenResolver.resolveProgress(layer.progressToken, snapshot, globals, virtualW, virtualH)
                 val cap = parseStrokeCap(layer.strokeCap)
 
-                if (!layer.trackColor.isNullOrBlank()) {
+                val segmentCount = segmentCountOf(layer)
+                if (!dynTrackColor.isNullOrBlank()) {
                     val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.STROKE
                         strokeCap = cap
                         strokeWidth = layer.strokeWidth.coerceAtLeast(1f)
-                        color = applyAlpha(parseColor(layer.trackColor, Color.DKGRAY), effectiveAlpha)
+                        color = applyAlpha(parseColor(dynTrackColor, Color.DKGRAY), effectiveAlpha)
                     }
-                    if (layer.sweepAngle >= 360f) {
+                    trackPaint.applyLayerBlend(layer.blendMode)
+                    if (segmentCount > 0) {
+                        drawArcSegments(canvas, arcRect, layer, segmentCount, segmentCount, trackPaint)
+                    } else if (layer.sweepAngle >= 360f) {
                         canvas.drawOval(arcRect, trackPaint)
                     } else {
                         canvas.drawArc(arcRect, layer.startAngle, layer.sweepAngle, false, trackPaint)
@@ -470,7 +742,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         this.shader = shader
                         alpha = alphaInt
                     } else {
-                        val baseColor = parseColor(layer.strokeColor, Color.WHITE)
+                        val baseColor = parseColor(dynStrokeColor, Color.WHITE)
                         val tinted = if (accentOverride != null && (!layer.progressToken.isNullOrBlank() || isAccentColor(baseColor))) {
                             replaceColorPreserveAlpha(baseColor, accentOverride, minAlpha = 215)
                         } else {
@@ -480,18 +752,31 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                     }
                 }
                 applyShadow(arcPaint, layer.shadow)
-                canvas.drawArc(arcRect, layer.startAngle, layer.sweepAngle * progress, false, arcPaint)
+                arcPaint.applyDash(layer.strokeDash, layer.strokeDashGap)
+                arcPaint.applyLayerBlend(layer.blendMode)
+                if (segmentCount > 0) {
+                    val filled = (segmentCount * progress).roundToInt()
+                    drawArcSegments(canvas, arcRect, layer, segmentCount, filled, arcPaint)
+                } else {
+                    canvas.drawArc(arcRect, layer.startAngle, layer.sweepAngle * progress, false, arcPaint)
+                }
             }
 
             "bar" -> {
-                val progress = tokenResolver.resolveProgress(layer.progressToken, snapshot)
+                val progress = tokenResolver.resolveProgress(layer.progressToken, snapshot, globals, virtualW, virtualH)
                 val radius = if (layer.cornerRadius > 0f) layer.cornerRadius else min(layer.width, layer.height) * 0.5f
-                if (!layer.trackColor.isNullOrBlank()) {
+                val segmentCount = segmentCountOf(layer)
+                if (!dynTrackColor.isNullOrBlank()) {
                     val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.FILL
-                        color = applyAlpha(parseColor(layer.trackColor, Color.DKGRAY), effectiveAlpha)
+                        color = applyAlpha(parseColor(dynTrackColor, Color.DKGRAY), effectiveAlpha)
                     }
-                    canvas.drawRoundRect(rect, radius, radius, trackPaint)
+                    trackPaint.applyLayerBlend(layer.blendMode)
+                    if (segmentCount > 0) {
+                        drawBarSegments(canvas, rect, layer, segmentCount, segmentCount, trackPaint)
+                    } else {
+                        canvas.drawRoundRect(rect, radius, radius, trackPaint)
+                    }
                 }
                 val filledW = (layer.width * progress).coerceAtLeast(0f)
                 if (filledW > 0.5f) {
@@ -503,7 +788,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                             this.shader = shader
                             alpha = alphaInt
                         } else {
-                            val baseColor = parseColor(layer.fillColor, Color.WHITE)
+                            val baseColor = parseColor(dynFillColor, Color.WHITE)
                             val tinted = if (accentOverride != null && (!layer.progressToken.isNullOrBlank() || isAccentColor(baseColor))) {
                                 replaceColorPreserveAlpha(baseColor, accentOverride, minAlpha = 225)
                             } else {
@@ -513,11 +798,17 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         }
                     }
                     applyShadow(fillPaint, layer.shadow)
-                    canvas.save()
-                    val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
-                    canvas.clipPath(clip)
-                    canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
-                    canvas.restore()
+                    fillPaint.applyLayerBlend(layer.blendMode)
+                    if (segmentCount > 0) {
+                        val filled = (segmentCount * progress).roundToInt()
+                        drawBarSegments(canvas, rect, layer, segmentCount, filled, fillPaint)
+                    } else {
+                        canvas.save()
+                        val clip = Path().apply { addRoundRect(rect, radius, radius, Path.Direction.CW) }
+                        canvas.clipPath(clip)
+                        canvas.drawRoundRect(fillRect, radius, radius, fillPaint)
+                        canvas.restore()
+                    }
                 }
             }
 
@@ -531,12 +822,14 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         this.shader = shader
                         alpha = alphaInt
                     } else {
-                        val baseColor = parseColor(layer.strokeColor ?: layer.fillColor, Color.WHITE)
+                        val baseColor = parseColor(dynStrokeColor ?: dynFillColor, Color.WHITE)
                         val tinted = maybeApplyAccent(baseColor, accentOverride)
                         color = applyAlpha(tinted, effectiveAlpha)
                     }
                 }
                 applyShadow(strokePaint, layer.shadow)
+                strokePaint.applyDash(layer.strokeDash, layer.strokeDashGap)
+                strokePaint.applyLayerBlend(layer.blendMode)
                 canvas.drawLine(rect.left, rect.top, rect.right, rect.bottom, strokePaint)
             }
 
@@ -560,7 +853,74 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 val resolvedSolidColor = if (isCircleBackdrop && surfaceTint == null && styleOverride.surfacePreset == WidgetSurfacePreset.AMOLED) {
                     if (isInnerDial) "#FF000000" else "#FF0E0E10"
                 } else {
-                    layer.fillColor
+                    dynFillColor
+                }
+
+                val shapePath = buildShapePath(kind, rect, layer.startAngle, layer.sweepAngle)
+                if (kind == "slice") {
+                    // Pie track + progress: the track is the full slice, the fill follows the token.
+                    if (shapePath != null && !dynTrackColor.isNullOrBlank()) {
+                        val trackPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                            style = Paint.Style.FILL
+                            color = applyAlpha(parseColor(dynTrackColor, Color.DKGRAY), effectiveAlpha)
+                        }
+                        trackPaint.applyLayerBlend(layer.blendMode)
+                        canvas.drawPath(shapePath, trackPaint)
+                    }
+                }
+                val fillPath = if (kind == "slice") {
+                    val progress = tokenResolver.resolveProgress(layer.progressToken, snapshot, globals, virtualW, virtualH)
+                    buildShapePath(kind, rect, layer.startAngle, layer.sweepAngle * progress)
+                } else {
+                    shapePath
+                }
+
+                if (!layer.fillImage.isNullOrBlank()) {
+                    val pseudoImg = ImageLayer(
+                        x = layer.x,
+                        y = layer.y,
+                        width = layer.width,
+                        height = layer.height,
+                        src = layer.fillImage,
+                        scaleType = layer.fillImageScaleType,
+                        cornerRadius = 0f,
+                        alpha = effectiveAlpha,
+                        blurRadius = layer.fillImageBlur,
+                        dimAmount = layer.fillImageDim,
+                        grayscale = layer.fillImageGrayscale
+                    )
+                    val imgFile = resolveImageFile(pseudoImg, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride)
+                    if (imgFile != null && imgFile.exists()) {
+                        val cacheKey = "${imgFile.absolutePath}|${imgFile.lastModified()}"
+                        val decoded = layerBitmapCache.get(cacheKey)?.takeUnless { it.isRecycled }
+                            ?: decodeSampled(imgFile)?.also { layerBitmapCache.put(cacheKey, it) }
+                        if (decoded != null) {
+                            val processed = applyImageFx(decoded, pseudoImg, cacheKey)
+                            val bw = processed.width.toFloat().coerceAtLeast(1f)
+                            val bh = processed.height.toFloat().coerceAtLeast(1f)
+                            val sc = if (layer.fillImageScaleType.equals("fit", ignoreCase = true)) {
+                                min(layer.width / bw, layer.height / bh)
+                            } else {
+                                max(layer.width / bw, layer.height / bh)
+                            }
+                            val m = Matrix().apply {
+                                postScale(sc, sc)
+                                postTranslate(layer.x + (layer.width - bw * sc) * 0.5f, layer.y + (layer.height - bh * sc) * 0.5f)
+                            }
+                            val clipPath = fillPath ?: Path().apply {
+                                if (kind == "circle") addOval(rect, Path.Direction.CW)
+                                else addRoundRect(rect, radius, radius, Path.Direction.CW)
+                            }
+                            val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                                alpha = alphaInt
+                                applyLayerBlend(layer.blendMode)
+                            }
+                            canvas.save()
+                            canvas.clipPath(clipPath)
+                            canvas.drawBitmap(processed, m, bmpPaint)
+                            canvas.restore()
+                        }
+                    }
                 }
 
                 val fillShader = buildGradientShader(resolvedGradientSpec, rect, accentOverride)
@@ -577,7 +937,10 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         }
                     }
                     applyShadow(fillPaint, layer.shadow)
-                    if (kind == "circle") {
+                    fillPaint.applyLayerBlend(layer.blendMode)
+                    if (fillPath != null) {
+                        canvas.drawPath(fillPath, fillPaint)
+                    } else if (kind == "circle") {
                         canvas.drawOval(rect, fillPaint)
                     } else {
                         canvas.drawRoundRect(rect, radius, radius, fillPaint)
@@ -585,21 +948,26 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 }
 
                 val strokeShader = buildGradientShader(layer.strokeGradient, rect, accentOverride)
-                if ((strokeShader != null || !layer.strokeColor.isNullOrBlank()) && layer.strokeWidth > 0f) {
+                if ((strokeShader != null || !dynStrokeColor.isNullOrBlank()) && layer.strokeWidth > 0f) {
                     val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                         style = Paint.Style.STROKE
                         strokeWidth = layer.strokeWidth
                         strokeCap = parseStrokeCap(layer.strokeCap)
+                        strokeJoin = Paint.Join.ROUND
                         if (strokeShader != null) {
                             shader = strokeShader
                             alpha = alphaInt
                         } else {
-                            val baseColor = parseColor(layer.strokeColor, Color.TRANSPARENT)
+                            val baseColor = parseColor(dynStrokeColor, Color.TRANSPARENT)
                             val tinted = maybeApplyAccent(baseColor, accentOverride)
                             color = applyAlpha(tinted, effectiveAlpha)
                         }
                     }
-                    if (kind == "circle") {
+                    strokePaint.applyDash(layer.strokeDash, layer.strokeDashGap)
+                    strokePaint.applyLayerBlend(layer.blendMode)
+                    if (fillPath != null) {
+                        canvas.drawPath(shapePath ?: fillPath, strokePaint)
+                    } else if (kind == "circle") {
                         canvas.drawOval(rect, strokePaint)
                     } else {
                         canvas.drawRoundRect(rect, radius, radius, strokePaint)
@@ -609,6 +977,157 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }
 
         canvas.restore()
+    }
+
+    private fun applyFlip(canvas: Canvas, layer: WidgetLayer) {
+        if (!layer.flipX && !layer.flipY) return
+        canvas.scale(
+            if (layer.flipX) -1f else 1f,
+            if (layer.flipY) -1f else 1f,
+            layer.x + layer.width * 0.5f,
+            layer.y + layer.height * 0.5f
+        )
+    }
+
+    private fun Paint.applyDash(dash: Float, gap: Float) {
+        if (dash >= 1f) {
+            val g = if (gap >= 1f) gap else dash
+            pathEffect = DashPathEffect(floatArrayOf(dash, g), 0f)
+        }
+    }
+
+    /** CLEAR punches a transparent hole through everything already drawn, canvas fill included. */
+    private fun Paint.applyLayerBlend(mode: String) {
+        blendMode = when (mode.lowercase(Locale.US)) {
+            "clear" -> BlendMode.CLEAR
+            "multiply" -> BlendMode.MULTIPLY
+            "lighten" -> BlendMode.LIGHTEN
+            else -> null
+        }
+        if (blendMode == BlendMode.CLEAR) clearShadowLayer()
+    }
+
+    private fun segmentCountOf(layer: ShapeLayer): Int =
+        if (layer.segments <= 0) 0 else layer.segments.coerceIn(4, 60)
+
+    private fun drawArcSegments(
+        canvas: Canvas,
+        arcRect: RectF,
+        layer: ShapeLayer,
+        count: Int,
+        filled: Int,
+        paint: Paint
+    ) {
+        val radius = (min(arcRect.width(), arcRect.height()) * 0.5f).coerceAtLeast(1f)
+        val total = layer.sweepAngle.coerceIn(1f, 360f)
+        val gaps = if (total >= 360f) count else count - 1
+        val gapDeg = Math.toDegrees((layer.segmentGap.coerceAtLeast(0f) / radius).toDouble()).toFloat()
+            .coerceAtMost(total * 0.8f / gaps)
+        val slot = (total - gapDeg * gaps) / count
+        // Round and square caps extend past the arc ends, so shorten each tick to keep the gap visible.
+        val capDeg = if (paint.strokeCap == Paint.Cap.BUTT) {
+            0f
+        } else {
+            Math.toDegrees((paint.strokeWidth / radius).toDouble()).toFloat()
+        }
+        val drawn = (slot - capDeg).coerceAtLeast(0.1f)
+        val lead = (slot - drawn) * 0.5f
+        for (i in 0 until filled.coerceIn(0, count)) {
+            val start = layer.startAngle + i * (slot + gapDeg) + lead
+            canvas.drawArc(arcRect, start, drawn, false, paint)
+        }
+    }
+
+    private fun drawBarSegments(
+        canvas: Canvas,
+        rect: RectF,
+        layer: ShapeLayer,
+        count: Int,
+        filled: Int,
+        paint: Paint
+    ) {
+        val gap = layer.segmentGap.coerceIn(0f, rect.width() * 0.8f / (count - 1))
+        val segW = (rect.width() - gap * (count - 1)) / count
+        val maxRadius = min(segW, rect.height()) * 0.5f
+        val radius = if (layer.cornerRadius > 0f) min(layer.cornerRadius, maxRadius) else maxRadius
+        for (i in 0 until filled.coerceIn(0, count)) {
+            val left = rect.left + i * (segW + gap)
+            canvas.drawRoundRect(left, rect.top, left + segW, rect.bottom, radius, radius, paint)
+        }
+    }
+
+    /** Returns null for shapes that are drawn with drawOval or drawRoundRect. */
+    private fun buildShapePath(kind: String, rect: RectF, startAngle: Float, sweepAngle: Float): Path? {
+        val l = rect.left
+        val t = rect.top
+        val r = rect.right
+        val b = rect.bottom
+        val w = rect.width()
+        val cx = rect.centerX()
+        val cy = rect.centerY()
+        return when (kind) {
+            "triangle" -> Path().apply {
+                moveTo(cx, t)
+                lineTo(r, b)
+                lineTo(l, b)
+                close()
+            }
+            "right_triangle" -> Path().apply {
+                moveTo(l, t)
+                lineTo(r, b)
+                lineTo(l, b)
+                close()
+            }
+            "hexagon" -> Path().apply {
+                moveTo(l + w * 0.25f, t)
+                lineTo(l + w * 0.75f, t)
+                lineTo(r, cy)
+                lineTo(l + w * 0.75f, b)
+                lineTo(l + w * 0.25f, b)
+                lineTo(l, cy)
+                close()
+            }
+            "slice" -> Path().apply {
+                if (sweepAngle >= 360f) {
+                    addOval(rect, Path.Direction.CW)
+                } else if (sweepAngle > 0f) {
+                    moveTo(cx, cy)
+                    arcTo(rect, startAngle, sweepAngle, false)
+                    close()
+                }
+            }
+            else -> null
+        }
+    }
+
+    private fun applyImageFx(source: Bitmap, layer: ImageLayer, sourceKey: String): Bitmap {
+        val blur = layer.blurRadius.coerceIn(0f, ImageFx.MAX_BLUR)
+        val dim = layer.dimAmount.coerceIn(0f, 1f)
+        if (blur <= 0f && dim <= 0f && !layer.grayscale) return source
+
+        val key = "$sourceKey|fx|$blur|$dim|${layer.grayscale}|${layer.width}x${layer.height}|${layer.scaleType}"
+        layerBitmapCache.get(key)?.takeUnless { it.isRecycled }?.let { return it }
+
+        // Blur is given in canvas units; convert it to source pixels and shrink large radii for speed.
+        val sx = layer.width / source.width
+        val sy = layer.height / source.height
+        val drawScale = (if (layer.scaleType.equals("fit", ignoreCase = true)) min(sx, sy) else max(sx, sy))
+            .coerceAtLeast(0.001f)
+        val sourceRadius = blur / drawScale
+        val shrink = max(max(1f, sourceRadius / 6f), max(source.width, source.height) / 720f)
+        val w = (source.width / shrink).roundToInt().coerceAtLeast(1)
+        val h = (source.height / shrink).roundToInt().coerceAtLeast(1)
+
+        val scaled = Bitmap.createScaledBitmap(source, w, h, true)
+        val pixels = IntArray(w * h)
+        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        val radius = if (blur > 0f) (sourceRadius / shrink).roundToInt().coerceAtLeast(1) else 0
+        ImageFx.process(pixels, w, h, radius, dim, layer.grayscale)
+
+        val result = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        result.setPixels(pixels, 0, w, 0, 0, w, h)
+        layerBitmapCache.put(key, result)
+        return result
     }
 
     private fun surfaceGradientForCircle(preset: WidgetSurfacePreset, isInnerDial: Boolean): GradientSpec? {
@@ -664,6 +1183,9 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         canvas: Canvas,
         layer: PathLayer,
         snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float,
         accentOverride: Int?
     ) {
         if (layer.pathData.isBlank()) return
@@ -686,34 +1208,39 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         val avgScale = ((sx + sy) * 0.5f).coerceAtLeast(0.01f)
         val vpRect = RectF(0f, 0f, vpW, vpH)
 
-        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot)
+        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
         canvas.save()
         if (rotDeg != 0f) {
             val px = layer.x + layer.width * layer.pivotX
             val py = layer.y + layer.height * layer.pivotY
             canvas.rotate(rotDeg, px, py)
         }
+        applyFlip(canvas, layer)
         canvas.translate(layer.x, layer.y)
         canvas.scale(sx, sy)
 
+        val dynFillColor = resolveDynamicColorStr(layer.fillColor, snapshot, globals, virtualW, virtualH)
+        val dynStrokeColor = resolveDynamicColorStr(layer.strokeColor, snapshot, globals, virtualW, virtualH)
+
         val fillShader = buildGradientShader(layer.fillGradient, vpRect, accentOverride)
-        if (fillShader != null || !layer.fillColor.isNullOrBlank()) {
+        if (fillShader != null || !dynFillColor.isNullOrBlank()) {
             val fillPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.FILL
                 if (fillShader != null) {
                     shader = fillShader
                     alpha = alphaInt
                 } else {
-                    val base = parseColor(layer.fillColor, Color.TRANSPARENT)
+                    val base = parseColor(dynFillColor, Color.TRANSPARENT)
                     color = applyAlpha(maybeApplyAccent(base, accentOverride), layer.alpha)
                 }
             }
             applyShadow(fillPaint, layer.shadow)
+            fillPaint.applyLayerBlend(layer.blendMode)
             canvas.drawPath(path, fillPaint)
         }
 
         val strokeShader = buildGradientShader(layer.strokeGradient, vpRect, accentOverride)
-        if ((strokeShader != null || !layer.strokeColor.isNullOrBlank()) && layer.strokeWidth > 0f) {
+        if ((strokeShader != null || !dynStrokeColor.isNullOrBlank()) && layer.strokeWidth > 0f) {
             val strokePaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
                 strokeCap = parseStrokeCap(layer.strokeCap)
@@ -723,11 +1250,13 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                     shader = strokeShader
                     alpha = alphaInt
                 } else {
-                    val base = parseColor(layer.strokeColor, Color.TRANSPARENT)
+                    val base = parseColor(dynStrokeColor, Color.TRANSPARENT)
                     color = applyAlpha(maybeApplyAccent(base, accentOverride), layer.alpha)
                 }
             }
             applyShadow(strokePaint, layer.shadow)
+            strokePaint.applyDash(layer.strokeDash / avgScale, layer.strokeDashGap / avgScale)
+            strokePaint.applyLayerBlend(layer.blendMode)
             canvas.drawPath(path, strokePaint)
         }
 
@@ -739,11 +1268,14 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         layer: TextLayer,
         bundleDir: File,
         snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float,
         styleOverride: WidgetStyleOverride,
         accentOverride: Int?,
         textColorOverride: Int?
     ) {
-        val rawResolved = tokenResolver.resolveText(layer.text, snapshot, styleOverride.use12HourClock)
+        val rawResolved = tokenResolver.resolveTemplate(layer.text, snapshot, globals, virtualW, virtualH, styleOverride.use12HourClock)
         val resolved = when (styleOverride.textCasePreset) {
             WidgetTextCasePreset.DEFAULT -> if (layer.uppercase) rawResolved.uppercase(Locale.getDefault()) else rawResolved
             WidgetTextCasePreset.UPPER -> rawResolved.uppercase(Locale.getDefault())
@@ -751,9 +1283,11 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }
         if (resolved.isEmpty()) return
 
-        val baseColor = parseColor(layer.color, Color.WHITE)
+        val dynColor = resolveDynamicColorStr(layer.color, snapshot, globals, virtualW, virtualH)
+        val baseColor = parseColor(dynColor, Color.WHITE)
         val hasFill = Color.alpha(baseColor) > 0 && layer.alpha > 0.004f
-        val strokeBaseColor = parseOptionalColor(layer.strokeColor)
+        val dynStrokeColor = resolveDynamicColorStr(layer.strokeColor, snapshot, globals, virtualW, virtualH)
+        val strokeBaseColor = parseOptionalColor(dynStrokeColor)
         val hasStroke = strokeBaseColor != null &&
             Color.alpha(strokeBaseColor) > 0 &&
             layer.strokeWidth > 0f &&
@@ -893,13 +1427,63 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }
         val clipPad = max(strokePad, shadowPad)
 
-        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot)
+        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
+        if (abs(layer.curveRadius) >= 4f) {
+            val r = abs(layer.curveRadius).coerceIn(12f, 800f)
+            val cx = layer.x + layer.width * 0.5f
+            val cy = if (layer.curveRadius > 0f) layer.y + layer.height * 0.5f + r else layer.y + layer.height * 0.5f - r
+            val arcRect = RectF(cx - r, cy - r, cx + r, cy + r)
+            val curvePath = Path().apply {
+                if (layer.curveRadius > 0f) {
+                    addArc(arcRect, 180f, 180f)
+                } else {
+                    addArc(arcRect, 180f, -180f)
+                }
+            }
+            val singleLine = resolved.replace('\n', ' ')
+            canvas.save()
+            if (rotDeg != 0f) {
+                canvas.rotate(rotDeg, layer.x + layer.width * layer.pivotX, layer.y + layer.height * layer.pivotY)
+            }
+            applyFlip(canvas, layer)
+            if (hasStroke && strokeBaseColor != null) {
+                val sp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    style = Paint.Style.STROKE
+                    strokeWidth = layer.strokeWidth.coerceAtLeast(0.5f)
+                    strokeJoin = Paint.Join.ROUND
+                    strokeCap = Paint.Cap.ROUND
+                    color = applyAlpha(strokeBaseColor, layer.alpha * textOpacity)
+                    textSize = resolvedSize
+                    letterSpacing = resolvedLetterSpacing
+                    typeface = resolvedTypeface
+                    textAlign = Paint.Align.CENTER
+                }
+                applyShadow(sp, effectiveShadow)
+                canvas.drawTextOnPath(singleLine, curvePath, 0f, resolvedSize * 0.35f, sp)
+            }
+            if (hasFill) {
+                val fp = Paint(Paint.ANTI_ALIAS_FLAG or Paint.SUBPIXEL_TEXT_FLAG).apply {
+                    style = Paint.Style.FILL
+                    color = applyAlpha(textColorOverride ?: baseColor, layer.alpha * textOpacity)
+                    textSize = resolvedSize
+                    letterSpacing = resolvedLetterSpacing
+                    typeface = resolvedTypeface
+                    textAlign = Paint.Align.CENTER
+                }
+                if (!hasStroke) applyShadow(fp, effectiveShadow)
+                canvas.drawTextOnPath(singleLine, curvePath, 0f, resolvedSize * 0.35f, fp)
+            }
+            canvas.restore()
+            return
+        }
+
         canvas.save()
         if (rotDeg != 0f) {
             val px = layer.x + layer.width * layer.pivotX
             val py = layer.y + layer.height * layer.pivotY
             canvas.rotate(rotDeg, px, py)
         }
+        applyFlip(canvas, layer)
         canvas.translate(layer.x, layer.y + dy)
         canvas.clipRect(
             -clipPad,
@@ -917,18 +1501,22 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         layer: ImageLayer,
         bundleDir: File,
         snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float,
         styleOverride: WidgetStyleOverride,
         textColorOverride: Int?
     ) {
-        val imageFile = resolveImageFile(layer, bundleDir, snapshot, styleOverride) ?: return
+        val imageFile = resolveImageFile(layer, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride) ?: return
         if (!imageFile.exists()) return
 
         val cacheKey = "${imageFile.absolutePath}|${imageFile.lastModified()}"
-        val srcBitmap = layerBitmapCache.get(cacheKey)?.takeUnless { it.isRecycled }
+        val decodedBitmap = layerBitmapCache.get(cacheKey)?.takeUnless { it.isRecycled }
             ?: decodeSampled(imageFile)?.also { decoded ->
                 layerBitmapCache.put(cacheKey, decoded)
             }
             ?: return
+        val srcBitmap = applyImageFx(decodedBitmap, layer, cacheKey)
         run {
             val dstRect = RectF(layer.x, layer.y, layer.x + layer.width, layer.y + layer.height)
             val bw = srcBitmap.width.toFloat().coerceAtLeast(1f)
@@ -975,13 +1563,14 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 }
             }
 
-            val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot)
+            val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
             canvas.save()
             if (rotDeg != 0f) {
                 val px = layer.x + layer.width * layer.pivotX
                 val py = layer.y + layer.height * layer.pivotY
                 canvas.rotate(rotDeg, px, py)
             }
+            applyFlip(canvas, layer)
             val clipPath = Path().apply {
                 addRoundRect(dstRect, layer.cornerRadius, layer.cornerRadius, Path.Direction.CW)
             }
@@ -1012,6 +1601,9 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         layer: ImageLayer,
         bundleDir: File,
         snapshot: SystemSnapshot,
+        globals: List<WidgetGlobal>,
+        virtualW: Float,
+        virtualH: Float,
         styleOverride: WidgetStyleOverride
     ): File? {
         val rawSrc = layer.src.trim()
@@ -1025,16 +1617,16 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 safeResolveBundleFile(bundleDir, it)
             }
         }
-        val resolvedSrc = if (rawSrc.contains("{{")) {
-            tokenResolver.resolveText(rawSrc, snapshot, styleOverride.use12HourClock)
+        val resolvedSrc = if (rawSrc.contains("{{") || rawSrc.contains('$')) {
+            tokenResolver.resolveTemplate(rawSrc, snapshot, globals, virtualW, virtualH, styleOverride.use12HourClock)
         } else {
             rawSrc
         }
         val direct = safeResolveBundleFile(bundleDir, resolvedSrc)
         if (direct != null && direct.exists()) return direct
         return layer.fallbackSrc?.takeIf { it.isNotBlank() }?.let { fallback ->
-            val resolvedFallback = if (fallback.contains("{{")) {
-                tokenResolver.resolveText(fallback, snapshot, styleOverride.use12HourClock)
+            val resolvedFallback = if (fallback.contains("{{") || fallback.contains('$')) {
+                tokenResolver.resolveTemplate(fallback, snapshot, globals, virtualW, virtualH, styleOverride.use12HourClock)
             } else {
                 fallback
             }
@@ -1054,7 +1646,11 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }.toIntArray()
         val positions = spec.stops?.takeIf { it.size == colorInts.size }?.toFloatArray()
 
-        return if (spec.type.equals("radial", ignoreCase = true)) {
+        return if (spec.type.equals("sweep", ignoreCase = true)) {
+            SweepGradient(rect.centerX(), rect.centerY(), colorInts, positions).apply {
+                setLocalMatrix(Matrix().apply { setRotate(spec.angle, rect.centerX(), rect.centerY()) })
+            }
+        } else if (spec.type.equals("radial", ignoreCase = true)) {
             val radius = (max(rect.width(), rect.height()) * 0.5f).coerceAtLeast(1f)
             RadialGradient(
                 rect.centerX(),

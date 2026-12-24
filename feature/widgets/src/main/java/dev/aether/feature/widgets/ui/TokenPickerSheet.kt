@@ -18,15 +18,25 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Search
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.IosModalSheet
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -49,16 +59,31 @@ private val TokenSections: List<TokenSection> = listOf(
         items = listOf(
             TokenChipItem("Time 24h", "{{time:HH:mm}}"),
             TokenChipItem("Time 12h", "{{time:h:mm}}"),
+            TokenChipItem("Time 12h + AM/PM", "{{time:h:mm a}}"),
             TokenChipItem("Time + Sec", "{{time:HH:mm:ss}}"),
+            TokenChipItem("Hour 24", "{{time:HH}}"),
+            TokenChipItem("Hour 12", "{{time:hh}}"),
+            TokenChipItem("Minute", "{{time:mm}}"),
+            TokenChipItem("Second", "{{time:ss}}"),
             TokenChipItem("AM / PM", "{{ampm}}"),
+            TokenChipItem("Greeting", "{{greeting}}"),
             TokenChipItem("Short Date", "{{date:EEE, MMM d}}"),
             TokenChipItem("Full Date", "{{date:MMMM d, yyyy}}"),
+            TokenChipItem("Numeric Date", "{{date:MM/dd/yyyy}}"),
+            TokenChipItem("ISO Date", "{{date:yyyy-MM-dd}}"),
+            TokenChipItem("Day & Month", "{{date:d MMM}}"),
             TokenChipItem("Weekday", "{{day_of_week}}"),
             TokenChipItem("Day Short", "{{day_short}}"),
             TokenChipItem("Day Number", "{{day_num}}"),
+            TokenChipItem("Month Full", "{{month_full}}"),
             TokenChipItem("Month Short", "{{month_short}}"),
+            TokenChipItem("Month Number", "{{month_num}}"),
             TokenChipItem("Year", "{{year}}"),
+            TokenChipItem("Week of Year", "{{week_of_year}}"),
             TokenChipItem("Day of Year", "{{day_of_year}}"),
+            TokenChipItem("Days Left", "{{days_left_year}}"),
+            TokenChipItem("Timezone", "{{timezone}}"),
+            TokenChipItem("Timezone ID", "{{timezone_id}}"),
             TokenChipItem("Next Alarm", "{{next_alarm}}"),
             TokenChipItem("Alarm Time", "{{next_alarm_time}}"),
             TokenChipItem("Hour D1", "{{hour_d1}}"),
@@ -74,15 +99,51 @@ private val TokenSections: List<TokenSection> = listOf(
         )
     ),
     TokenSection(
-        title = "Battery & System",
+        title = "Battery & Power",
         items = listOf(
             TokenChipItem("Battery", "{{battery}}"),
+            TokenChipItem("Battery %", "{{battery_full}}"),
             TokenChipItem("Charge State", "{{battery_state}}"),
-            TokenChipItem("Temp", "{{battery_temp}}"),
+            TokenChipItem("Power Source", "{{battery_plugged}}"),
+            TokenChipItem("Temp °C", "{{battery_temp}}"),
+            TokenChipItem("Temp °F", "{{battery_temp_f}}"),
+            TokenChipItem("Voltage", "{{battery_voltage}}"),
+            TokenChipItem("Health", "{{battery_health}}"),
             TokenChipItem("Charge Icon", "{{charging_symbol}}"),
-            TokenChipItem("RAM Used", "{{ram_used}}"),
+            TokenChipItem("Power Save", "{{power_save}}")
+        )
+    ),
+    TokenSection(
+        title = "Device & System",
+        items = listOf(
+            TokenChipItem("Model", "{{device_model}}"),
+            TokenChipItem("Brand", "{{device_brand}}"),
+            TokenChipItem("Device Name", "{{device_name}}"),
+            TokenChipItem("Android Ver", "{{android_version}}"),
+            TokenChipItem("API Level", "{{api_level}}"),
+            TokenChipItem("Uptime", "{{uptime}}"),
+            TokenChipItem("RAM Used %", "{{ram_used}}"),
+            TokenChipItem("RAM Used GB", "{{ram_used_gb}}"),
+            TokenChipItem("RAM Free GB", "{{ram_free_gb}}"),
+            TokenChipItem("RAM Total GB", "{{ram_total_gb}}"),
+            TokenChipItem("Storage Used %", "{{storage_used}}"),
             TokenChipItem("Storage Free", "{{storage_free}}"),
+            TokenChipItem("Storage Total", "{{storage_total}}"),
+            TokenChipItem("Theme Mode", "{{theme_mode}}"),
+            TokenChipItem("Brightness", "{{brightness}}"),
+            TokenChipItem("Ringer Mode", "{{ringer_mode}}"),
+            TokenChipItem("Media Vol", "{{volume_media}}"),
+            TokenChipItem("Ring Vol", "{{volume_ring}}"),
+            TokenChipItem("Alarm Vol", "{{volume_alarm}}"),
             TokenChipItem("Toggle State", "{{state:toggle_1}}")
+        )
+    ),
+    TokenSection(
+        title = "Network & Connectivity",
+        items = listOf(
+            TokenChipItem("Network", "{{network_type}}"),
+            TokenChipItem("Wi-Fi", "{{wifi_state}}"),
+            TokenChipItem("Airplane Mode", "{{airplane_mode}}")
         )
     ),
     TokenSection(
@@ -105,18 +166,34 @@ private val TokenSections: List<TokenSection> = listOf(
             TokenChipItem("RAM", "{{ram_pct}}"),
             TokenChipItem("Storage", "{{storage_pct}}"),
             TokenChipItem("Media", "{{media_pct}}"),
+            TokenChipItem("Media Vol", "{{volume_media_pct}}"),
+            TokenChipItem("Brightness", "{{brightness_pct}}"),
             TokenChipItem("Day", "{{day_pct}}"),
             TokenChipItem("Month", "{{month_pct}}"),
             TokenChipItem("Year", "{{year_pct}}")
         )
     ),
     TokenSection(
-        title = "Angles",
+        title = "Angles (0–360°)",
         items = listOf(
             TokenChipItem("Hour Angle", "{{hour_angle}}"),
             TokenChipItem("Minute Angle", "{{minute_angle}}"),
             TokenChipItem("Second Angle", "{{second_angle}}"),
             TokenChipItem("Battery Angle", "{{battery_angle}}")
+        )
+    ),
+    TokenSection(
+        title = "Formulas",
+        items = listOf(
+            TokenChipItem("If Playing", "\$if(mi(state)=PLAYING, Play, Pause)\$"),
+            TokenChipItem("If Charging", "\$if(bi(charging)=1, Charging, Battery)\$"),
+            TokenChipItem("Uppercase", "\$tc(up, df(MMMM d))\$"),
+            TokenChipItem("Lowercase", "\$tc(low, df(EEEE))\$"),
+            TokenChipItem("Ellipsis", "\$tc(ell, mi(title), 24)\$"),
+            TokenChipItem("Alpha Color", "\$ce(#FFFFFFFF, alpha, 50)\$"),
+            TokenChipItem("Make Color", "\$cm(255, 90, 200, 250)\$"),
+            TokenChipItem("Duration", "\$tf(mi(pos), mm:ss)\$"),
+            TokenChipItem("Math Round", "\$mu(round, bi(level))\$")
         )
     )
 )
@@ -129,6 +206,26 @@ internal fun TokenPickerSheet(
     onDismiss: () -> Unit
 ) {
     val haptics = rememberAetherHaptics()
+    var query by remember(visible) { mutableStateOf("") }
+    val trimmed = query.trim()
+    val filteredSections = remember(trimmed) {
+        if (trimmed.isEmpty()) {
+            TokenSections
+        } else {
+            TokenSections.mapNotNull { section ->
+                val sectionMatches = section.title.contains(trimmed, ignoreCase = true)
+                val items = if (sectionMatches) {
+                    section.items
+                } else {
+                    section.items.filter {
+                        it.label.contains(trimmed, ignoreCase = true) ||
+                            it.token.contains(trimmed, ignoreCase = true)
+                    }
+                }
+                if (items.isEmpty()) null else section.copy(items = items)
+            }
+        }
+    }
 
     IosModalSheet(
         visible = visible,
@@ -136,13 +233,80 @@ internal fun TokenPickerSheet(
         onDismiss = onDismiss
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 460.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(18.dp)
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            TokenSections.forEach { section ->
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(12.dp))
+                    .background(AetherColors.SurfaceSecondary)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(12.dp))
+                    .padding(horizontal = 10.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                AetherIcon(
+                    imageVector = Icons.Rounded.Search,
+                    tint = AetherColors.LabelTertiary,
+                    modifier = Modifier.size(16.dp)
+                )
+                Box(modifier = Modifier.weight(1f)) {
+                    if (query.isEmpty()) {
+                        BasicText(
+                            text = "Search tokens (time, battery, wifi, model…)",
+                            style = AetherTypography.Body.copy(
+                                color = AetherColors.LabelTertiary,
+                                fontSize = 13.5.sp
+                            ),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis
+                        )
+                    }
+                    BasicTextField(
+                        value = query,
+                        onValueChange = { query = it },
+                        singleLine = true,
+                        textStyle = AetherTypography.Body.copy(
+                            color = AetherColors.LabelPrimary,
+                            fontSize = 13.5.sp
+                        ),
+                        cursorBrush = SolidColor(AetherColors.Accent),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                if (query.isNotEmpty()) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.Close,
+                        tint = AetherColors.LabelTertiary,
+                        modifier = Modifier
+                            .size(16.dp)
+                            .tactileClick(pressedScale = 0.88f) { query = "" }
+                    )
+                }
+            }
+
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(max = 420.dp)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(18.dp)
+            ) {
+                if (filteredSections.isEmpty()) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 28.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "No matching tokens",
+                            style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary)
+                        )
+                    }
+                } else {
+                    filteredSections.forEach { section ->
                 Column(
                     modifier = Modifier.fillMaxWidth(),
                     verticalArrangement = Arrangement.spacedBy(10.dp)
@@ -195,8 +359,10 @@ internal fun TokenPickerSheet(
                         }
                     }
                 }
+                    }
+                }
+                Spacer(modifier = Modifier.height(4.dp))
             }
-            Spacer(modifier = Modifier.height(4.dp))
         }
     }
 }

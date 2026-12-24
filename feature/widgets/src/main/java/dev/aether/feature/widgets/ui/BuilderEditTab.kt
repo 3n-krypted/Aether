@@ -34,12 +34,16 @@ import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -75,6 +79,7 @@ import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.widgets.engine.SvgPathParser
 import dev.aether.feature.widgets.schema.CanvasSpec
 import dev.aether.feature.widgets.schema.GradientSpec
+import dev.aether.feature.widgets.schema.GroupLayer
 import dev.aether.feature.widgets.schema.ImageLayer
 import dev.aether.feature.widgets.schema.PathLayer
 import dev.aether.feature.widgets.schema.ShadowSpec
@@ -166,9 +171,26 @@ private val SHAPE_KINDS = listOf(
     "rect" to "Rect",
     "pill" to "Pill",
     "circle" to "Circle",
+    "triangle" to "Triangle",
+    "right_triangle" to "Right Tri",
+    "hexagon" to "Hexagon",
+    "slice" to "Slice",
     "arc" to "Arc",
     "bar" to "Bar",
     "line" to "Line"
+)
+
+private val BLEND_MODES = listOf(
+    "normal" to "Normal",
+    "clear" to "Cutout",
+    "multiply" to "Multiply",
+    "lighten" to "Lighten"
+)
+
+private val GRADIENT_TYPES = listOf(
+    "linear" to "Linear",
+    "radial" to "Radial",
+    "sweep" to "Sweep"
 )
 
 private val STROKE_CAPS = listOf(
@@ -183,6 +205,8 @@ private val PROGRESS_TOKENS = listOf(
     "{{ram_pct}}" to "RAM",
     "{{storage_pct}}" to "Storage",
     "{{media_pct}}" to "Media",
+    "{{volume_media_pct}}" to "Volume",
+    "{{brightness_pct}}" to "Brightness",
     "{{day_pct}}" to "Day",
     "{{month_pct}}" to "Month",
     "{{year_pct}}" to "Year"
@@ -214,10 +238,14 @@ private val IMAGE_SCALES = listOf(
     "fit" to "Fit"
 )
 
+private val LocalBuilderQuickColors = compositionLocalOf<List<String>> { emptyList() }
+private val LocalRecordRecentColor = compositionLocalOf<(String?) -> Unit> { {} }
+
 @Composable
 internal fun BuilderEditTab(
     state: WidgetBuilderState,
     isParentScrolling: Boolean,
+    wallpaperColors: List<String> = emptyList(),
     onPickImage: () -> Unit,
     onPickFont: () -> Unit = {},
     hasQuickStyleOverride: Boolean = false,
@@ -228,6 +256,9 @@ internal fun BuilderEditTab(
     val selectedIndex = state.selectedLayerIndex
     val selectedLayer = state.selectedLayer
     var showTokenSheet by remember { mutableStateOf(false) }
+    val mergedQuickColors = remember(state.recentColors, wallpaperColors) {
+        (state.recentColors + wallpaperColors).distinct().take(10)
+    }
 
     LaunchedEffect(selectedIndex, selectedLayer is TextLayer) {
         if (selectedLayer !is TextLayer) {
@@ -235,6 +266,10 @@ internal fun BuilderEditTab(
         }
     }
 
+    CompositionLocalProvider(
+        LocalBuilderQuickColors provides mergedQuickColors,
+        LocalRecordRecentColor provides { hex -> state.recordRecentColor(hex) }
+    ) {
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(16.dp)
@@ -270,6 +305,51 @@ internal fun BuilderEditTab(
                 ) {
                     BasicText(
                         text = "Reset",
+                        style = AetherTypography.Caption.copy(
+                            color = AetherColors.Accent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.sp
+                        )
+                    )
+                }
+            }
+        }
+
+        val rootLayer = state.selectedRootLayer
+        if (state.selectedChildIndex != null && rootLayer is GroupLayer) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(14.dp))
+                    .background(AetherColors.SelectionTint)
+                    .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(14.dp))
+                    .padding(horizontal = 12.dp, vertical = 9.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.SpaceBetween
+            ) {
+                BasicText(
+                    text = "Editing item inside ${rootLayer.name}",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AetherTypography.Caption.copy(
+                        color = AetherColors.LabelPrimary,
+                        fontWeight = FontWeight.Medium,
+                        fontSize = 11.5.sp
+                    ),
+                    modifier = Modifier.weight(1f).padding(end = 8.dp)
+                )
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(AetherColors.SurfaceElevated)
+                        .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.6f), CircleShape)
+                        .tactileClick(pressedScale = 0.94f) {
+                            state.selectedLayerIndex?.let { state.selectLayer(it) }
+                        }
+                        .padding(horizontal = 10.dp, vertical = 4.dp)
+                ) {
+                    BasicText(
+                        text = "Select Group",
                         style = AetherTypography.Caption.copy(
                             color = AetherColors.Accent,
                             fontWeight = FontWeight.SemiBold,
@@ -322,6 +402,14 @@ internal fun BuilderEditTab(
                 isParentScrolling = isParentScrolling,
                 onBanner = onBanner
             )
+
+            is GroupLayer -> GroupEditSection(
+                layer = selectedLayer,
+                layerKey = selectedIndex ?: -1,
+                state = state,
+                isParentScrolling = isParentScrolling,
+                onBanner = onBanner
+            )
         }
     }
 
@@ -331,7 +419,8 @@ internal fun BuilderEditTab(
             showTokenSheet = false
             state.updateSelectedLayer { current ->
                 if (current is TextLayer) {
-                    current.copy(text = current.text + token)
+                    val nextText = if (current.text.trim() == "Text") token else current.text + token
+                    current.copy(text = nextText)
                 } else {
                     current
                 }
@@ -339,6 +428,7 @@ internal fun BuilderEditTab(
         },
         onDismiss = { showTokenSheet = false }
     )
+    }
 }
 
 @Composable
@@ -448,6 +538,14 @@ private fun CanvasEditSection(
                 .padding(14.dp),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
+            BuilderSection(title = "Gradient Type") {
+                GradientTypeRow(grad.type) { type ->
+                    state.updateCanvas { current ->
+                        val g = current.backgroundGradient ?: return@updateCanvas current
+                        current.copy(backgroundGradient = g.copy(type = type))
+                    }
+                }
+            }
             BuilderSwatchStripSection(
                 title = "Gradient Start",
                 currentHex = startHex,
@@ -482,22 +580,24 @@ private fun CanvasEditSection(
                     }
                 }
             )
-            BuilderSliderRow(
-                label = "Angle",
-                valueLabel = "${grad.angle.roundToInt()}°",
-                value = grad.angle.coerceIn(0f, 360f),
-                valueRange = 0f..360f,
-                hapticDetents = 12,
-                isParentScrolling = isParentScrolling,
-                onValueChange = { next ->
-                    state.beginGestureTransaction()
-                    state.updateCanvas(inGesture = true) { current ->
-                        val g = current.backgroundGradient ?: return@updateCanvas current
-                        current.copy(backgroundGradient = g.copy(angle = next.roundToInt().toFloat()))
-                    }
-                },
-                onValueChangeFinished = { state.commitGestureTransaction() }
-            )
+            if (!grad.type.equals("radial", ignoreCase = true)) {
+                BuilderSliderRow(
+                    label = "Angle",
+                    valueLabel = "${grad.angle.roundToInt()}°",
+                    value = grad.angle.coerceIn(0f, 360f),
+                    valueRange = 0f..360f,
+                    hapticDetents = 12,
+                    isParentScrolling = isParentScrolling,
+                    onValueChange = { next ->
+                        state.beginGestureTransaction()
+                        state.updateCanvas(inGesture = true) { current ->
+                            val g = current.backgroundGradient ?: return@updateCanvas current
+                            current.copy(backgroundGradient = g.copy(angle = next.roundToInt().toFloat()))
+                        }
+                    },
+                    onValueChangeFinished = { state.commitGestureTransaction() }
+                )
+            }
         }
     }
 
@@ -548,9 +648,11 @@ private fun ShapeEditSection(
 ) {
     val kind = layer.shape.lowercase(Locale.US)
     val supportsGradient = kind != "line" && kind != "arc"
-    val isProgressKind = kind == "arc" || kind == "bar"
+    val isProgressKind = kind == "arc" || kind == "bar" || kind == "slice"
     val supportsCorner = kind == "rect" || kind == "bar"
-    val gradientEnabled = supportsGradient && layer.fillGradient != null
+    val hasFillImage = supportsGradient && !layer.fillImage.isNullOrBlank()
+    val gradientEnabled = supportsGradient && !hasFillImage && layer.fillGradient != null
+    val solidFillMode = !gradientEnabled && !hasFillImage
 
     BuilderSection(title = "Shape") {
         Row(
@@ -585,6 +687,16 @@ private fun ShapeEditSection(
                                     fillColor = current.fillColor ?: "#E1E0DC",
                                     trackColor = current.trackColor ?: "#FF2A2A30"
                                 )
+                                "slice" -> current.copy(
+                                    shape = id,
+                                    fillColor = current.fillColor ?: "#E1E0DC",
+                                    sweepAngle = if (current.sweepAngle >= 360f) 270f else current.sweepAngle
+                                )
+                                "triangle", "right_triangle", "hexagon" -> current.copy(
+                                    shape = id,
+                                    fillColor = current.fillColor
+                                        ?: if (current.strokeColor == null) "#E1E0DC" else null
+                                )
                                 else -> current.copy(shape = id)
                             }
                         }
@@ -594,122 +706,164 @@ private fun ShapeEditSection(
         }
     }
 
-    BuilderColorSection(
-        title = "Fill Color",
-        currentHex = layer.fillColor,
-        swatches = LAYER_COLOR_SWATCHES,
-        nullable = true,
-        ignoreAlphaForMatch = true,
-        resetKey = "shape_fill_$layerKey",
-        onBanner = onBanner,
-        onSelectColor = { hex ->
-            state.updateSelectedLayer { current ->
-                if (current !is ShapeLayer) return@updateSelectedLayer current
-                if (hex == null) {
-                    current.copy(fillColor = null)
-                } else {
-                    val curAlpha = extractHexAlpha(current.fillColor, 1f).let { if (it <= 0.005f) 1f else it }
-                    current.copy(fillColor = withHexAlpha(hex, curAlpha))
-                }
-            }
-        },
-        onApplyHex = { normalized ->
-            state.updateSelectedLayer { current ->
-                if (current is ShapeLayer) current.copy(fillColor = normalized) else current
+    if (supportsGradient) {
+        BuilderSection(title = "Fill Type") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                BuilderChip(
+                    label = "Color",
+                    selected = solidFillMode,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        state.updateSelectedLayer { current ->
+                            if (current !is ShapeLayer) return@updateSelectedLayer current
+                            current.copy(
+                                fillGradient = null,
+                                fillImage = null,
+                                fillColor = current.fillColor ?: "#FF2E2E36"
+                            )
+                        }
+                    }
+                )
+                BuilderChip(
+                    label = "Gradient",
+                    selected = gradientEnabled,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        state.updateSelectedLayer { current ->
+                            if (current !is ShapeLayer) return@updateSelectedLayer current
+                            current.copy(
+                                fillImage = null,
+                                fillGradient = current.fillGradient ?: GradientSpec(
+                                    type = "linear",
+                                    angle = 135f,
+                                    colors = listOf(current.fillColor ?: "#E1E0DC", "#3A3A44")
+                                )
+                            )
+                        }
+                    }
+                )
+                BuilderChip(
+                    label = "Image",
+                    selected = hasFillImage,
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        state.updateSelectedLayer { current ->
+                            if (current !is ShapeLayer) return@updateSelectedLayer current
+                            current.copy(
+                                fillGradient = null,
+                                fillImage = current.fillImage ?: "{{media_art}}"
+                            )
+                        }
+                    }
+                )
             }
         }
-    )
-
-    if (!layer.fillColor.isNullOrBlank() && !gradientEnabled) {
-        val fillAlpha = extractHexAlpha(layer.fillColor, 1f)
-        BuilderSliderRow(
-            label = "Fill Opacity",
-            valueLabel = "${(fillAlpha * 100f).roundToInt()}%",
-            value = fillAlpha,
-            valueRange = 0f..1f,
-            hapticDetents = 10,
-            isParentScrolling = isParentScrolling,
-            onValueChange = { next ->
-                state.beginGestureTransaction()
-                state.updateSelectedLayer(inGesture = true) { current ->
-                    if (current is ShapeLayer && !current.fillColor.isNullOrBlank()) {
-                        current.copy(fillColor = withHexAlpha(current.fillColor, next))
-                    } else current
-                }
-            },
-            onValueChangeFinished = { state.commitGestureTransaction() }
-        )
     }
 
-    if (supportsGradient) {
-        BuilderToggleRow(
-            label = "Gradient Fill",
-            checked = gradientEnabled,
-            onCheckedChange = { enabled ->
+    if (solidFillMode) {
+        BuilderColorSection(
+            title = "Fill Color",
+            currentHex = layer.fillColor,
+            swatches = LAYER_COLOR_SWATCHES,
+            nullable = true,
+            ignoreAlphaForMatch = true,
+            resetKey = "shape_fill_$layerKey",
+            onBanner = onBanner,
+            onSelectColor = { hex ->
                 state.updateSelectedLayer { current ->
                     if (current !is ShapeLayer) return@updateSelectedLayer current
-                    if (!enabled) {
-                        current.copy(fillGradient = null)
+                    if (hex == null) {
+                        current.copy(fillColor = null)
                     } else {
-                        val start = current.fillColor ?: "#E1E0DC"
-                        current.copy(
-                            fillGradient = current.fillGradient ?: GradientSpec(
-                                type = "linear",
-                                angle = 135f,
-                                colors = listOf(start, "#3A3A44")
-                            )
-                        )
+                        val curAlpha = extractHexAlpha(current.fillColor, 1f).let { if (it <= 0.005f) 1f else it }
+                        current.copy(fillColor = withHexAlpha(hex, curAlpha))
                     }
+                }
+            },
+            onApplyHex = { normalized ->
+                state.updateSelectedLayer { current ->
+                    if (current is ShapeLayer) current.copy(fillColor = normalized) else current
                 }
             }
         )
 
-        AnimatedVisibility(
-            visible = gradientEnabled,
-            enter = fadeIn(AetherMotion.expressiveEffectsSpring()) + expandVertically(AetherMotion.standardSpring()),
-            exit = fadeOut(AetherMotion.expressiveEffectsSpring()) + shrinkVertically(AetherMotion.standardSpring())
-        ) {
-            val grad = layer.fillGradient ?: GradientSpec(
-                colors = listOf(layer.fillColor ?: "#E1E0DC", "#3A3A44")
+        if (!layer.fillColor.isNullOrBlank()) {
+            val fillAlpha = extractHexAlpha(layer.fillColor, 1f)
+            BuilderSliderRow(
+                label = "Fill Opacity",
+                valueLabel = "${(fillAlpha * 100f).roundToInt()}%",
+                value = fillAlpha,
+                valueRange = 0f..1f,
+                hapticDetents = 10,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    state.beginGestureTransaction()
+                    state.updateSelectedLayer(inGesture = true) { current ->
+                        if (current is ShapeLayer && !current.fillColor.isNullOrBlank()) {
+                            current.copy(fillColor = withHexAlpha(current.fillColor, next))
+                        } else current
+                    }
+                },
+                onValueChangeFinished = { state.commitGestureTransaction() }
             )
-            val startHex = grad.colors.getOrNull(0) ?: (layer.fillColor ?: "#E1E0DC")
-            val endHex = grad.colors.getOrNull(1) ?: "#3A3A44"
+        }
+    }
 
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(AetherColors.SurfaceElevated)
-                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
-                    .padding(14.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                BuilderSwatchStripSection(
-                    title = "Gradient Start",
-                    currentHex = startHex,
-                    swatches = LAYER_COLOR_SWATCHES,
-                    onSelect = { hex ->
-                        if (hex == null) return@BuilderSwatchStripSection
-                        state.updateSelectedLayer { current ->
-                            if (current !is ShapeLayer) return@updateSelectedLayer current
-                            val g = current.fillGradient ?: GradientSpec(colors = listOf(hex, endHex))
-                            current.copy(fillGradient = g.copy(colors = listOf(hex, g.colors.getOrElse(1) { endHex })))
-                        }
+    if (gradientEnabled) {
+        val grad = layer.fillGradient ?: GradientSpec(
+            colors = listOf(layer.fillColor ?: "#E1E0DC", "#3A3A44")
+        )
+        val startHex = grad.colors.getOrNull(0) ?: (layer.fillColor ?: "#E1E0DC")
+        val endHex = grad.colors.getOrNull(1) ?: "#3A3A44"
+
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(AetherColors.SurfaceElevated)
+                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BuilderSection(title = "Gradient Type") {
+                GradientTypeRow(grad.type) { type ->
+                    state.updateSelectedLayer { current ->
+                        if (current !is ShapeLayer) return@updateSelectedLayer current
+                        val g = current.fillGradient ?: return@updateSelectedLayer current
+                        current.copy(fillGradient = g.copy(type = type))
                     }
-                )
-                BuilderSwatchStripSection(
-                    title = "Gradient End",
-                    currentHex = endHex,
-                    swatches = GRADIENT_END_SWATCHES,
-                    onSelect = { hex ->
-                        if (hex == null) return@BuilderSwatchStripSection
-                        state.updateSelectedLayer { current ->
-                            if (current !is ShapeLayer) return@updateSelectedLayer current
-                            val g = current.fillGradient ?: GradientSpec(colors = listOf(startHex, hex))
-                            current.copy(fillGradient = g.copy(colors = listOf(g.colors.getOrElse(0) { startHex }, hex)))
-                        }
+                }
+            }
+            BuilderSwatchStripSection(
+                title = "Gradient Start",
+                currentHex = startHex,
+                swatches = LAYER_COLOR_SWATCHES,
+                onSelect = { hex ->
+                    if (hex == null) return@BuilderSwatchStripSection
+                    state.updateSelectedLayer { current ->
+                        if (current !is ShapeLayer) return@updateSelectedLayer current
+                        val g = current.fillGradient ?: GradientSpec(colors = listOf(hex, endHex))
+                        current.copy(fillGradient = g.copy(colors = listOf(hex, g.colors.getOrElse(1) { endHex })))
                     }
-                )
+                }
+            )
+            BuilderSwatchStripSection(
+                title = "Gradient End",
+                currentHex = endHex,
+                swatches = GRADIENT_END_SWATCHES,
+                onSelect = { hex ->
+                    if (hex == null) return@BuilderSwatchStripSection
+                    state.updateSelectedLayer { current ->
+                        if (current !is ShapeLayer) return@updateSelectedLayer current
+                        val g = current.fillGradient ?: GradientSpec(colors = listOf(startHex, hex))
+                        current.copy(fillGradient = g.copy(colors = listOf(g.colors.getOrElse(0) { startHex }, hex)))
+                    }
+                }
+            )
+            if (!grad.type.equals("radial", ignoreCase = true)) {
                 BuilderSliderRow(
                     label = "Angle",
                     valueLabel = "${grad.angle.roundToInt()}°",
@@ -728,6 +882,69 @@ private fun ShapeEditSection(
                     onValueChangeFinished = { state.commitGestureTransaction() }
                 )
             }
+        }
+    }
+
+    if (hasFillImage) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .clip(RoundedCornerShape(18.dp))
+                .background(AetherColors.SurfaceElevated)
+                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                .padding(14.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            BuilderSection(title = "Image Source") {
+                BuilderChip(
+                    label = "Media Art",
+                    selected = layer.fillImage.equals("{{media_art}}", ignoreCase = true),
+                    onClick = {
+                        state.updateSelectedLayer { current ->
+                            if (current is ShapeLayer) current.copy(fillImage = "{{media_art}}") else current
+                        }
+                    }
+                )
+            }
+            BuilderSliderRow(
+                label = "Fill Blur",
+                valueLabel = if (layer.fillImageBlur < 0.5f) "Off" else "${layer.fillImageBlur.roundToInt()} dp",
+                value = layer.fillImageBlur.coerceIn(0f, 32f),
+                valueRange = 0f..32f,
+                hapticDetents = 16,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    state.beginGestureTransaction()
+                    state.updateSelectedLayer(inGesture = true) { current ->
+                        if (current is ShapeLayer) current.copy(fillImageBlur = next.roundToInt().toFloat()) else current
+                    }
+                },
+                onValueChangeFinished = { state.commitGestureTransaction() }
+            )
+            BuilderSliderRow(
+                label = "Fill Dim",
+                valueLabel = "${(layer.fillImageDim * 100f).roundToInt()}%",
+                value = layer.fillImageDim.coerceIn(0f, 1f),
+                valueRange = 0f..1f,
+                hapticDetents = 10,
+                isParentScrolling = isParentScrolling,
+                onValueChange = { next ->
+                    state.beginGestureTransaction()
+                    state.updateSelectedLayer(inGesture = true) { current ->
+                        if (current is ShapeLayer) current.copy(fillImageDim = (next * 100f).roundToInt() / 100f) else current
+                    }
+                },
+                onValueChangeFinished = { state.commitGestureTransaction() }
+            )
+            BuilderToggleRow(
+                label = "Fill Black & White",
+                checked = layer.fillImageGrayscale,
+                onCheckedChange = { enabled ->
+                    state.updateSelectedLayer { current ->
+                        if (current is ShapeLayer) current.copy(fillImageGrayscale = enabled) else current
+                    }
+                }
+            )
         }
     }
 
@@ -804,22 +1021,24 @@ private fun ShapeEditSection(
         )
     }
 
-    BuilderSection(title = "Stroke Cap") {
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
-        ) {
-            STROKE_CAPS.forEach { (id, label) ->
-                BuilderChip(
-                    label = label,
-                    selected = layer.strokeCap.equals(id, ignoreCase = true),
-                    modifier = Modifier.weight(1f),
-                    onClick = {
-                        state.updateSelectedLayer { current ->
-                            if (current is ShapeLayer) current.copy(strokeCap = id) else current
+    if (layer.strokeWidth > 0.05f && (!layer.strokeColor.isNullOrBlank() || layer.strokeGradient != null)) {
+        BuilderSection(title = "Stroke Cap") {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                STROKE_CAPS.forEach { (id, label) ->
+                    BuilderChip(
+                        label = label,
+                        selected = layer.strokeCap.equals(id, ignoreCase = true),
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            state.updateSelectedLayer { current ->
+                                if (current is ShapeLayer) current.copy(strokeCap = id) else current
+                            }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
     }
@@ -871,7 +1090,7 @@ private fun ShapeEditSection(
             }
         }
 
-        if (kind == "arc") {
+        if (kind == "arc" || kind == "slice") {
             BuilderSliderRow(
                 label = "Start Angle",
                 valueLabel = "${layer.startAngle.roundToInt()}°",
@@ -893,8 +1112,8 @@ private fun ShapeEditSection(
             BuilderSliderRow(
                 label = "Sweep Angle",
                 valueLabel = "${layer.sweepAngle.roundToInt()}°",
-                value = layer.sweepAngle.coerceIn(30f, 360f),
-                valueRange = 30f..360f,
+                value = layer.sweepAngle.coerceIn(15f, 360f),
+                valueRange = 15f..360f,
                 hapticDetents = 11,
                 isParentScrolling = isParentScrolling,
                 onValueChange = { next ->
@@ -945,6 +1164,176 @@ private fun ShapeEditSection(
         onValueChangeFinished = { state.commitGestureTransaction() }
     )
 
+    if (kind == "arc" || kind == "bar") {
+        BuilderToggleRow(
+            label = "Segmented / Dotted",
+            checked = layer.segments > 0,
+            onCheckedChange = { enabled ->
+                state.updateSelectedLayer { current ->
+                    if (current is ShapeLayer) current.copy(segments = if (enabled) 24 else 0) else current
+                }
+            }
+        )
+        AnimatedVisibility(
+            visible = layer.segments > 0,
+            enter = fadeIn(AetherMotion.expressiveEffectsSpring()) + expandVertically(AetherMotion.standardSpring()),
+            exit = fadeOut(AetherMotion.expressiveEffectsSpring()) + shrinkVertically(AetherMotion.standardSpring())
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(AetherColors.SurfaceElevated)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                val count = layer.segments.coerceIn(4, 60)
+                BuilderSliderRow(
+                    label = "Segments",
+                    valueLabel = "$count",
+                    value = count.toFloat(),
+                    valueRange = 4f..60f,
+                    hapticDetents = 14,
+                    isParentScrolling = isParentScrolling,
+                    onValueChange = { next ->
+                        state.beginGestureTransaction()
+                        state.updateSelectedLayer(inGesture = true) { current ->
+                            if (current is ShapeLayer) current.copy(segments = next.roundToInt()) else current
+                        }
+                    },
+                    onValueChangeFinished = { state.commitGestureTransaction() }
+                )
+                BuilderSliderRow(
+                    label = "Segment Gap",
+                    valueLabel = "${layer.segmentGap.roundToInt()} dp",
+                    value = layer.segmentGap.coerceIn(0f, 24f),
+                    valueRange = 0f..24f,
+                    hapticDetents = 12,
+                    isParentScrolling = isParentScrolling,
+                    onValueChange = { next ->
+                        state.beginGestureTransaction()
+                        state.updateSelectedLayer(inGesture = true) { current ->
+                            if (current is ShapeLayer) current.copy(segmentGap = next.roundToInt().toFloat()) else current
+                        }
+                    },
+                    onValueChangeFinished = { state.commitGestureTransaction() }
+                )
+            }
+        }
+    }
+
+    BuilderSection(title = "Blend Mode") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BLEND_MODES.forEach { (id, label) ->
+                BuilderChip(
+                    label = label,
+                    selected = layer.blendMode.equals(id, ignoreCase = true),
+                    onClick = {
+                        state.updateSelectedLayer { current ->
+                            if (current is ShapeLayer) current.copy(blendMode = id) else current
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    BuilderSection(title = "Mask Mode") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            listOf("none" to "None", "clip_next" to "Clip Next", "clip_all" to "Clip All").forEach { (id, label) ->
+                BuilderChip(
+                    label = label,
+                    selected = layer.maskMode.equals(id, ignoreCase = true),
+                    modifier = Modifier.weight(1f),
+                    onClick = {
+                        state.updateSelectedLayer { current ->
+                            if (current is ShapeLayer) current.copy(maskMode = id) else current
+                        }
+                    }
+                )
+            }
+        }
+    }
+
+    // Dashed / Dotted Stroke controls
+    if (layer.strokeWidth > 0.1f && (!layer.strokeColor.isNullOrBlank() || layer.strokeGradient != null)) {
+        val isDashed = layer.strokeDash >= 1f
+        BuilderToggleRow(
+            label = "Dashed / Dotted Stroke",
+            checked = isDashed,
+            onCheckedChange = { enabled ->
+                state.updateSelectedLayer { current ->
+                    if (current is ShapeLayer) {
+                        current.copy(
+                            strokeDash = if (enabled) (if (current.strokeDash >= 1f) current.strokeDash else 8f) else 0f,
+                            strokeDashGap = if (enabled) (if (current.strokeDashGap >= 1f) current.strokeDashGap else 6f) else 0f
+                        )
+                    } else current
+                }
+            }
+        )
+        AnimatedVisibility(
+            visible = isDashed,
+            enter = fadeIn(AetherMotion.expressiveEffectsSpring()) + expandVertically(AetherMotion.standardSpring()),
+            exit = fadeOut(AetherMotion.expressiveEffectsSpring()) + shrinkVertically(AetherMotion.standardSpring())
+        ) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(18.dp))
+                    .background(AetherColors.SurfaceElevated)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                    .padding(14.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                BuilderSliderRow(
+                    label = "Dash Length",
+                    valueLabel = "${layer.strokeDash.roundToInt()} dp",
+                    value = layer.strokeDash.coerceIn(1f, 36f),
+                    valueRange = 1f..36f,
+                    hapticDetents = 12,
+                    isParentScrolling = isParentScrolling,
+                    onValueChange = { next ->
+                        state.beginGestureTransaction()
+                        state.updateSelectedLayer(inGesture = true) { current ->
+                            if (current is ShapeLayer) current.copy(strokeDash = next.roundToInt().toFloat()) else current
+                        }
+                    },
+                    onValueChangeFinished = { state.commitGestureTransaction() }
+                )
+                BuilderSliderRow(
+                    label = "Dash Gap",
+                    valueLabel = "${layer.strokeDashGap.roundToInt()} dp",
+                    value = layer.strokeDashGap.coerceIn(1f, 36f),
+                    valueRange = 1f..36f,
+                    hapticDetents = 12,
+                    isParentScrolling = isParentScrolling,
+                    onValueChange = { next ->
+                        state.beginGestureTransaction()
+                        state.updateSelectedLayer(inGesture = true) { current ->
+                            if (current is ShapeLayer) current.copy(strokeDashGap = next.roundToInt().toFloat()) else current
+                        }
+                    },
+                    onValueChangeFinished = { state.commitGestureTransaction() }
+                )
+            }
+        }
+    }
+
+    VisibilityFormulaSection(
+        visibleWhen = layer.visibleWhen,
+        onUpdate = { state.updateSelectedLayerVisibility(it) }
+    )
+
     BuilderShadowSection(
         shadow = layer.shadow,
         resetKey = "shape_shadow_$layerKey",
@@ -986,35 +1375,74 @@ private fun TextEditSection(
 ) {
     val haptics = rememberAetherHaptics()
 
+    val canSplitText = state.selectedChildIndex == null && layer.text.trim().length > 1
     BuilderSection(
         title = "Text",
         trailingContent = {
             Row(
-                modifier = Modifier
-                    .clip(CircleShape)
-                    .background(AetherColors.SurfaceTertiary)
-                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                    .tactileClick(pressedScale = 0.94f) {
-                        haptics.tick()
-                        onOpenTokenPicker()
-                    }
-                    .padding(horizontal = 10.dp, vertical = 5.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(3.dp)
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                AetherIcon(
-                    imageVector = Icons.Rounded.Add,
-                    tint = AetherColors.Accent,
-                    modifier = Modifier.size(13.dp)
-                )
-                BasicText(
-                    text = "Token",
-                    style = AetherTypography.Caption.copy(
-                        color = AetherColors.Accent,
-                        fontWeight = FontWeight.SemiBold,
-                        fontSize = 11.5.sp
+                if (canSplitText) {
+                    Row(
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .background(AetherColors.SurfaceTertiary)
+                            .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                            .tactileClick(pressedScale = 0.94f) {
+                                if (state.splitSelectedTextIntoGroup()) {
+                                    haptics.confirm()
+                                    onBanner("Split into editable group", AetherBannerTone.SUCCESS)
+                                } else {
+                                    onBanner("Need at least 2 parts to split", AetherBannerTone.INFO)
+                                }
+                            }
+                            .padding(horizontal = 10.dp, vertical = 5.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        AetherIcon(
+                            imageVector = Icons.Rounded.AutoAwesome,
+                            tint = AetherColors.LabelPrimary,
+                            modifier = Modifier.size(12.dp)
+                        )
+                        BasicText(
+                            text = "Split Text",
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.LabelPrimary,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 11.5.sp
+                            )
+                        )
+                    }
+                }
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(AetherColors.SurfaceTertiary)
+                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                        .tactileClick(pressedScale = 0.94f) {
+                            haptics.tick()
+                            onOpenTokenPicker()
+                        }
+                        .padding(horizontal = 10.dp, vertical = 5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.Add,
+                        tint = AetherColors.Accent,
+                        modifier = Modifier.size(13.dp)
                     )
-                )
+                    BasicText(
+                        text = "Token",
+                        style = AetherTypography.Caption.copy(
+                            color = AetherColors.Accent,
+                            fontWeight = FontWeight.SemiBold,
+                            fontSize = 11.5.sp
+                        )
+                    )
+                }
             }
         }
     ) {
@@ -1038,33 +1466,6 @@ private fun TextEditSection(
     }
 
     val fillAlpha = extractHexAlpha(layer.color, 1f)
-    val isHollowOutline = isTransparentHex(layer.color) &&
-        !layer.strokeColor.isNullOrBlank() &&
-        layer.strokeWidth > 0f
-
-    BuilderToggleRow(
-        label = "Hollow Outline Style",
-        checked = isHollowOutline,
-        onCheckedChange = { enabled ->
-            state.updateSelectedLayer { current ->
-                if (current !is TextLayer) return@updateSelectedLayer current
-                if (enabled) {
-                    val outlineHex = current.strokeColor?.takeUnless { isTransparentHex(it) }
-                        ?: current.color.takeUnless { isTransparentHex(it) }?.let { withHexAlpha(it, 1f) }
-                        ?: "#E1E0DC"
-                    current.copy(
-                        color = "#00000000",
-                        strokeColor = outlineHex,
-                        strokeWidth = current.strokeWidth.coerceAtLeast(2f)
-                    )
-                } else {
-                    val restoreFill = current.strokeColor?.takeUnless { isTransparentHex(it) }?.let { withHexAlpha(it, 1f) }
-                        ?: "#E1E0DC"
-                    current.copy(color = restoreFill)
-                }
-            }
-        }
-    )
 
     BuilderColorSection(
         title = "Fill Color",
@@ -1123,7 +1524,7 @@ private fun TextEditSection(
     )
 
     BuilderColorSection(
-        title = "Stroke (Outline) Color",
+        title = "Stroke Color",
         currentHex = layer.strokeColor,
         swatches = LAYER_COLOR_SWATCHES,
         nullable = true,
@@ -1391,6 +1792,27 @@ private fun TextEditSection(
         onValueChangeFinished = { state.commitGestureTransaction() }
     )
 
+    BuilderSliderRow(
+        label = "Curve Radius",
+        valueLabel = if (kotlin.math.abs(layer.curveRadius) < 4f) "Flat" else "${layer.curveRadius.roundToInt()} dp",
+        value = layer.curveRadius.coerceIn(-240f, 240f),
+        valueRange = -240f..240f,
+        centerZero = true,
+        isParentScrolling = isParentScrolling,
+        onValueChange = { next ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current is TextLayer) current.copy(curveRadius = if (kotlin.math.abs(next) < 4f) 0f else next.roundToInt().toFloat()) else current
+            }
+        },
+        onValueChangeFinished = { state.commitGestureTransaction() }
+    )
+
+    VisibilityFormulaSection(
+        visibleWhen = layer.visibleWhen,
+        onUpdate = { state.updateSelectedLayerVisibility(it) }
+    )
+
     BuilderShadowSection(
         shadow = layer.shadow,
         resetKey = "text_shadow_$layerKey",
@@ -1523,6 +1945,48 @@ private fun ImageEditSection(
         onApplyHex = { normalized ->
             state.updateSelectedLayer { current ->
                 if (current is ImageLayer) current.copy(tint = normalized) else current
+            }
+        }
+    )
+
+    BuilderSliderRow(
+        label = "Backdrop Blur",
+        valueLabel = if (layer.blurRadius < 0.5f) "Off" else "${layer.blurRadius.roundToInt()} dp",
+        value = layer.blurRadius.coerceIn(0f, 32f),
+        valueRange = 0f..32f,
+        hapticDetents = 16,
+        isParentScrolling = isParentScrolling,
+        onValueChange = { next ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current is ImageLayer) current.copy(blurRadius = next.roundToInt().toFloat()) else current
+            }
+        },
+        onValueChangeFinished = { state.commitGestureTransaction() }
+    )
+
+    BuilderSliderRow(
+        label = "Dim Overlay",
+        valueLabel = "${(layer.dimAmount * 100f).roundToInt()}%",
+        value = layer.dimAmount.coerceIn(0f, 1f),
+        valueRange = 0f..1f,
+        hapticDetents = 10,
+        isParentScrolling = isParentScrolling,
+        onValueChange = { next ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current is ImageLayer) current.copy(dimAmount = (next * 100f).roundToInt() / 100f) else current
+            }
+        },
+        onValueChangeFinished = { state.commitGestureTransaction() }
+    )
+
+    BuilderToggleRow(
+        label = "Black & White",
+        checked = layer.grayscale,
+        onCheckedChange = { enabled ->
+            state.updateSelectedLayer { current ->
+                if (current is ImageLayer) current.copy(grayscale = enabled) else current
             }
         }
     )
@@ -1779,6 +2243,12 @@ private fun PathEditSection(
         )
     }
 
+    BlendModeSection(layer.blendMode) { mode ->
+        state.updateSelectedLayer { current ->
+            if (current is PathLayer) current.copy(blendMode = mode) else current
+        }
+    }
+
     BuilderSliderRow(
         label = "Opacity",
         valueLabel = "${(layer.alpha * 100f).roundToInt()}%",
@@ -1945,15 +2415,29 @@ private fun BuilderColorSection(
         }
     }
 
+    val quickColors = LocalBuilderQuickColors.current
+    val recordColor = LocalRecordRecentColor.current
+
     fun submitHex() {
         val normalized = normalizeBuilderHex(hexDraft)
         if (normalized == null) {
             onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
         } else {
             haptics.confirm()
+            recordColor(normalized)
             onApplyHex(normalized)
             showHexInput = false
         }
+    }
+
+    val mergedSwatches = remember(effectiveSwatches, quickColors) {
+        val existing = effectiveSwatches.mapNotNull { it.hex?.uppercase(Locale.US) }.toSet()
+        val extras = quickColors.mapNotNull { hex ->
+            val norm = normalizeBuilderHex(hex) ?: return@mapNotNull null
+            if (norm in existing) null
+            else BuilderSwatch(norm, norm)
+        }
+        if (extras.isEmpty()) effectiveSwatches else effectiveSwatches + extras
     }
 
     BuilderSection(
@@ -1997,7 +2481,7 @@ private fun BuilderColorSection(
             horizontalArrangement = Arrangement.spacedBy(10.dp),
             verticalAlignment = Alignment.CenterVertically
         ) {
-            effectiveSwatches.forEach { swatch ->
+            mergedSwatches.forEach { swatch ->
                 val isSelected = matchesSwatchHex(
                     current = currentHex,
                     swatchHex = swatch.hex,
@@ -2006,7 +2490,10 @@ private fun BuilderColorSection(
                 BuilderSwatchDot(
                     swatch = swatch,
                     selected = isSelected,
-                    onClick = { onSelectColor(swatch.hex) }
+                    onClick = {
+                        recordColor(swatch.hex)
+                        onSelectColor(swatch.hex)
+                    }
                 )
             }
         }
@@ -2157,6 +2644,242 @@ private fun BuilderSwatchDot(
                     cap = StrokeCap.Round
                 )
             }
+        }
+    }
+}
+
+@Composable
+private fun GroupEditSection(
+    layer: GroupLayer,
+    layerKey: Int,
+    state: WidgetBuilderState,
+    isParentScrolling: Boolean,
+    onBanner: (String, AetherBannerTone) -> Unit
+) {
+    val haptics = rememberAetherHaptics()
+
+    BuilderSection(title = "Group Name") {
+        BasicTextField(
+            value = layer.name,
+            onValueChange = { next ->
+                state.updateSelectedLayer { current ->
+                    if (current is GroupLayer) current.copy(name = next) else current
+                }
+            },
+            singleLine = true,
+            textStyle = AetherTypography.Body.copy(color = AetherColors.LabelPrimary),
+            cursorBrush = SolidColor(AetherColors.Accent),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 42.dp)
+                .clip(RoundedCornerShape(14.dp))
+                .background(AetherColors.SurfaceSecondary)
+                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
+                .padding(horizontal = 14.dp, vertical = 10.dp)
+        )
+    }
+
+    BuilderSliderRow(
+        label = "Group Opacity",
+        valueLabel = "${(layer.alpha * 100f).roundToInt()}%",
+        value = layer.alpha.coerceIn(0f, 1f),
+        valueRange = 0f..1f,
+        hapticDetents = 10,
+        isParentScrolling = isParentScrolling,
+        onValueChange = { next ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current is GroupLayer) current.copy(alpha = next) else current
+            }
+        },
+        onValueChangeFinished = { state.commitGestureTransaction() }
+    )
+
+    BlendModeSection(layer.blendMode) { mode ->
+        state.updateSelectedLayer { current ->
+            if (current is GroupLayer) current.copy(blendMode = mode) else current
+        }
+    }
+
+    BuilderColorSection(
+        title = "Shared Tint Override",
+        currentHex = layer.tintColor,
+        swatches = LAYER_COLOR_SWATCHES,
+        nullable = true,
+        ignoreAlphaForMatch = true,
+        resetKey = "group_tint_$layerKey",
+        onBanner = onBanner,
+        onSelectColor = { hex ->
+            state.updateSelectedLayer { current ->
+                if (current is GroupLayer) current.copy(tintColor = hex) else current
+            }
+        },
+        onApplyHex = { normalized ->
+            state.updateSelectedLayer { current ->
+                if (current is GroupLayer) current.copy(tintColor = normalized) else current
+            }
+        }
+    )
+
+    BuilderColorSection(
+        title = "Shared Stroke Color",
+        currentHex = layer.sharedStrokeColor,
+        swatches = LAYER_COLOR_SWATCHES,
+        nullable = true,
+        ignoreAlphaForMatch = true,
+        resetKey = "group_stroke_$layerKey",
+        onBanner = onBanner,
+        onSelectColor = { hex ->
+            state.updateSelectedLayer { current ->
+                if (current is GroupLayer) {
+                    current.copy(
+                        sharedStrokeColor = hex,
+                        sharedStrokeWidth = if (hex != null) (current.sharedStrokeWidth ?: 2f) else null
+                    )
+                } else current
+            }
+        },
+        onApplyHex = { normalized ->
+            state.updateSelectedLayer { current ->
+                if (current is GroupLayer) {
+                    current.copy(
+                        sharedStrokeColor = normalized,
+                        sharedStrokeWidth = current.sharedStrokeWidth ?: 2f
+                    )
+                } else current
+            }
+        }
+    )
+
+    BuilderSliderRow(
+        label = "Shared Stroke Width",
+        valueLabel = layer.sharedStrokeWidth?.let { "${formatOneDecimal(it)} dp" } ?: "Off",
+        value = (layer.sharedStrokeWidth ?: 0f).coerceIn(0f, 12f),
+        valueRange = 0f..12f,
+        hapticDetents = 12,
+        isParentScrolling = isParentScrolling,
+        onValueChange = { next ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current !is GroupLayer) return@updateSelectedLayer current
+                val sw = roundHalf(next)
+                if (sw <= 0.05f) {
+                    current.copy(sharedStrokeWidth = null)
+                } else {
+                    current.copy(
+                        sharedStrokeWidth = sw,
+                        sharedStrokeColor = current.sharedStrokeColor ?: "#FFE1E0DC"
+                    )
+                }
+            }
+        },
+        onValueChangeFinished = { state.commitGestureTransaction() }
+    )
+
+    VisibilityFormulaSection(
+        visibleWhen = layer.visibleWhen,
+        onUpdate = { state.updateSelectedLayerVisibility(it) }
+    )
+
+    BuilderActionChip(
+        label = "Ungroup ${layer.children.size} Layers",
+        icon = Icons.Rounded.Layers,
+        modifier = Modifier.fillMaxWidth(),
+        onClick = {
+            if (state.ungroupSelectedLayer()) {
+                haptics.confirm()
+                onBanner("Group ungrouped", AetherBannerTone.INFO)
+            }
+        }
+    )
+}
+
+@Composable
+private fun VisibilityFormulaSection(
+    visibleWhen: String?,
+    onUpdate: (String?) -> Unit
+) {
+    val current = visibleWhen.orEmpty()
+    val playingExpr = "\$if(mi(state)=PLAYING, 1, 0)\$"
+    val chargingExpr = "\$if(bi(charging)=1, 1, 0)\$"
+    BuilderSection(title = "Visibility Rule") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BuilderChip(
+                label = "Always",
+                selected = current.isBlank(),
+                onClick = { onUpdate(null) }
+            )
+            BuilderChip(
+                label = "When Playing",
+                selected = current == playingExpr,
+                onClick = { onUpdate(playingExpr) }
+            )
+            BuilderChip(
+                label = "When Charging",
+                selected = current == chargingExpr,
+                onClick = { onUpdate(chargingExpr) }
+            )
+        }
+        if (current.isNotBlank()) {
+            BasicTextField(
+                value = current,
+                onValueChange = { onUpdate(it) },
+                singleLine = true,
+                textStyle = AetherTypography.Mono.copy(
+                    color = AetherColors.LabelPrimary,
+                    fontSize = 11.5.sp
+                ),
+                cursorBrush = SolidColor(AetherColors.Accent),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 38.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AetherColors.SurfaceSecondary)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 10.dp, vertical = 9.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BlendModeSection(selected: String, onSelect: (String) -> Unit) {
+    BuilderSection(title = "Blend Mode") {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            BLEND_MODES.forEach { (id, label) ->
+                BuilderChip(
+                    label = label,
+                    selected = selected.equals(id, ignoreCase = true),
+                    onClick = { onSelect(id) }
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun GradientTypeRow(selected: String, onSelect: (String) -> Unit) {
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        GRADIENT_TYPES.forEach { (id, label) ->
+            BuilderChip(
+                label = label,
+                selected = selected.equals(id, ignoreCase = true),
+                modifier = Modifier.weight(1f),
+                onClick = { onSelect(id) }
+            )
         }
     }
 }

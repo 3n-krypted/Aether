@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.media.AudioManager
 import android.os.PowerManager
 import android.provider.AlarmClock
 import dev.aether.core.storage.AppDirectories
@@ -131,6 +132,24 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         MediaStateStore.openActiveMediaApp(appContext)
                     }
 
+                    ACTION_VOLUME_UP -> {
+                        val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        audio?.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_RAISE,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    }
+
+                    ACTION_VOLUME_DOWN -> {
+                        val audio = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
+                        audio?.adjustStreamVolume(
+                            AudioManager.STREAM_MUSIC,
+                            AudioManager.ADJUST_LOWER,
+                            AudioManager.FLAG_SHOW_UI
+                        )
+                    }
+
                     ACTION_OPEN_CLOCK -> {
                         openClockApp(appContext)
                     }
@@ -195,6 +214,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
         const val ACTION_MEDIA_NEXT = "dev.aether.widget.ACTION_MEDIA_NEXT"
         const val ACTION_MEDIA_PREV = "dev.aether.widget.ACTION_MEDIA_PREV"
         const val ACTION_OPEN_MEDIA_APP = "dev.aether.widget.ACTION_OPEN_MEDIA_APP"
+        const val ACTION_VOLUME_UP = "dev.aether.widget.ACTION_VOLUME_UP"
+        const val ACTION_VOLUME_DOWN = "dev.aether.widget.ACTION_VOLUME_DOWN"
         const val ACTION_OPEN_CLOCK = "dev.aether.widget.ACTION_OPEN_CLOCK"
         const val ACTION_OPEN_CALENDAR = "dev.aether.widget.ACTION_OPEN_CALENDAR"
         const val ACTION_OPEN_AETHER = "dev.aether.widget.ACTION_OPEN_AETHER"

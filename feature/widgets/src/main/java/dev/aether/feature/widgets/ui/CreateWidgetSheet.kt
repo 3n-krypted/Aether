@@ -84,7 +84,7 @@ fun AddWidgetActionSheet(
             )
             HairlineDivider(startIndent = true)
             IosActionRow(
-                label = "Import File (.json / .kwgt / .zip)",
+                label = "Import File (.json / .zip)",
                 labelColor = AetherColors.LabelPrimary,
                 showChevron = true,
                 onClick = onImportFile

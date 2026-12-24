@@ -46,6 +46,9 @@ private enum class ResizeCorner {
 private sealed interface ActiveDragMode {
     data class Move(
         val layerIndex: Int,
+        val childIndex: Int? = null,
+        val offsetX: Float = 0f,
+        val offsetY: Float = 0f,
         val startX: Float,
         val startY: Float,
         val width: Float,
@@ -54,6 +57,9 @@ private sealed interface ActiveDragMode {
 
     data class Resize(
         val layerIndex: Int,
+        val childIndex: Int? = null,
+        val offsetX: Float = 0f,
+        val offsetY: Float = 0f,
         val corner: ResizeCorner,
         val startX: Float,
         val startY: Float,
@@ -103,14 +109,18 @@ internal fun BuilderCanvasOverlay(
 
                     val handleHitRadiusPx = 24.dp.toPx()
                     val selectedIdx = s.selectedLayerIndex
-                    val selectedLayer = selectedIdx?.let { s.preset.layers.getOrNull(it) }
+                    val selectedChildIdx = s.selectedChildIndex
+                    val (parentOx, parentOy) = s.selectedLayerParentOffset
+                    val selectedLayer = s.selectedLayer
 
-                    val hitCorner: ResizeCorner? = if (selectedLayer != null) {
+                    val hitCorner: ResizeCorner? = if (selectedLayer != null && !selectedLayer.locked) {
+                        val absX = selectedLayer.x + parentOx
+                        val absY = selectedLayer.y + parentOy
                         val corners = listOf(
-                            ResizeCorner.TOP_LEFT to Offset(selectedLayer.x * scaleX, selectedLayer.y * scaleY),
-                            ResizeCorner.TOP_RIGHT to Offset((selectedLayer.x + selectedLayer.width) * scaleX, selectedLayer.y * scaleY),
-                            ResizeCorner.BOTTOM_LEFT to Offset(selectedLayer.x * scaleX, (selectedLayer.y + selectedLayer.height) * scaleY),
-                            ResizeCorner.BOTTOM_RIGHT to Offset((selectedLayer.x + selectedLayer.width) * scaleX, (selectedLayer.y + selectedLayer.height) * scaleY)
+                            ResizeCorner.TOP_LEFT to Offset(absX * scaleX, absY * scaleY),
+                            ResizeCorner.TOP_RIGHT to Offset((absX + selectedLayer.width) * scaleX, absY * scaleY),
+                            ResizeCorner.BOTTOM_LEFT to Offset(absX * scaleX, (absY + selectedLayer.height) * scaleY),
+                            ResizeCorner.BOTTOM_RIGHT to Offset((absX + selectedLayer.width) * scaleX, (absY + selectedLayer.height) * scaleY)
                         )
                         corners
                             .map { (corner, pt) -> corner to hypot(down.position.x - pt.x, down.position.y - pt.y) }
@@ -121,7 +131,18 @@ internal fun BuilderCanvasOverlay(
                         null
                     }
 
-                    val hitLayerIdx: Int? = if (hitCorner != null) {
+                    val hitSelectedChildBody: Boolean = if (selectedChildIdx != null && selectedLayer != null && !selectedLayer.locked) {
+                        val absX = selectedLayer.x + parentOx
+                        val absY = selectedLayer.y + parentOy
+                        downCanvasX >= absX - 4f &&
+                            downCanvasX <= absX + selectedLayer.width + 4f &&
+                            downCanvasY >= absY - 4f &&
+                            downCanvasY <= absY + selectedLayer.height + 4f
+                    } else {
+                        false
+                    }
+
+                    val hitLayerIdx: Int? = if (hitCorner != null || hitSelectedChildBody) {
                         selectedIdx
                     } else {
                         hitTestTopmostLayer(s, downCanvasX, downCanvasY)
@@ -174,12 +195,14 @@ internal fun BuilderCanvasOverlay(
                                 if (dragMode == null) {
                                     // Tap selection
                                     val currentSel = s.selectedLayerIndex
-                                    if (hitLayerIdx != currentSel) {
-                                        s.selectLayer(hitLayerIdx)
-                                        haptics.tick()
-                                    } else if (hitLayerIdx == null && currentSel != null) {
-                                        s.selectLayer(null)
-                                        haptics.tick()
+                                    if (!hitSelectedChildBody) {
+                                        if (hitLayerIdx != currentSel || (hitLayerIdx == currentSel && selectedChildIdx != null)) {
+                                            s.selectLayer(hitLayerIdx)
+                                            haptics.tick()
+                                        } else if (hitLayerIdx == null && currentSel != null) {
+                                            s.selectLayer(null)
+                                            haptics.tick()
+                                        }
                                     }
                                     change.consume()
                                 } else {
@@ -194,9 +217,12 @@ internal fun BuilderCanvasOverlay(
                                         selectedLayer.shape.equals("line", ignoreCase = true)
                                     dragMode = ActiveDragMode.Resize(
                                         layerIndex = selectedIdx,
+                                        childIndex = selectedChildIdx,
+                                        offsetX = parentOx,
+                                        offsetY = parentOy,
                                         corner = hitCorner,
-                                        startX = selectedLayer.x,
-                                        startY = selectedLayer.y,
+                                        startX = selectedLayer.x + parentOx,
+                                        startY = selectedLayer.y + parentOy,
                                         startW = selectedLayer.width,
                                         startH = selectedLayer.height,
                                         minH = if (isLine) 2f else 12f
@@ -204,10 +230,24 @@ internal fun BuilderCanvasOverlay(
                                     buildSnapTargets(selectedIdx)
                                     s.beginGestureTransaction()
                                     change.consume()
+                                } else if (hitSelectedChildBody && selectedIdx != null && selectedLayer != null) {
+                                    dragMode = ActiveDragMode.Move(
+                                        layerIndex = selectedIdx,
+                                        childIndex = selectedChildIdx,
+                                        offsetX = parentOx,
+                                        offsetY = parentOy,
+                                        startX = selectedLayer.x + parentOx,
+                                        startY = selectedLayer.y + parentOy,
+                                        width = selectedLayer.width,
+                                        height = selectedLayer.height
+                                    )
+                                    buildSnapTargets(selectedIdx)
+                                    s.beginGestureTransaction()
+                                    change.consume()
                                 } else if (hitLayerIdx != null) {
                                     val targetLayer = s.preset.layers.getOrNull(hitLayerIdx)
                                     if (targetLayer != null) {
-                                        if (s.selectedLayerIndex != hitLayerIdx) {
+                                        if (s.selectedLayerIndex != hitLayerIdx || s.selectedChildIndex != null) {
                                             s.selectLayer(hitLayerIdx)
                                             haptics.tick()
                                         }
@@ -261,13 +301,14 @@ internal fun BuilderCanvasOverlay(
                                     activeGuideY = snapY.guide
                                     s.updateLayerBounds(
                                         index = active.layerIndex,
-                                        x = snapX.value,
-                                        y = snapY.value,
+                                        x = snapX.value - active.offsetX,
+                                        y = snapY.value - active.offsetY,
                                         width = active.width,
                                         height = active.height,
-                                        inGesture = true
+                                        inGesture = true,
+                                        childIndex = active.childIndex
                                     )
-                                    hudText = "X ${snapX.value.roundToInt()} · Y ${snapY.value.roundToInt()} · ${active.width.roundToInt()}×${active.height.roundToInt()}"
+                                    hudText = "X ${(snapX.value - active.offsetX).roundToInt()} · Y ${(snapY.value - active.offsetY).roundToInt()} · ${active.width.roundToInt()}×${active.height.roundToInt()}"
                                 }
 
                                 is ActiveDragMode.Resize -> {
@@ -333,13 +374,14 @@ internal fun BuilderCanvasOverlay(
                                     activeGuideY = gY
                                     s.updateLayerBounds(
                                         index = active.layerIndex,
-                                        x = left,
-                                        y = top,
+                                        x = left - active.offsetX,
+                                        y = top - active.offsetY,
                                         width = finalW,
                                         height = finalH,
-                                        inGesture = true
+                                        inGesture = true,
+                                        childIndex = active.childIndex
                                     )
-                                    hudText = "X ${left.roundToInt()} · Y ${top.roundToInt()} · ${finalW.roundToInt()}×${finalH.roundToInt()}"
+                                    hudText = "X ${(left - active.offsetX).roundToInt()} · Y ${(top - active.offsetY).roundToInt()} · ${finalW.roundToInt()}×${finalH.roundToInt()}"
                                 }
                             }
                         }
@@ -365,6 +407,28 @@ internal fun BuilderCanvasOverlay(
         Canvas(modifier = Modifier.fillMaxSize()) {
             val scaleX = size.width / vw
             val scaleY = size.height / vh
+
+            // Optional Illustrator alignment grid (20-unit spacing + center crosshair)
+            if (state.showGrid) {
+                val gridColor = AetherColors.LabelTertiary.copy(alpha = 0.16f)
+                val gridStroke = 0.6.dp.toPx()
+                val step = 20f
+                var gx = step
+                while (gx < vw) {
+                    val px = gx * scaleX
+                    drawLine(gridColor, Offset(px, 0f), Offset(px, size.height), strokeWidth = gridStroke)
+                    gx += step
+                }
+                var gy = step
+                while (gy < vh) {
+                    val py = gy * scaleY
+                    drawLine(gridColor, Offset(0f, py), Offset(size.width, py), strokeWidth = gridStroke)
+                    gy += step
+                }
+                val midColor = AetherColors.Accent.copy(alpha = 0.24f)
+                drawLine(midColor, Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), strokeWidth = 0.8.dp.toPx())
+                drawLine(midColor, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), strokeWidth = 0.8.dp.toPx())
+            }
 
             // Optional dashed green Touch Zones overlay
             if (showZones && zones.isNotEmpty()) {
@@ -409,40 +473,51 @@ internal fun BuilderCanvasOverlay(
 
             // Selected layer bounding box & 4 corner resize handles
             if (selectedLayer != null) {
-                val left = selectedLayer.x * scaleX
-                val top = selectedLayer.y * scaleY
+                val (selOx, selOy) = state.selectedLayerParentOffset
+                val left = (selectedLayer.x + selOx) * scaleX
+                val top = (selectedLayer.y + selOy) * scaleY
                 val w = selectedLayer.width * scaleX
                 val h = selectedLayer.height * scaleY
                 val right = left + w
                 val bottom = top + h
 
-                drawRect(
-                    color = AetherColors.Accent,
-                    topLeft = Offset(left, top),
-                    size = Size(w, h),
-                    style = Stroke(width = 1.2.dp.toPx())
-                )
-
-                val handleRadius = 4.5.dp.toPx()
-                val handleStroke = 1.6.dp.toPx()
-                val corners = listOf(
-                    Offset(left, top),
-                    Offset(right, top),
-                    Offset(left, bottom),
-                    Offset(right, bottom)
-                )
-                corners.forEach { pt ->
-                    drawCircle(
-                        color = AetherColors.OnAccent,
-                        radius = handleRadius,
-                        center = pt
+                if (selectedLayer.locked) {
+                    val lockDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                    drawRect(
+                        color = AetherColors.LabelTertiary.copy(alpha = 0.85f),
+                        topLeft = Offset(left, top),
+                        size = Size(w, h),
+                        style = Stroke(width = 1.2.dp.toPx(), pathEffect = lockDash)
                     )
-                    drawCircle(
+                } else {
+                    drawRect(
                         color = AetherColors.Accent,
-                        radius = handleRadius,
-                        center = pt,
-                        style = Stroke(width = handleStroke)
+                        topLeft = Offset(left, top),
+                        size = Size(w, h),
+                        style = Stroke(width = 1.2.dp.toPx())
                     )
+
+                    val handleRadius = 4.5.dp.toPx()
+                    val handleStroke = 1.6.dp.toPx()
+                    val corners = listOf(
+                        Offset(left, top),
+                        Offset(right, top),
+                        Offset(left, bottom),
+                        Offset(right, bottom)
+                    )
+                    corners.forEach { pt ->
+                        drawCircle(
+                            color = AetherColors.OnAccent,
+                            radius = handleRadius,
+                            center = pt
+                        )
+                        drawCircle(
+                            color = AetherColors.Accent,
+                            radius = handleRadius,
+                            center = pt,
+                            style = Stroke(width = handleStroke)
+                        )
+                    }
                 }
             }
         }
@@ -476,6 +551,7 @@ private fun hitTestTopmostLayer(
     for (idx in layers.lastIndex downTo 0) {
         val layer = layers[idx]
         if (state.layerAlpha(layer) <= 0.01f) continue
+        if (layer.locked) continue
         if (state.isOuterFrameBorderLayer(layer) && state.selectedLayerIndex != idx) continue
         val pad = if (layer is ShapeLayer && layer.shape.equals("line", ignoreCase = true)) 8f else 4f
         val hit = canvasX >= layer.x - pad &&

@@ -34,12 +34,12 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
-import dev.aether.core.designsystem.components.IosSwitch
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
+import dev.aether.feature.widgets.schema.GroupLayer
 import dev.aether.feature.widgets.schema.ImageLayer
 import dev.aether.feature.widgets.schema.PathLayer
 import dev.aether.feature.widgets.schema.ShapeLayer
@@ -55,12 +55,6 @@ private val DYNAMIC_ANGLE_PRESETS = listOf(
     "{{minute_angle}}" to "{{minute_angle}}",
     "{{second_angle}}" to "{{second_angle}}",
     "{{battery_angle}}" to "{{battery_angle}}"
-)
-
-private val ANCHOR_ROWS = listOf(
-    listOf(BuilderAnchor9.TOP_LEFT, BuilderAnchor9.TOP_CENTER, BuilderAnchor9.TOP_RIGHT),
-    listOf(BuilderAnchor9.CENTER_LEFT, BuilderAnchor9.CENTER, BuilderAnchor9.CENTER_RIGHT),
-    listOf(BuilderAnchor9.BOTTOM_LEFT, BuilderAnchor9.BOTTOM_CENTER, BuilderAnchor9.BOTTOM_RIGHT)
 )
 
 @Composable
@@ -104,16 +98,15 @@ internal fun BuilderPositionTab(
         return
     }
 
-    var useSafeInset by remember { mutableStateOf(true) }
-    var aspectLocked by remember(selectedIdx) { mutableStateOf(false) }
-    var lockedRatio by remember(selectedIdx) {
+    val childIdx = state.selectedChildIndex
+    var aspectLocked by remember(selectedIdx, childIdx) { mutableStateOf(false) }
+    var lockedRatio by remember(selectedIdx, childIdx) {
         mutableFloatStateOf((layer.width / layer.height.coerceAtLeast(1f)).coerceAtLeast(0.01f))
     }
 
     val isLine = layer is ShapeLayer && layer.shape.equals("line", ignoreCase = true)
     val minW = 12f
     val minH = if (isLine) 2f else 12f
-    val insetValue = if (useSafeInset) 16f else 0f
 
     val rawRotation = layer.rotationString()
     val rotFloat = rawRotation?.trim()?.toFloatOrNull() ?: 0f
@@ -123,81 +116,14 @@ internal fun BuilderPositionTab(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        // 9-Point Anchor Grid + Safe Inset Toggle
+        // Illustrator Align-to-Canvas, Fit/Center & Nudge D-Pad
         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
             BasicText(
-                text = "ANCHOR & ALIGN",
+                text = "ALIGN & NUDGE",
                 style = AetherTypography.SectionTitle,
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(AetherColors.SurfaceElevated)
-                    .border(1.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
-            ) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    ANCHOR_ROWS.forEach { row ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            row.forEach { anchor ->
-                                val isMatched = isLayerAtAnchor(
-                                    layer = layer,
-                                    canvasWidth = state.preset.canvas.width,
-                                    canvasHeight = state.preset.canvas.height,
-                                    anchor = anchor,
-                                    inset = insetValue
-                                )
-                                AnchorGridCell(
-                                    label = anchor.shortLabel,
-                                    active = isMatched,
-                                    modifier = Modifier.weight(1f),
-                                    onClick = {
-                                        haptics.tick()
-                                        state.applyAnchorToSelectedLayer(anchor, insetValue)
-                                    }
-                                )
-                            }
-                        }
-                    }
-                }
-
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(1.dp)
-                        .background(AetherColors.Hairline)
-                )
-
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(1.dp)) {
-                        BasicText(
-                            text = "16f Safe Inset",
-                            style = AetherTypography.BodyMedium.copy(fontSize = 14.sp)
-                        )
-                        BasicText(
-                            text = if (useSafeInset) "Aligns 16 units inside canvas edge" else "Aligns flush to canvas edge",
-                            style = AetherTypography.Caption.copy(
-                                color = AetherColors.LabelTertiary,
-                                fontSize = 11.5.sp
-                            )
-                        )
-                    }
-                    IosSwitch(
-                        checked = useSafeInset,
-                        onCheckedChange = { useSafeInset = it }
-                    )
-                }
-            }
+            NudgeAndAlignBar(state = state)
         }
 
         // Fine X / Y / W / H Steppers + Aspect Lock
@@ -240,7 +166,7 @@ internal fun BuilderPositionTab(
                     value = layer.x,
                     onStep = { delta ->
                         haptics.tick()
-                        state.updateLayerBounds(selectedIdx, layer.x + delta, layer.y, layer.width, layer.height)
+                        state.updateLayerBounds(selectedIdx, layer.x + delta, layer.y, layer.width, layer.height, childIndex = childIdx)
                     }
                 )
                 BoundStepperRow(
@@ -248,7 +174,7 @@ internal fun BuilderPositionTab(
                     value = layer.y,
                     onStep = { delta ->
                         haptics.tick()
-                        state.updateLayerBounds(selectedIdx, layer.x, layer.y + delta, layer.width, layer.height)
+                        state.updateLayerBounds(selectedIdx, layer.x, layer.y + delta, layer.width, layer.height, childIndex = childIdx)
                     }
                 )
                 Box(
@@ -268,7 +194,7 @@ internal fun BuilderPositionTab(
                         } else {
                             layer.height
                         }
-                        state.updateLayerBounds(selectedIdx, layer.x, layer.y, nextW, nextH)
+                        state.updateLayerBounds(selectedIdx, layer.x, layer.y, nextW, nextH, childIndex = childIdx)
                     }
                 )
                 BoundStepperRow(
@@ -282,7 +208,7 @@ internal fun BuilderPositionTab(
                         } else {
                             layer.width
                         }
-                        state.updateLayerBounds(selectedIdx, layer.x, layer.y, nextW, nextH)
+                        state.updateLayerBounds(selectedIdx, layer.x, layer.y, nextW, nextH, childIndex = childIdx)
                     }
                 )
             }
@@ -399,44 +325,46 @@ internal fun BuilderPositionTab(
                         }
                     )
                 }
+
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(1.dp)
+                        .background(AetherColors.Hairline)
+                )
+
+                // Mirror / Flip toggles
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    BasicText(
+                        text = "Mirror",
+                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                        modifier = Modifier.padding(end = 4.dp)
+                    )
+                    PivotPresetPill(
+                        label = "Flip X",
+                        active = layer.flipX,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.toggle(!layer.flipX)
+                            state.toggleSelectedLayerFlip(horizontal = true)
+                        }
+                    )
+                    PivotPresetPill(
+                        label = "Flip Y",
+                        active = layer.flipY,
+                        modifier = Modifier.weight(1f),
+                        onClick = {
+                            haptics.toggle(!layer.flipY)
+                            state.toggleSelectedLayerFlip(horizontal = false)
+                        }
+                    )
+                }
             }
         }
-    }
-}
-
-@Composable
-private fun AnchorGridCell(
-    label: String,
-    active: Boolean,
-    modifier: Modifier = Modifier,
-    onClick: () -> Unit
-) {
-    val bgColor by animateColorAsState(
-        targetValue = if (active) AetherColors.Accent else AetherColors.SurfaceSecondary,
-        animationSpec = AetherMotion.expressiveEffectsSpring(),
-        label = "anchorBg"
-    )
-    val borderColor by animateColorAsState(
-        targetValue = if (active) AetherColors.Accent else AetherColors.Hairline,
-        animationSpec = AetherMotion.expressiveEffectsSpring(),
-        label = "anchorBorder"
-    )
-    Box(
-        modifier = modifier
-            .height(36.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bgColor)
-            .border(1.dp, borderColor, RoundedCornerShape(10.dp))
-            .tactileClick(pressedScale = 0.94f, onClick = onClick),
-        contentAlignment = Alignment.Center
-    ) {
-        BasicText(
-            text = label,
-            style = AetherTypography.BodyMedium.copy(
-                color = if (active) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                fontSize = 15.sp
-            )
-        )
     }
 }
 
@@ -626,26 +554,12 @@ private fun PivotPresetPill(
     }
 }
 
-private fun isLayerAtAnchor(
-    layer: WidgetLayer,
-    canvasWidth: Float,
-    canvasHeight: Float,
-    anchor: BuilderAnchor9,
-    inset: Float
-): Boolean {
-    val safeInset = inset.coerceAtLeast(0f)
-    val maxX = max(safeInset, canvasWidth - safeInset - layer.width)
-    val maxY = max(safeInset, canvasHeight - safeInset - layer.height)
-    val expectedX = safeInset + (maxX - safeInset) * anchor.xFactor
-    val expectedY = safeInset + (maxY - safeInset) * anchor.yFactor
-    return abs(layer.x - expectedX) <= 1f && abs(layer.y - expectedY) <= 1f
-}
-
 private fun WidgetLayer.rotationString(): String? = when (this) {
     is ShapeLayer -> rotation
     is PathLayer -> rotation
     is TextLayer -> rotation
     is ImageLayer -> rotation
+    is GroupLayer -> rotation
 }
 
 private fun WidgetLayer.pivotCoords(): Pair<Float, Float> = when (this) {
@@ -653,4 +567,5 @@ private fun WidgetLayer.pivotCoords(): Pair<Float, Float> = when (this) {
     is PathLayer -> pivotX to pivotY
     is TextLayer -> pivotX to pivotY
     is ImageLayer -> pivotX to pivotY
+    is GroupLayer -> pivotX to pivotY
 }

@@ -15,6 +15,13 @@ import kotlinx.serialization.json.decodeFromJsonElement
 import java.util.Locale
 
 @Serializable
+data class WidgetGlobal(
+    val name: String,
+    val type: String = "text", // "color" | "number" | "switch" | "text" | "font" | "formula"
+    val value: String = ""
+)
+
+@Serializable
 data class WidgetPreset(
     val schemaVersion: Int = 2,
     val id: String = "widget",
@@ -22,7 +29,8 @@ data class WidgetPreset(
     val author: String = "",
     val canvas: CanvasSpec = CanvasSpec(),
     val layers: List<WidgetLayer> = emptyList(),
-    val touchZones: List<TouchZone> = emptyList()
+    val touchZones: List<TouchZone> = emptyList(),
+    val globals: List<WidgetGlobal> = emptyList()
 )
 
 @Serializable
@@ -58,6 +66,10 @@ sealed interface WidgetLayer {
     val y: Float
     val width: Float
     val height: Float
+    val locked: Boolean
+    val flipX: Boolean
+    val flipY: Boolean
+    val visibleWhen: String?
 }
 
 @Serializable
@@ -76,6 +88,8 @@ data class ShapeLayer(
     val trackColor: String? = null,
     val strokeWidth: Float = 0f,
     val strokeCap: String = "round",
+    val strokeDash: Float = 0f,
+    val strokeDashGap: Float = 0f,
     val startAngle: Float = -90f,
     val sweepAngle: Float = 360f,
     val progressToken: String? = null,
@@ -83,7 +97,20 @@ data class ShapeLayer(
     val rotation: String? = null,
     val pivotX: Float = 0.5f,
     val pivotY: Float = 0.5f,
-    val shadow: ShadowSpec? = null
+    val shadow: ShadowSpec? = null,
+    val blendMode: String = "normal",
+    val segments: Int = 0,
+    val segmentGap: Float = 4f,
+    override val locked: Boolean = false,
+    override val flipX: Boolean = false,
+    override val flipY: Boolean = false,
+    override val visibleWhen: String? = null,
+    val maskMode: String = "none", // "none" | "clip_next" | "clip_all"
+    val fillImage: String? = null,
+    val fillImageScaleType: String = "crop",
+    val fillImageBlur: Float = 0f,
+    val fillImageDim: Float = 0f,
+    val fillImageGrayscale: Boolean = false
 ) : WidgetLayer
 
 @Serializable
@@ -103,11 +130,18 @@ data class PathLayer(
     val strokeGradient: GradientSpec? = null,
     val strokeWidth: Float = 0f,
     val strokeCap: String = "round",
+    val strokeDash: Float = 0f,
+    val strokeDashGap: Float = 0f,
     val alpha: Float = 1f,
     val rotation: String? = null,
     val pivotX: Float = 0.5f,
     val pivotY: Float = 0.5f,
-    val shadow: ShadowSpec? = null
+    val shadow: ShadowSpec? = null,
+    val blendMode: String = "normal",
+    override val locked: Boolean = false,
+    override val flipX: Boolean = false,
+    override val flipY: Boolean = false,
+    override val visibleWhen: String? = null
 ) : WidgetLayer
 
 @Serializable
@@ -134,7 +168,12 @@ data class TextLayer(
     val rotation: String? = null,
     val pivotX: Float = 0.5f,
     val pivotY: Float = 0.5f,
-    val shadow: ShadowSpec? = null
+    val shadow: ShadowSpec? = null,
+    override val locked: Boolean = false,
+    override val flipX: Boolean = false,
+    override val flipY: Boolean = false,
+    override val visibleWhen: String? = null,
+    val curveRadius: Float = 0f
 ) : WidgetLayer
 
 @Serializable
@@ -152,7 +191,37 @@ data class ImageLayer(
     val tint: String? = null,
     val rotation: String? = null,
     val pivotX: Float = 0.5f,
-    val pivotY: Float = 0.5f
+    val pivotY: Float = 0.5f,
+    val blurRadius: Float = 0f,
+    val dimAmount: Float = 0f,
+    val grayscale: Boolean = false,
+    override val locked: Boolean = false,
+    override val flipX: Boolean = false,
+    override val flipY: Boolean = false,
+    override val visibleWhen: String? = null
+) : WidgetLayer
+
+@Serializable
+@SerialName("group")
+data class GroupLayer(
+    val name: String = "Group",
+    override val x: Float = 0f,
+    override val y: Float = 0f,
+    override val width: Float = 100f,
+    override val height: Float = 100f,
+    val children: List<WidgetLayer> = emptyList(),
+    val alpha: Float = 1f,
+    val rotation: String? = null,
+    val pivotX: Float = 0.5f,
+    val pivotY: Float = 0.5f,
+    val blendMode: String = "normal",
+    val tintColor: String? = null,
+    val sharedStrokeColor: String? = null,
+    val sharedStrokeWidth: Float? = null,
+    override val locked: Boolean = false,
+    override val flipX: Boolean = false,
+    override val flipY: Boolean = false,
+    override val visibleWhen: String? = null
 ) : WidgetLayer
 
 @Serializable
@@ -202,6 +271,14 @@ data object MediaPrevAction : TouchAction
 @SerialName("open_media_app")
 data object OpenMediaAppAction : TouchAction
 
+@Serializable
+@SerialName("volume_up")
+data object VolumeUpAction : TouchAction
+
+@Serializable
+@SerialName("volume_down")
+data object VolumeDownAction : TouchAction
+
 data class PresetDecodeReport(
     val preset: WidgetPreset,
     val skippedLayers: Int = 0,
@@ -240,7 +317,19 @@ object PresetJson {
         "bar" to "bar",
         "progress" to "bar",
         "line" to "line",
-        "divider" to "line"
+        "divider" to "line",
+        "triangle" to "triangle",
+        "tri" to "triangle",
+        "right_triangle" to "right_triangle",
+        "righttriangle" to "right_triangle",
+        "rtriangle" to "right_triangle",
+        "hexagon" to "hexagon",
+        "hex" to "hexagon",
+        "polygon" to "hexagon",
+        "slice" to "slice",
+        "pie" to "slice",
+        "wedge" to "slice",
+        "sector" to "slice"
     )
 
     fun decode(raw: String): WidgetPreset = decodeWithRepair(raw).preset
@@ -334,6 +423,19 @@ object PresetJson {
             }
         }
 
+        val rawGlobals = rootObj["globals"] as? JsonArray
+        val decodedGlobals = mutableListOf<WidgetGlobal>()
+        if (rawGlobals != null) {
+            for (item in rawGlobals) {
+                val decoded = runCatching {
+                    serializer.decodeFromJsonElement<WidgetGlobal>(item)
+                }.getOrNull()
+                if (decoded != null && decoded.name.isNotBlank()) {
+                    decodedGlobals.add(decoded)
+                }
+            }
+        }
+
         val preset = WidgetPreset(
             schemaVersion = schemaVersion,
             id = id,
@@ -341,7 +443,8 @@ object PresetJson {
             author = author,
             canvas = canvas,
             layers = decodedLayers,
-            touchZones = decodedZones
+            touchZones = decodedZones,
+            globals = decodedGlobals
         )
 
         return PresetDecodeReport(
@@ -573,6 +676,22 @@ object PresetJson {
                     changed = true
                 }
             }
+            "group" -> {
+                val rawKids = map["children"] as? JsonArray
+                if (rawKids != null) {
+                    var kidChanged = false
+                    val repairedKids = rawKids.mapNotNull { elem ->
+                        val obj = elem as? JsonObject ?: return@mapNotNull null
+                        val (fixed, didFix) = repairLayerObject(obj)
+                        if (didFix) kidChanged = true
+                        fixed
+                    }
+                    if (kidChanged) {
+                        map["children"] = JsonArray(repairedKids)
+                        changed = true
+                    }
+                }
+            }
         }
 
         val nonNullKeys = setOf(
@@ -580,7 +699,10 @@ object PresetJson {
             "startAngle", "sweepAngle", "alpha", "pivotX", "pivotY", "viewportWidth",
             "viewportHeight", "fillType", "fontSize", "fontWeight", "color", "align",
             "verticalAlign", "maxLines", "letterSpacing", "lineSpacingMultiplier",
-            "uppercase", "scaleType", "shape", "text"
+            "uppercase", "scaleType", "shape", "text", "blendMode", "segments",
+            "segmentGap", "blurRadius", "dimAmount", "grayscale", "locked", "flipX", "flipY",
+            "maskMode", "fillImageScaleType", "fillImageBlur", "fillImageDim", "fillImageGrayscale",
+            "curveRadius", "strokeDash", "strokeDashGap"
         )
         for (k in nonNullKeys) {
             if (map[k] is JsonNull) {
@@ -613,6 +735,8 @@ object PresetJson {
                 "next", "skip_next" -> "media_next"
                 "prev", "previous", "skip_prev" -> "media_prev"
                 "open_music", "music", "open_player" -> "open_media_app"
+                "vol_up", "volume_up" -> "volume_up"
+                "vol_down", "volume_down" -> "volume_down"
                 else -> rawType
             }
             if (mappedType != rawType && mappedType.isNotBlank()) {

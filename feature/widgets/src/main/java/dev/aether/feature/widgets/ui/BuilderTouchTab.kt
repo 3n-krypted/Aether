@@ -20,6 +20,8 @@ import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.VolumeDown
+import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DeleteOutline
@@ -66,6 +68,8 @@ import dev.aether.feature.widgets.schema.RefreshAction
 import dev.aether.feature.widgets.schema.ToggleStateAction
 import dev.aether.feature.widgets.schema.TouchAction
 import dev.aether.feature.widgets.schema.TouchZone
+import dev.aether.feature.widgets.schema.VolumeDownAction
+import dev.aether.feature.widgets.schema.VolumeUpAction
 import kotlin.math.roundToInt
 
 private enum class TouchActionKind(
@@ -77,6 +81,8 @@ private enum class TouchActionKind(
     MEDIA_NEXT("Media Next", Icons.Rounded.SkipNext),
     MEDIA_PREV("Media Prev", Icons.Rounded.SkipPrevious),
     OPEN_MEDIA_APP("Open Media App", Icons.Rounded.MusicNote),
+    VOLUME_UP("Volume Up", Icons.AutoMirrored.Rounded.VolumeUp),
+    VOLUME_DOWN("Volume Down", Icons.AutoMirrored.Rounded.VolumeDown),
     OPEN_URI("Open URI", Icons.Rounded.Link),
     TOGGLE_STATE("Toggle State", Icons.Rounded.ToggleOn),
     REFRESH("Refresh", Icons.Rounded.Refresh)
@@ -88,6 +94,8 @@ private fun TouchAction.toKind(): TouchActionKind = when (this) {
     is MediaNextAction -> TouchActionKind.MEDIA_NEXT
     is MediaPrevAction -> TouchActionKind.MEDIA_PREV
     is OpenMediaAppAction -> TouchActionKind.OPEN_MEDIA_APP
+    is VolumeUpAction -> TouchActionKind.VOLUME_UP
+    is VolumeDownAction -> TouchActionKind.VOLUME_DOWN
     is OpenUriAction -> TouchActionKind.OPEN_URI
     is ToggleStateAction -> TouchActionKind.TOGGLE_STATE
     is RefreshAction -> TouchActionKind.REFRESH
@@ -102,6 +110,8 @@ private fun TouchAction.displayLabel(appLabels: Map<String, String>): String = w
     is MediaNextAction -> "Media Next"
     is MediaPrevAction -> "Media Prev"
     is OpenMediaAppAction -> "Open Media App"
+    is VolumeUpAction -> "Volume Up"
+    is VolumeDownAction -> "Volume Down"
     is OpenUriAction -> {
         val clean = uri.trim()
         if (clean.isEmpty()) "Open URI" else "Open URI · $clean"
@@ -122,15 +132,17 @@ internal fun BuilderTouchTab(
 
     val selectedIdx = state.selectedLayerIndex
     val selectedLayer = state.selectedLayer
-    val hasSelection = selectedIdx != null && selectedLayer != null
-    val selectedLayerName = if (selectedIdx != null && selectedLayer != null) {
-        state.layerDisplayName(selectedLayer, selectedIdx)
+    val isEditingChild = state.selectedChildIndex != null
+    val selectedRootLayer = state.selectedRootLayer
+    val hasSelection = selectedIdx != null && selectedRootLayer != null
+    val selectedLayerName = if (selectedIdx != null && selectedRootLayer != null) {
+        state.layerDisplayName(selectedRootLayer, selectedIdx)
     } else {
         null
     }
 
-    val isLinked = selectedIdx != null && selectedLayer != null && state.isLayerLinkedToTouchZone(selectedIdx)
-    val linkedZone = if (selectedIdx != null && selectedLayer != null) {
+    val isLinked = selectedIdx != null && selectedRootLayer != null && state.isLayerLinkedToTouchZone(selectedIdx)
+    val linkedZone = if (selectedIdx != null && selectedRootLayer != null) {
         state.linkedTouchZoneFor(selectedIdx)
     } else {
         null
@@ -161,7 +173,9 @@ internal fun BuilderTouchTab(
             IosGroupedSection {
                 val subtitle = when {
                     !hasSelection -> "Select a layer in Layers or on the canvas"
+                    isLinked && isEditingChild -> "Linked to parent group '${selectedLayerName ?: "Group"}'"
                     isLinked -> "Linked to '${selectedLayerName ?: "Layer"}' · moves with layer"
+                    isEditingChild -> "Off · tap zone attaches to parent group '${selectedLayerName ?: "Group"}'"
                     else -> "Off · layer is not interactive"
                 }
 
@@ -248,6 +262,10 @@ internal fun BuilderTouchTab(
                                                     state.updateSelectedLayerTouchAction(MediaPrevAction)
                                                 TouchActionKind.OPEN_MEDIA_APP ->
                                                     state.updateSelectedLayerTouchAction(OpenMediaAppAction)
+                                                TouchActionKind.VOLUME_UP ->
+                                                    state.updateSelectedLayerTouchAction(VolumeUpAction)
+                                                TouchActionKind.VOLUME_DOWN ->
+                                                    state.updateSelectedLayerTouchAction(VolumeDownAction)
                                                 TouchActionKind.OPEN_URI -> {
                                                     if (zone.action !is OpenUriAction) {
                                                         val initial = uriDraft.trim()

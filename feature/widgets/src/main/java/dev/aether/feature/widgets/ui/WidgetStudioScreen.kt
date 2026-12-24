@@ -37,6 +37,8 @@ import androidx.compose.foundation.border
 import androidx.compose.foundation.gestures.detectDragGestures
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.gestures.detectVerticalDragGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -44,18 +46,23 @@ import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -69,8 +76,11 @@ import androidx.compose.material.icons.automirrored.rounded.Undo
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
-import androidx.compose.material.icons.rounded.GridOn
+import androidx.compose.material.icons.rounded.Grid4x4
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.KeyboardArrowUp
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -166,7 +176,7 @@ private enum class StudioTab(val label: String) {
 private enum class BuilderTab(val label: String) {
     LAYERS("Layers"),
     EDIT("Edit"),
-    POSITION("Position"),
+    POSITION("Pos"),
     TOUCH("Touch")
 }
 
@@ -249,6 +259,10 @@ fun WidgetStudioScreen(
     }
     var activeTab by remember(bundle.id) { mutableStateOf(StudioTab.STYLE) }
     var activeBuilderTab by remember(bundle.id) { mutableStateOf(BuilderTab.LAYERS) }
+    var activeTool by remember(bundle.id) { mutableStateOf(IllustratorTool.SELECT) }
+    var inspectorDetent by remember(bundle.id) { mutableStateOf(InspectorDetent.HALF) }
+    var showShapePicker by remember(bundle.id) { mutableStateOf(false) }
+    var showSvgPicker by remember(bundle.id) { mutableStateOf(false) }
     var selectedPinSlot by remember(bundle.id) { mutableStateOf(recommendedSlot) }
     var displayName by remember(bundle.id, bundle.name) { mutableStateOf(bundle.name) }
 
@@ -655,7 +669,21 @@ fun WidgetStudioScreen(
                     .weight(1f)
             )
 
-            // BOTTOM HALF: COMPACT MODE SWITCH + CONTROL CARD
+            // BOTTOM HALF: DRAGGABLE CONTEXTUAL INSPECTOR + FLOATING 5-TOOL DOCK (BUILD) OR QUICK STYLE CARD
+            val density = LocalDensity.current
+            val isImeVisible = WindowInsets.ime.getBottom(density) > 0
+            val animatedInspectorHeight by animateDpAsState(
+                targetValue = if (isImeVisible) 188.dp else inspectorDetent.heightDp,
+                animationSpec = AetherMotion.standardSpring(),
+                label = "inspectorDetentHeight"
+            )
+            val wallpaperSwatchHexes = remember(wallpaperPalette) {
+                (wallpaperPalette.accents + wallpaperPalette.surfaceTints + wallpaperPalette.textColors)
+                    .mapNotNull { it.hex }
+                    .distinct()
+                    .take(8)
+            }
+
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -666,10 +694,60 @@ fun WidgetStudioScreen(
                         color = AetherColors.Hairline,
                         shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp)
                     )
-                    .navigationBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 14.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .windowInsetsPadding(WindowInsets.navigationBars.union(WindowInsets.ime))
+                    .padding(horizontal = 14.dp, vertical = 10.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
+                if (studioMode == StudioMode.BUILD && !isImeVisible) {
+                    // Draggable handle pill to cycle PEEK / HALF / EXPANDED
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .pointerInput(Unit) {
+                                var accum = 0f
+                                detectVerticalDragGestures(
+                                    onDragStart = { accum = 0f },
+                                    onDragEnd = {
+                                        if (accum < -36f) {
+                                            inspectorDetent = when (inspectorDetent) {
+                                                InspectorDetent.PEEK -> InspectorDetent.HALF
+                                                InspectorDetent.HALF -> InspectorDetent.EXPANDED
+                                                InspectorDetent.EXPANDED -> InspectorDetent.EXPANDED
+                                            }
+                                            haptics.tick()
+                                        } else if (accum > 36f) {
+                                            inspectorDetent = when (inspectorDetent) {
+                                                InspectorDetent.EXPANDED -> InspectorDetent.HALF
+                                                InspectorDetent.HALF -> InspectorDetent.PEEK
+                                                InspectorDetent.PEEK -> InspectorDetent.PEEK
+                                            }
+                                            haptics.tick()
+                                        }
+                                    },
+                                    onVerticalDrag = { _, dragAmount -> accum += dragAmount }
+                                )
+                            }
+                            .tactileClick(pressedScale = 0.98f) {
+                                inspectorDetent = when (inspectorDetent) {
+                                    InspectorDetent.PEEK -> InspectorDetent.HALF
+                                    InspectorDetent.HALF -> InspectorDetent.EXPANDED
+                                    InspectorDetent.EXPANDED -> InspectorDetent.PEEK
+                                }
+                                haptics.tick()
+                            }
+                            .padding(vertical = 2.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(AetherColors.LabelTertiary.copy(alpha = 0.45f))
+                        )
+                    }
+                }
+
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
@@ -716,12 +794,84 @@ fun WidgetStudioScreen(
                 }
 
                 if (studioMode == StudioMode.BUILD) {
-                    StudioSegmentedBar(
-                        tabs = BuilderTab.entries,
-                        selected = activeBuilderTab,
-                        labelOf = { it.label },
-                        onSelect = { activeBuilderTab = it }
-                    )
+                    if (inspectorDetent != InspectorDetent.PEEK) {
+                        StudioSegmentedBar(
+                            tabs = BuilderTab.entries,
+                            selected = activeBuilderTab,
+                            labelOf = { it.label },
+                            onSelect = { activeBuilderTab = it },
+                            compact = true
+                        )
+                    }
+
+                    val controlsScrollState = remember(studioMode, activeTab, activeBuilderTab) { ScrollState(0) }
+                    if (animatedInspectorHeight > 1.dp) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(animatedInspectorHeight)
+                                .verticalScroll(controlsScrollState),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            when (activeBuilderTab) {
+                                BuilderTab.LAYERS -> BuilderLayersTab(
+                                    state = builderState,
+                                    onBanner = onBanner
+                                )
+                                BuilderTab.EDIT -> BuilderEditTab(
+                                    state = builderState,
+                                    isParentScrolling = controlsScrollState.isScrollInProgress,
+                                    wallpaperColors = wallpaperSwatchHexes,
+                                    onPickImage = { imageAssetPicker.launch(arrayOf("image/*")) },
+                                    onPickFont = { builderFontPicker.launch(arrayOf("*/*")) },
+                                    hasQuickStyleOverride = !draftOverride.isDefault(),
+                                    onClearQuickStyle = {
+                                        haptics.confirm()
+                                        draftOverride = WidgetStyleOverride()
+                                        scope.launch {
+                                            repository.resetStyleOverride(bundle.id)
+                                            onBanner("Quick Style overrides cleared", AetherBannerTone.INFO)
+                                        }
+                                    },
+                                    onBanner = onBanner
+                                )
+                                BuilderTab.POSITION -> BuilderPositionTab(
+                                    state = builderState,
+                                    isParentScrolling = controlsScrollState.isScrollInProgress
+                                )
+                                BuilderTab.TOUCH -> BuilderTouchTab(state = builderState)
+                            }
+                        }
+                    }
+
+                    if (!isImeVisible) {
+                        IllustratorFloatingToolDock(
+                            activeTool = activeTool,
+                            onSelectTool = { tool ->
+                                activeTool = tool
+                                when (tool) {
+                                    IllustratorTool.SELECT -> {
+                                        inspectorDetent = if (inspectorDetent == InspectorDetent.PEEK) InspectorDetent.HALF else InspectorDetent.PEEK
+                                    }
+                                    IllustratorTool.SHAPE -> showShapePicker = true
+                                    IllustratorTool.TEXT -> {
+                                        builderState.addLayer(BuilderLayerKind.TEXT)
+                                        activeBuilderTab = BuilderTab.EDIT
+                                        inspectorDetent = InspectorDetent.HALF
+                                        activeTool = IllustratorTool.SELECT
+                                    }
+                                    IllustratorTool.SVG -> showSvgPicker = true
+                                    IllustratorTool.IMAGE -> {
+                                        builderState.addLayer(BuilderLayerKind.IMAGE)
+                                        activeBuilderTab = BuilderTab.EDIT
+                                        inspectorDetent = InspectorDetent.HALF
+                                        imageAssetPicker.launch(arrayOf("image/*"))
+                                        activeTool = IllustratorTool.SELECT
+                                    }
+                                }
+                            }
+                        )
+                    }
                 } else {
                     StudioSegmentedBar(
                         tabs = StudioTab.entries,
@@ -729,44 +879,14 @@ fun WidgetStudioScreen(
                         labelOf = { it.label },
                         onSelect = { activeTab = it }
                     )
-                }
-
-                // A new state per tab starts at the top on the very first frame
-                val controlsScrollState = remember(studioMode, activeTab, activeBuilderTab) { ScrollState(0) }
-
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(268.dp)
-                        .verticalScroll(controlsScrollState),
-                    verticalArrangement = Arrangement.spacedBy(12.dp)
-                ) {
-                    if (studioMode == StudioMode.BUILD) {
-                        when (activeBuilderTab) {
-                            BuilderTab.LAYERS -> BuilderLayersTab(state = builderState)
-                            BuilderTab.EDIT -> BuilderEditTab(
-                                state = builderState,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onPickImage = { imageAssetPicker.launch(arrayOf("image/*")) },
-                                onPickFont = { builderFontPicker.launch(arrayOf("*/*")) },
-                                hasQuickStyleOverride = !draftOverride.isDefault(),
-                                onClearQuickStyle = {
-                                    haptics.confirm()
-                                    draftOverride = WidgetStyleOverride()
-                                    scope.launch {
-                                        repository.resetStyleOverride(bundle.id)
-                                        onBanner("Quick Style overrides cleared", AetherBannerTone.INFO)
-                                    }
-                                },
-                                onBanner = onBanner
-                            )
-                            BuilderTab.POSITION -> BuilderPositionTab(
-                                state = builderState,
-                                isParentScrolling = controlsScrollState.isScrollInProgress
-                            )
-                            BuilderTab.TOUCH -> BuilderTouchTab(state = builderState)
-                        }
-                    } else {
+                    val controlsScrollState = remember(studioMode, activeTab, activeBuilderTab) { ScrollState(0) }
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(if (isImeVisible) 188.dp else 268.dp)
+                            .verticalScroll(controlsScrollState),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
                         QuickStyleControlsContent(
                             activeTab = activeTab,
                             preset = activeQuickPreset,
@@ -788,41 +908,43 @@ fun WidgetStudioScreen(
                     }
                 }
 
-                val isUpdateMode = hasUnsavedChanges && (pinnedCount > 0 || builderState.isDirty)
-                IosPillButton(
-                    label = when {
-                        isUpdateMode && builderState.isDirty && pinnedCount > 0 -> "Save & Update Pinned"
-                        isUpdateMode && builderState.isDirty -> "Save Widget"
-                        isUpdateMode -> "Save & Update Pinned"
-                        else -> "Pin to Home Screen · ${selectedPinSlot.label}"
-                    },
-                    containerColor = AetherColors.Accent,
-                    contentColor = AetherColors.OnAccent,
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
-                    onClick = {
-                        haptics.confirm()
-                        if (isUpdateMode) {
-                            saveCurrentStyle(true)
-                        } else {
-                            scope.launch {
-                                if (hasUnsavedChanges) {
-                                    val savedOk = saveAllPending(false)
-                                    if (!savedOk) return@launch
-                                }
-                                when (val res = repository.requestPinToHomeScreen(bundle, selectedPinSlot)) {
-                                    is PinWidgetResult.Requested -> {
-                                        onBanner("Pinning '$displayName' (${res.slot.label})…", AetherBannerTone.INFO)
+                if (studioMode != StudioMode.BUILD && !isImeVisible) {
+                    val isUpdateMode = hasUnsavedChanges && (pinnedCount > 0 || builderState.isDirty)
+                    IosPillButton(
+                        label = when {
+                            isUpdateMode && builderState.isDirty && pinnedCount > 0 -> "Save & Update Pinned"
+                            isUpdateMode && builderState.isDirty -> "Save Widget"
+                            isUpdateMode -> "Save & Update Pinned"
+                            else -> "Pin to Home Screen · ${selectedPinSlot.label}"
+                        },
+                        containerColor = AetherColors.Accent,
+                        contentColor = AetherColors.OnAccent,
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .height(46.dp),
+                        onClick = {
+                            haptics.confirm()
+                            if (isUpdateMode) {
+                                saveCurrentStyle(true)
+                            } else {
+                                scope.launch {
+                                    if (hasUnsavedChanges) {
+                                        val savedOk = saveAllPending(false)
+                                        if (!savedOk) return@launch
                                     }
-                                    is PinWidgetResult.Unsupported -> {
-                                        onBanner(res.reason, AetherBannerTone.ERROR)
+                                    when (val res = repository.requestPinToHomeScreen(bundle, selectedPinSlot)) {
+                                        is PinWidgetResult.Requested -> {
+                                            onBanner("Pinning '$displayName' (${res.slot.label})…", AetherBannerTone.INFO)
+                                        }
+                                        is PinWidgetResult.Unsupported -> {
+                                            onBanner(res.reason, AetherBannerTone.ERROR)
+                                        }
                                     }
                                 }
                             }
                         }
-                    }
-                )
+                    )
+                }
             }
         }
 
@@ -867,6 +989,34 @@ fun WidgetStudioScreen(
                 onBanner("Tap action set to $appLabel", AetherBannerTone.SUCCESS)
             },
             onDismiss = { showAppPickerSheet = false }
+        )
+
+        ShapeQuickPickerSheet(
+            visible = showShapePicker,
+            onPickShape = { shapeKind ->
+                builderState.addShapeLayer(shapeKind)
+                activeBuilderTab = BuilderTab.EDIT
+                inspectorDetent = InspectorDetent.HALF
+                activeTool = IllustratorTool.SELECT
+            },
+            onDismiss = {
+                showShapePicker = false
+                activeTool = IllustratorTool.SELECT
+            }
+        )
+
+        SvgStudioPickerSheet(
+            visible = showSvgPicker,
+            onAddSvg = { pathData, vw, vh ->
+                builderState.addPathLayer(pathData, vw, vh)
+                activeBuilderTab = BuilderTab.EDIT
+                inspectorDetent = InspectorDetent.HALF
+                activeTool = IllustratorTool.SELECT
+            },
+            onDismiss = {
+                showSvgPicker = false
+                activeTool = IllustratorTool.SELECT
+            }
         )
 
         StudioRenameSheet(
@@ -1110,23 +1260,102 @@ private fun StudioStageSection(
                 }
                 Box(
                     modifier = Modifier
-                        .width(fitW)
-                        .aspectRatio(buildAspect),
+                        .fillMaxSize()
+                        .pointerInput(Unit) {
+                            detectTransformGestures { _, pan, zoom, _ ->
+                                if (zoom != 1f || builderState.canvasZoom > 1.02f) {
+                                    val nextZoom = (builderState.canvasZoom * zoom).coerceIn(0.5f, 4.0f)
+                                    builderState.canvasZoom = nextZoom
+                                    if (nextZoom <= 1.01f && zoom < 1f) {
+                                        builderState.canvasPanX = 0f
+                                        builderState.canvasPanY = 0f
+                                    } else {
+                                        builderState.canvasPanX = (builderState.canvasPanX + pan.x).coerceIn(-600f, 600f)
+                                        builderState.canvasPanY = (builderState.canvasPanY + pan.y).coerceIn(-600f, 600f)
+                                    }
+                                }
+                            }
+                        },
                     contentAlignment = Alignment.Center
                 ) {
-                    val bmp = buildPreviewBitmap
-                    if (bmp != null && !bmp.isRecycled) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = displayName,
-                            contentScale = ContentScale.FillBounds,
+                    Box(
+                        modifier = Modifier
+                            .width(fitW)
+                            .aspectRatio(buildAspect)
+                            .graphicsLayer {
+                                scaleX = builderState.canvasZoom
+                                scaleY = builderState.canvasZoom
+                                translationX = builderState.canvasPanX
+                                translationY = builderState.canvasPanY
+                            },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = buildPreviewBitmap
+                        if (bmp != null && !bmp.isRecycled) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = displayName,
+                                contentScale = ContentScale.FillBounds,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
+                        BuilderCanvasOverlay(
+                            state = builderState,
                             modifier = Modifier.fillMaxSize()
                         )
                     }
-                    BuilderCanvasOverlay(
-                        state = builderState,
-                        modifier = Modifier.fillMaxSize()
-                    )
+
+                    // Floating Zoom Reset & Grid pills at bottom-end of canvas
+                    Row(
+                        modifier = Modifier
+                            .align(Alignment.BottomEnd)
+                            .padding(bottom = 2.dp),
+                        horizontalArrangement = Arrangement.spacedBy(6.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        val zoomPct = (builderState.canvasZoom * 100f).roundToInt()
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(AetherColors.SurfaceElevated.copy(alpha = 0.88f))
+                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                .tactileClick(pressedScale = 0.92f) {
+                                    haptics.tick()
+                                    builderState.resetViewport()
+                                }
+                                .padding(horizontal = 9.dp, vertical = 5.dp)
+                        ) {
+                            BasicText(
+                                text = "$zoomPct%",
+                                style = AetherTypography.Mono.copy(
+                                    color = if (zoomPct == 100) AetherColors.LabelSecondary else AetherColors.Accent,
+                                    fontSize = 11.sp
+                                )
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .size(28.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (builderState.showGrid) AetherColors.Accent
+                                    else AetherColors.SurfaceElevated.copy(alpha = 0.88f)
+                                )
+                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                .tactileClick(pressedScale = 0.92f) {
+                                    val next = !builderState.showGrid
+                                    haptics.toggle(next)
+                                    builderState.showGrid = next
+                                },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AetherIcon(
+                                imageVector = Icons.Rounded.Grid4x4,
+                                tint = if (builderState.showGrid) AetherColors.OnAccent else AetherColors.LabelSecondary,
+                                modifier = Modifier.size(15.dp)
+                            )
+                        }
+                    }
                 }
             } else {
                 Box(
@@ -2918,7 +3147,7 @@ private fun BuilderMiniToolbar(
             onClick = onRedo
         )
         BuilderMiniIconButton(
-            icon = Icons.Rounded.GridOn,
+            icon = Icons.Rounded.Straighten,
             contentDescription = "Snap",
             enabled = true,
             active = snapEnabled,
