@@ -139,6 +139,11 @@ private sealed interface PendingImageTarget {
     data object LockWallpaper : PendingImageTarget
 }
 
+private enum class SpecialAssetTarget {
+    ICON_PATTERN,
+    ICON_FOLDER
+}
+
 private val GLYPH_COLOR_PRESETS = listOf(
     "Paper White" to "#FFF2F4F4",
     "Warm Ivory" to "#FFE1E0DC",
@@ -192,6 +197,7 @@ fun MtzStudioScreen(
     var showUnthemedCard by remember { mutableStateOf(false) }
     var applySquircleOnPick by remember { mutableStateOf(true) }
     var selectedIconKey by remember { mutableStateOf<String?>(null) }
+    var selectedSpecialAsset by remember { mutableStateOf<SpecialAssetTarget?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showMixThemePicker by remember { mutableStateOf(false) }
@@ -651,8 +657,8 @@ fun MtzStudioScreen(
                                     imageVersionTick = imageVersionTick,
                                     onAddIconClick = { showAppPicker = true },
                                     onIconClick = { selectedIconKey = it.entryPath },
-                                    onReplacePattern = { launchImagePick(PendingImageTarget.IconPattern) },
-                                    onReplaceFolder = { launchImagePick(PendingImageTarget.FolderBackground) },
+                                    onReplacePattern = { selectedSpecialAsset = SpecialAssetTarget.ICON_PATTERN },
+                                    onReplaceFolder = { selectedSpecialAsset = SpecialAssetTarget.ICON_FOLDER },
                                     onTransformChange = { nextCfg ->
                                         workspace = ws.copy(transformConfig = nextCfg.copy(isModified = true))
                                         hasChanges = true
@@ -817,6 +823,26 @@ fun MtzStudioScreen(
                     selectedIconKey = null
                     launchImagePick(PendingImageTarget.ReplaceOrAddIcon(pkg, path))
                 },
+                onDownloadPng = {
+                    val targetIcon = selectedIcon
+                    val themeTitle = ws.metadata.title
+                    val sourceZip = ws.sourceIconsZipFile
+                    selectedIconKey = null
+                    scope.launch {
+                        val res = repository.downloadPngToDownloads(
+                            themeTitle = themeTitle,
+                            fileName = "${targetIcon.packageKey}.png"
+                        ) { output ->
+                            MtzStudioEngine.copyIconEntryToStream(sourceZip, targetIcon, output)
+                        }
+                        res.onSuccess { savedPath ->
+                            haptics.confirm()
+                            onBanner("Saved to $savedPath", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Download failed", AetherBannerTone.ERROR)
+                        }
+                    }
+                },
                 onDeleteIcon = {
                     workspace = ws.copy(
                         icons = ws.icons.map {
@@ -828,6 +854,58 @@ fun MtzStudioScreen(
                     onBanner("Marked ${selectedIcon.packageKey}.png for removal", AetherBannerTone.INFO)
                 },
                 onDismiss = { selectedIconKey = null }
+            )
+        }
+
+        val activeSpecialAsset = selectedSpecialAsset
+        if (ws != null && activeSpecialAsset != null) {
+            val isPattern = activeSpecialAsset == SpecialAssetTarget.ICON_PATTERN
+            val assetTitle = if (isPattern) "Unthemed Base" else "Folder BG (×4)"
+            val assetFileName = if (isPattern) "icon_pattern.png" else "icon_folder.png"
+            val assetFilePath = if (isPattern) ws.iconPatternFilePath else ws.folderBgFilePath
+            val assetSubtitle = when {
+                assetFilePath.isNullOrBlank() -> "Not set in this .mtz"
+                isPattern -> "512×512 PNG · unthemed mask base"
+                else -> "900×900 PNG · synced to 4 folder slots"
+            }
+            MtzSpecialAssetSheet(
+                visible = true,
+                title = assetTitle,
+                fileName = assetFileName,
+                subtitle = assetSubtitle,
+                filePath = assetFilePath,
+                placeholderIcon = if (isPattern) Icons.Rounded.Layers else Icons.Rounded.Folder,
+                imageVersionTick = imageVersionTick,
+                onReplacePng = {
+                    selectedSpecialAsset = null
+                    launchImagePick(
+                        if (isPattern) PendingImageTarget.IconPattern else PendingImageTarget.FolderBackground
+                    )
+                },
+                onDownloadPng = {
+                    val path = assetFilePath ?: return@MtzSpecialAssetSheet
+                    val themeTitle = ws.metadata.title
+                    selectedSpecialAsset = null
+                    scope.launch {
+                        val file = File(path)
+                        val res = repository.downloadPngToDownloads(
+                            themeTitle = themeTitle,
+                            fileName = assetFileName
+                        ) { output ->
+                            require(file.isFile && file.length() > 0L) { "$assetFileName not found" }
+                            file.inputStream().use { input ->
+                                input.copyTo(output, bufferSize = 32 * 1024)
+                            }
+                        }
+                        res.onSuccess { savedPath ->
+                            haptics.confirm()
+                            onBanner("Saved to $savedPath", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Download failed", AetherBannerTone.ERROR)
+                        }
+                    }
+                },
+                onDismiss = { selectedSpecialAsset = null }
             )
         }
 
@@ -1601,6 +1679,7 @@ private fun MtzIconEditorSheet(
     onToggleUpdateVariants: (Boolean) -> Unit,
     onToggleRemoveAnimated: (Boolean) -> Unit,
     onReplacePng: () -> Unit,
+    onDownloadPng: () -> Unit,
     onDeleteIcon: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1693,10 +1772,118 @@ private fun MtzIconEditorSheet(
                 )
                 HairlineDivider(startIndent = true)
                 IosActionRow(
+                    label = "Download PNG",
+                    labelColor = AetherColors.LabelPrimary,
+                    trailingText = "Downloads",
+                    onClick = onDownloadPng
+                )
+                HairlineDivider(startIndent = true)
+                IosActionRow(
                     label = "Remove Icon from Pack",
                     labelColor = AetherColors.Red,
                     onClick = onDeleteIcon
                 )
+            }
+        }
+    }
+}
+
+@Composable
+private fun MtzSpecialAssetSheet(
+    visible: Boolean,
+    title: String,
+    fileName: String,
+    subtitle: String,
+    filePath: String?,
+    placeholderIcon: ImageVector,
+    imageVersionTick: Int,
+    onReplacePng: () -> Unit,
+    onDownloadPng: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    var previewBmp by remember(filePath, imageVersionTick) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(filePath, 256))
+    }
+    LaunchedEffect(filePath, imageVersionTick) {
+        previewBmp = MtzStudioEngine.loadDiskThumb(filePath, 256)
+    }
+    val hasFile = remember(filePath, imageVersionTick) {
+        !filePath.isNullOrBlank() && File(filePath).isFile
+    }
+
+    IosModalSheet(
+        visible = visible,
+        title = title,
+        onDismiss = onDismiss
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
+        ) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(AetherColors.SurfaceSecondary)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(20.dp))
+                    .padding(14.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                Box(
+                    modifier = Modifier
+                        .size(64.dp)
+                        .clip(RoundedCornerShape(18.dp))
+                        .background(AetherColors.SurfaceLowest),
+                    contentAlignment = Alignment.Center
+                ) {
+                    val bmp = previewBmp
+                    if (bmp != null && !bmp.isRecycled) {
+                        Image(
+                            bitmap = bmp.asImageBitmap(),
+                            contentDescription = null,
+                            contentScale = ContentScale.Fit,
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .padding(4.dp)
+                        )
+                    } else {
+                        AetherIcon(
+                            imageVector = placeholderIcon,
+                            tint = AetherColors.LabelTertiary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                    }
+                }
+                Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                    BasicText(
+                        text = fileName,
+                        maxLines = 2,
+                        overflow = TextOverflow.Ellipsis,
+                        style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary)
+                    )
+                    BasicText(
+                        text = subtitle,
+                        style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
+                    )
+                }
+            }
+
+            IosGroupedSection {
+                IosActionRow(
+                    label = "Replace PNG Image",
+                    labelColor = AetherColors.Accent,
+                    onClick = onReplacePng
+                )
+                if (hasFile) {
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = "Download PNG",
+                        labelColor = AetherColors.LabelPrimary,
+                        trailingText = "Downloads",
+                        onClick = onDownloadPng
+                    )
+                }
             }
         }
     }

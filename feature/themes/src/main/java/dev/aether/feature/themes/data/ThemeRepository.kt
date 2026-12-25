@@ -30,6 +30,7 @@ import java.io.BufferedInputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.util.Locale
 import java.util.UUID
 import java.util.zip.ZipInputStream
@@ -325,6 +326,64 @@ class ThemeRepository(
 
             val savedName = queryDisplayName(uri) ?: fileName
             "Downloads/Aether/$savedName"
+        }
+    }
+
+    suspend fun downloadPngToDownloads(
+        themeTitle: String,
+        fileName: String,
+        writeBytes: (OutputStream) -> Unit
+    ): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val safeTheme = themeTitle.trim()
+                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                .replace(Regex("\\s+"), "_")
+                .trim('_', '.')
+                .ifBlank { "Aether_Theme" }
+            val safeBase = fileName.trim()
+                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                .replace(Regex("\\s+"), "_")
+                .ifBlank { "icon.png" }
+            val safeFileName = if (safeBase.endsWith(".png", ignoreCase = true)) safeBase else "$safeBase.png"
+            val relPath = "${Environment.DIRECTORY_DOWNLOADS}/Aether/$safeTheme/"
+            val resolver = appContext.contentResolver
+
+            runCatching {
+                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
+                resolver.delete(
+                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                    selection,
+                    arrayOf(safeFileName, relPath, relPath.trimEnd('/'))
+                )
+            }
+
+            val values = ContentValues().apply {
+                put(MediaStore.MediaColumns.DISPLAY_NAME, safeFileName)
+                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
+                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+                put(MediaStore.MediaColumns.IS_PENDING, 1)
+            }
+
+            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+                ?: error("Could not save $safeFileName to Downloads")
+
+            try {
+                resolver.openOutputStream(uri, "w")?.use { output ->
+                    writeBytes(output)
+                    output.flush()
+                } ?: error("Could not write $safeFileName to Downloads")
+
+                val done = ContentValues().apply {
+                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+                }
+                resolver.update(uri, done, null, null)
+            } catch (t: Throwable) {
+                runCatching { resolver.delete(uri, null, null) }
+                throw t
+            }
+
+            val savedName = queryDisplayName(uri) ?: safeFileName
+            "Downloads/Aether/$safeTheme/$savedName"
         }
     }
 

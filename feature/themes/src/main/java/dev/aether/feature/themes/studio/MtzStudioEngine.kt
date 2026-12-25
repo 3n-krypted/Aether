@@ -22,6 +22,7 @@ import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.io.OutputStream
 import java.io.StringReader
 import java.util.Locale
 import java.util.zip.CRC32
@@ -513,6 +514,32 @@ object MtzStudioEngine {
         val cacheKey = "disk:${file.absolutePath}:${file.lastModified()}:$maxDimPx"
         MtzIconThumbCache.get(cacheKey)?.let { return@withContext it }
         decodeFileDownsampled(file, maxDimPx)?.also { MtzIconThumbCache.put(cacheKey, it) }
+    }
+
+    fun copyIconEntryToStream(
+        sourceIconsZipFile: File?,
+        icon: MtzIconEntry,
+        output: OutputStream
+    ) {
+        if (!icon.overrideFilePath.isNullOrBlank()) {
+            val file = File(icon.overrideFilePath)
+            require(file.isFile && file.length() > 0L) { "Override PNG not found" }
+            FileInputStream(file).use { input ->
+                input.copyTo(output, bufferSize = 32 * 1024)
+            }
+            return
+        }
+        if (sourceIconsZipFile != null && sourceIconsZipFile.isFile && icon.entryPath.isNotBlank()) {
+            ZipFile(sourceIconsZipFile).use { zip ->
+                val entry = zip.getEntry(icon.entryPath)
+                    ?: error("Entry not found: ${icon.entryPath}")
+                zip.getInputStream(entry).use { input ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
+            }
+            return
+        }
+        error("Icon PNG not found in workspace")
     }
 
     suspend fun prepareIconPng(
