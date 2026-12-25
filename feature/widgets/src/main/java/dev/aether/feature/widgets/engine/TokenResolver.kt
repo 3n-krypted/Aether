@@ -135,9 +135,18 @@ class TokenResolver(context: Context) {
         val storageTotalGb = if (stat != null) (stat.totalBytes / (1024L * 1024L * 1024L)).toInt() else 0
 
         val alarmManager = appContext.getSystemService(Context.ALARM_SERVICE) as? AlarmManager
-        val nextAlarmEpochMs = runCatching { alarmManager?.nextAlarmClock?.triggerTime }
+        val rawNextAlarmMs = runCatching { alarmManager?.nextAlarmClock?.triggerTime }
             .getOrNull()
             ?.takeIf { it > 0L }
+        @Suppress("DEPRECATION")
+        val systemAlarmText = runCatching {
+            Settings.System.getString(appContext.contentResolver, Settings.System.NEXT_ALARM_FORMATTED)
+        }.getOrNull()?.trim()?.takeIf { it.isNotEmpty() }
+        val nextAlarmEpochMs = resolveAccurateNextAlarmEpochMs(
+            rawTriggerMs = rawNextAlarmMs,
+            systemAlarmText = systemAlarmText,
+            nowMs = System.currentTimeMillis()
+        )
 
         val media = MediaStateStore.readSnapshot(appContext)
         val nightMask = appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
@@ -422,7 +431,9 @@ class TokenResolver(context: Context) {
             "next_alarm" -> {
                 val ts = s.nextAlarmEpochMs
                 if (ts != null) {
-                    val pat = if (use12HourClock == true) "EEE h:mm a" else "EEE HH:mm"
+                    val effective12h = use12HourClock
+                        ?: !android.text.format.DateFormat.is24HourFormat(appContext)
+                    val pat = if (effective12h) "EEE h:mm a" else "EEE HH:mm"
                     formatDate(Date(ts), pat)
                 } else {
                     "No alarm"
@@ -431,7 +442,9 @@ class TokenResolver(context: Context) {
             "next_alarm_time" -> {
                 val ts = s.nextAlarmEpochMs
                 if (ts != null) {
-                    val pat = if (use12HourClock == true) "h:mm a" else "HH:mm"
+                    val effective12h = use12HourClock
+                        ?: !android.text.format.DateFormat.is24HourFormat(appContext)
+                    val pat = if (effective12h) "h:mm a" else "HH:mm"
                     formatDate(Date(ts), pat)
                 } else {
                     "—"
@@ -634,6 +647,93 @@ class TokenResolver(context: Context) {
                 i++
             }
             return result.toString().replace(Regex("\\s{2,}"), " ").trim()
+        }
+
+        private val SYSTEM_ALARM_TIME_REGEX =
+            Regex("""(?:^|\s)(\d{1,2}):(\d{2})(?:\s*([AaPp]\.?[Mm]\.?))?$""")
+
+        internal fun resolveAccurateNextAlarmEpochMs(
+            rawTriggerMs: Long?,
+            systemAlarmText: String?,
+            nowMs: Long,
+            timeZone: TimeZone = TimeZone.getDefault(),
+            locale: Locale = Locale.getDefault()
+        ): Long? {
+            val parsedSystemMs = parseSystemNextAlarmEpochMs(systemAlarmText, nowMs, timeZone, locale)
+            if (parsedSystemMs != null) {
+                if (rawTriggerMs == null) return parsedSystemMs
+                val deltaMs = parsedSystemMs - rawTriggerMs
+                // HyperOS com.android.deskclock registers ALARM_ARRIVING (-60m) and
+                // ALARM_ARRIVING_TRANSPARENT (-15m) ahead of the real ALARM_ALERT.
+                if (deltaMs in 60_000L..10_800_000L) {
+                    return parsedSystemMs
+                }
+            }
+            return rawTriggerMs
+        }
+
+        internal fun parseSystemNextAlarmEpochMs(
+            text: String?,
+            nowMs: Long,
+            timeZone: TimeZone = TimeZone.getDefault(),
+            locale: Locale = Locale.getDefault()
+        ): Long? {
+            val raw = text?.trim()?.takeIf { it.isNotEmpty() } ?: return null
+            val match = SYSTEM_ALARM_TIME_REGEX.find(raw) ?: return null
+            var hour = match.groupValues[1].toIntOrNull() ?: return null
+            val minute = match.groupValues[2].toIntOrNull() ?: return null
+            if (minute !in 0..59) return null
+            val amPmRaw = match.groupValues[3].replace(".", "").lowercase(Locale.US)
+            if (amPmRaw.isNotEmpty()) {
+                if (hour !in 1..12) return null
+                hour = when (amPmRaw) {
+                    "am" -> if (hour == 12) 0 else hour
+                    "pm" -> if (hour == 12) 12 else hour + 12
+                    else -> return null
+                }
+            } else if (hour !in 0..23) {
+                return null
+            }
+
+            val prefix = raw.substring(0, match.range.first).trim().trimEnd(',', '.', '·')
+            val targetDow = if (prefix.isNotEmpty()) parseDayOfWeekToken(prefix, locale) else null
+            if (prefix.isNotEmpty() && targetDow == null) return null
+
+            val cal = Calendar.getInstance(timeZone, locale).apply {
+                timeInMillis = nowMs
+                set(Calendar.SECOND, 0)
+                set(Calendar.MILLISECOND, 0)
+                set(Calendar.HOUR_OF_DAY, hour)
+                set(Calendar.MINUTE, minute)
+            }
+            val threshold = nowMs - 60_000L
+            for (dayOffset in 0..7) {
+                val candidate = (cal.clone() as Calendar).apply {
+                    add(Calendar.DAY_OF_YEAR, dayOffset)
+                }
+                if (targetDow != null && candidate.get(Calendar.DAY_OF_WEEK) != targetDow) continue
+                if (candidate.timeInMillis >= threshold) {
+                    return candidate.timeInMillis
+                }
+            }
+            return null
+        }
+
+        private fun parseDayOfWeekToken(token: String, locale: Locale): Int? {
+            val clean = token.trim().trimEnd('.').lowercase(locale)
+            val locales = listOf(locale, Locale.US).distinct()
+            for (loc in locales) {
+                val cal = Calendar.getInstance(loc)
+                for (dow in Calendar.SUNDAY..Calendar.SATURDAY) {
+                    cal.set(Calendar.DAY_OF_WEEK, dow)
+                    val shortName = cal.getDisplayName(Calendar.DAY_OF_WEEK, Calendar.SHORT, loc)
+                        ?.trim()?.trimEnd('.')?.lowercase(loc)
+                    val longName = cal.getDisplayName(Calendar.DAY_OF_WEEK, Calendar.LONG, loc)
+                        ?.trim()?.trimEnd('.')?.lowercase(loc)
+                    if (clean == shortName || clean == longName) return dow
+                }
+            }
+            return null
         }
     }
 }

@@ -3,8 +3,63 @@ package dev.aether.feature.widgets
 import dev.aether.feature.widgets.engine.TokenResolver
 import org.junit.Assert.assertEquals
 import org.junit.Test
+import java.util.Locale
+import java.util.TimeZone
 
 class TokenResolverClockTest {
+
+    @Test
+    fun resolveAccurateNextAlarm_prefersSystemAlarmOverHyperOsPreAlarm() {
+        val tz = TimeZone.getTimeZone("Asia/Manila")
+        val nowMs = 1798195684000L // Fri Dec 25 18:48:04 +08:00 2026
+        val preAlarm1h = 1798228800000L // Sat 04:00:00 (ALARM_ARRIVING)
+        val preAlarm15m = 1798231500000L // Sat 04:45:00 (ALARM_ARRIVING_TRANSPARENT)
+        val realAlarm = 1798232400000L // Sat 05:00:00 (ALARM_ALERT)
+
+        assertEquals(
+            realAlarm,
+            TokenResolver.resolveAccurateNextAlarmEpochMs(
+                rawTriggerMs = preAlarm1h,
+                systemAlarmText = "Sat 05:00",
+                nowMs = nowMs,
+                timeZone = tz,
+                locale = Locale.US
+            )
+        )
+        assertEquals(
+            realAlarm,
+            TokenResolver.resolveAccurateNextAlarmEpochMs(
+                rawTriggerMs = preAlarm15m,
+                systemAlarmText = "Sat 5:00 AM",
+                nowMs = nowMs,
+                timeZone = tz,
+                locale = Locale.US
+            )
+        )
+        // Exact match or non-Xiaomi device falls back to rawTriggerMs
+        assertEquals(
+            realAlarm,
+            TokenResolver.resolveAccurateNextAlarmEpochMs(
+                rawTriggerMs = realAlarm,
+                systemAlarmText = null,
+                nowMs = nowMs,
+                timeZone = tz,
+                locale = Locale.US
+            )
+        )
+        // Unrelated alarm far in future (>3h) keeps rawTriggerMs
+        val earlierAlarm = preAlarm1h - 60_000L
+        assertEquals(
+            earlierAlarm,
+            TokenResolver.resolveAccurateNextAlarmEpochMs(
+                rawTriggerMs = earlierAlarm,
+                systemAlarmText = "Sun 05:00",
+                nowMs = nowMs,
+                timeZone = tz,
+                locale = Locale.US
+            )
+        )
+    }
 
     @Test
     fun applyClockPreference_stripsOnlyStandaloneAmPmTokens() {

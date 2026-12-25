@@ -776,7 +776,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             .setMaxLines(layer.maxLines.coerceAtLeast(1))
             .build()
         val dy = computeTextOpticalDy(layout, resolved, layer.height, layer.verticalAlign)
-        val dx = computeTextOpticalDx(layout, layer.align, resolvedLetterSpacing, resolvedSize)
+        val dx = computeTextOpticalDx(layout, resolved, layer.width, layer.align)
         val combined = Path()
         val linePath = Path()
         for (i in 0 until layout.lineCount) {
@@ -1504,7 +1504,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         val refLayout = fillLayout ?: strokeLayout ?: return
         val layoutHeight = refLayout.height
         val dy = computeTextOpticalDy(refLayout, resolved, layer.height, layer.verticalAlign)
-        val dx = computeTextOpticalDx(refLayout, layer.align, resolvedLetterSpacing, resolvedSize)
+        val dx = computeTextOpticalDx(refLayout, resolved, layer.width, layer.align)
 
         val strokePad = if (hasStroke) (layer.strokeWidth * 0.75f + 2f) else 0f
         val shadowPad = if (effectiveShadow != null && effectiveShadow.radius > 0f) {
@@ -1617,13 +1617,30 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
 
     private fun computeTextOpticalDx(
         layout: StaticLayout,
-        align: String,
-        letterSpacing: Float,
-        fontSize: Float
+        text: String,
+        layerWidth: Float,
+        align: String
     ): Float {
-        if (!align.equals("center", ignoreCase = true) || layout.lineCount != 1) return 0f
-        if (abs(letterSpacing) < 0.005f) return 0f
-        return (letterSpacing * fontSize) * 0.5f
+        if (!align.equals("center", ignoreCase = true) || text.isEmpty()) return 0f
+        val bounds = Rect()
+        var minLeft = Float.POSITIVE_INFINITY
+        var maxRight = Float.NEGATIVE_INFINITY
+        for (i in 0 until layout.lineCount) {
+            val start = layout.getLineStart(i)
+            val end = layout.getLineEnd(i)
+            val lineStr = text.substring(start, end).trimEnd('\n', '\r')
+            if (lineStr.isBlank()) continue
+            layout.paint.getTextBounds(lineStr, 0, lineStr.length, bounds)
+            if (bounds.width() <= 0) continue
+            val lineLeft = layout.getLineLeft(i)
+            val inkLeft = lineLeft + bounds.left
+            val inkRight = lineLeft + bounds.right
+            if (inkLeft < minLeft) minLeft = inkLeft
+            if (inkRight > maxRight) maxRight = inkRight
+        }
+        if (!minLeft.isFinite() || !maxRight.isFinite()) return 0f
+        val inkCenterX = (minLeft + maxRight) * 0.5f
+        return layerWidth * 0.5f - inkCenterX
     }
 
     private fun drawImage(
