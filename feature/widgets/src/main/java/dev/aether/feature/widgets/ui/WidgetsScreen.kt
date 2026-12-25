@@ -112,7 +112,10 @@ fun WidgetsScreen(
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     importEvents: SharedFlow<Unit>? = null,
     filePickerBackend: AetherFilePickerBackend? = null,
-    onSelectionModeChange: (Boolean) -> Unit = {}
+    onSelectionModeChange: (Boolean) -> Unit = {},
+    replaceAppWidgetId: Int? = null,
+    replaceSlotName: String? = null,
+    onClearReplaceTarget: () -> Unit = {}
 ) {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -120,6 +123,9 @@ fun WidgetsScreen(
     val bundles by repository.bundles.collectAsStateWithLifecycle(initialValue = repository.lastBundles)
     val config by repository.config.collectAsStateWithLifecycle(initialValue = repository.lastConfig)
 
+    val replaceSlot = remember(replaceSlotName) {
+        replaceSlotName?.let { name -> WidgetSlot.entries.firstOrNull { it.name == name } }
+    }
     var showEngineSheet by remember { mutableStateOf(false) }
     var showNotificationAccessSheet by remember { mutableStateOf(false) }
     var showAddActionSheet by remember { mutableStateOf(false) }
@@ -396,6 +402,54 @@ fun WidgetsScreen(
                 }
             }
 
+            if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
+                item(key = "replace_widget_banner") {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(22.dp))
+                            .background(AetherColors.SurfaceElevated)
+                            .border(1.dp, AetherColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            BasicText(
+                                text = "Replacing ${replaceSlot.label} Widget",
+                                style = AetherTypography.Caption.copy(
+                                    color = AetherColors.Accent,
+                                    fontWeight = FontWeight.Bold
+                                )
+                            )
+                            BasicText(
+                                text = "Tap any widget below to place it right there",
+                                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+                            )
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(AetherColors.SurfaceSecondary)
+                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                .tactileClick(onClick = onClearReplaceTarget)
+                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                        ) {
+                            BasicText(
+                                text = "Cancel",
+                                style = AetherTypography.Caption.copy(
+                                    color = AetherColors.LabelPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+                }
+            }
+
             if (bundles.isEmpty()) {
                 item(key = "empty") {
                     Box(
@@ -437,6 +491,14 @@ fun WidgetsScreen(
                         onClick = {
                             if (selectionMode) {
                                 toggleSelection(bundle.id)
+                            } else if (replaceAppWidgetId != null && replaceSlot != null) {
+                                val targetId = replaceAppWidgetId
+                                val targetSlot = replaceSlot
+                                onClearReplaceTarget()
+                                scope.launch {
+                                    repository.bindInstance(targetId, bundle.id, targetSlot)
+                                    onBanner("Placed '${bundle.name}'", AetherBannerTone.SUCCESS)
+                                }
                             } else {
                                 onSelectWidget(bundle)
                             }
@@ -554,11 +616,19 @@ fun WidgetsScreen(
             onDismiss = { showNotificationAccessSheet = false }
         )
 
+        val pinnedDeleteCount = remember(selectedIds, config.instanceBindings) {
+            config.instanceBindings.values.count { it in selectedIds }
+        }
         ConfirmBatchDeleteSheet(
             visible = showDeleteConfirm,
             count = selectedIds.size,
             singularLabel = "Widget",
             pluralLabel = "Widgets",
+            warningText = when {
+                pinnedDeleteCount == 1 -> "This widget is pinned on your home screen. It will show a \"Widget Removed\" card instead of switching to another widget."
+                pinnedDeleteCount > 1 -> "$pinnedDeleteCount pinned instances on your home screen will show a \"Widget Removed\" card instead of switching to another widget."
+                else -> null
+            },
             onConfirm = {
                 val idsToDelete = selectedIds.toList()
                 showDeleteConfirm = false

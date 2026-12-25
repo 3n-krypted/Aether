@@ -34,6 +34,8 @@ class MainActivity : ComponentActivity() {
     private var externalBannerSeq by mutableLongStateOf(0L)
     private var externalBannerMessage by mutableStateOf("")
     private var externalBannerTone by mutableStateOf(AetherBannerTone.INFO)
+    private var replaceAppWidgetId by mutableStateOf<Int?>(null)
+    private var replaceSlotName by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge(
@@ -45,6 +47,7 @@ class MainActivity : ComponentActivity() {
         window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
 
         if (savedInstanceState == null) {
+            requestNotificationPermissionIfNeeded()
             handleIncomingIntent(intent)
         }
 
@@ -59,6 +62,12 @@ class MainActivity : ComponentActivity() {
                     externalBannerSeq = externalBannerSeq,
                     externalBannerMessage = externalBannerMessage,
                     externalBannerTone = externalBannerTone,
+                    replaceAppWidgetId = replaceAppWidgetId,
+                    replaceSlotName = replaceSlotName,
+                    onClearReplaceTarget = {
+                        replaceAppWidgetId = null
+                        replaceSlotName = null
+                    },
                     onRevealSystemWallpaperChange = { show ->
                         if (revealSystemWallpaper != show) {
                             revealSystemWallpaper = show
@@ -103,7 +112,44 @@ class MainActivity : ComponentActivity() {
         externalBannerSeq++
     }
 
+    private fun requestNotificationPermissionIfNeeded() {
+        if (android.os.Build.VERSION.SDK_INT >= android.os.Build.VERSION_CODES.TIRAMISU) {
+            val granted = androidx.core.content.ContextCompat.checkSelfPermission(
+                this,
+                android.Manifest.permission.POST_NOTIFICATIONS
+            ) == android.content.pm.PackageManager.PERMISSION_GRANTED
+            if (!granted) {
+                requestPermissions(arrayOf(android.Manifest.permission.POST_NOTIFICATIONS), 1002)
+            }
+        }
+    }
+
     private fun handleIncomingIntent(intent: Intent?) {
+        if (intent != null && intent.getBooleanExtra(
+                dev.aether.app.update.AppUpdateManager.EXTRA_OPEN_UPDATE_SHEET,
+                false
+            )
+        ) {
+            val container = (application as AetherApplication).container
+            container.updater.openUpdateSheetIfAvailable()
+            return
+        }
+        if (intent != null) {
+            val replaceId = intent.getIntExtra(
+                dev.aether.feature.widgets.engine.RemoteViewsDispatcher.EXTRA_REPLACE_APPWIDGET_ID,
+                -1
+            )
+            val slotName = intent.getStringExtra(
+                dev.aether.feature.widgets.engine.RemoteViewsDispatcher.EXTRA_REPLACE_SLOT_NAME
+            )
+            if (replaceId > 0 && !slotName.isNullOrBlank()) {
+                replaceAppWidgetId = replaceId
+                replaceSlotName = slotName
+                routeTargetTab = 1
+                routeRequestSeq++
+                return
+            }
+        }
         val action = intent?.action ?: return
         if (action == TileService.ACTION_QS_TILE_PREFERENCES) {
             routeTargetTab = 0

@@ -1033,9 +1033,10 @@ class WidgetRepository(
             val fallbackId = cfg.slotBindings[slot]
             for (id in appWidgetIds) {
                 val targetId = cfg.instanceBindings[id] ?: fallbackId
-                val bundle = targetId?.let { allBundles[it] }
+                val isRemoved = targetId == dev.aether.feature.widgets.model.REMOVED_BUNDLE_ID
+                val bundle = if (isRemoved) null else targetId?.let { allBundles[it] }
                 val styleOverride = bundle?.let { cfg.styleOverrides[it.id] } ?: WidgetStyleOverride()
-                dispatcher.updateSingleWidget(id, slot, bundle, cfg.toggleStates, styleOverride)
+                dispatcher.updateSingleWidget(id, slot, bundle, cfg.toggleStates, styleOverride, showRemovedPlaceholder = isRemoved)
             }
             WidgetUpdateScheduler.syncMinuteAlarm(
                 appContext,
@@ -1100,9 +1101,12 @@ class WidgetRepository(
         }
         updateBundles { list -> list.filterNot { it.id in idSet } }
         val updatedCfg = updateConfig { cfg ->
+            val nextInstances = cfg.instanceBindings.mapValues { (_, boundId) ->
+                if (boundId in idSet) dev.aether.feature.widgets.model.REMOVED_BUNDLE_ID else boundId
+            }
             cfg.copy(
                 slotBindings = cfg.slotBindings.filterValues { it !in idSet },
-                instanceBindings = cfg.instanceBindings.filterValues { it !in idSet },
+                instanceBindings = nextInstances,
                 styleOverrides = cfg.styleOverrides.filterKeys { it !in idSet }
             )
         }
@@ -1129,9 +1133,10 @@ class WidgetRepository(
             val allBundles = bundles.first()
             val cfg = config.first()
             val boundId = cfg.instanceBindings[appWidgetId] ?: cfg.slotBindings[slot]
-            val bundle = allBundles.firstOrNull { it.id == boundId }
+            val isRemoved = boundId == dev.aether.feature.widgets.model.REMOVED_BUNDLE_ID
+            val bundle = if (isRemoved) null else allBundles.firstOrNull { it.id == boundId }
             val styleOverride = bundle?.let { cfg.styleOverrides[it.id] } ?: WidgetStyleOverride()
-            dispatcher.updateSingleWidget(appWidgetId, slot, bundle, cfg.toggleStates, styleOverride)
+            dispatcher.updateSingleWidget(appWidgetId, slot, bundle, cfg.toggleStates, styleOverride, showRemovedPlaceholder = isRemoved)
         }
 
     private fun queryDisplayName(uri: Uri): String? {

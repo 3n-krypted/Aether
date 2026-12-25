@@ -103,7 +103,8 @@ internal data class LayerStyleClipboard(
     val cornerRadius: Float = 0f,
     val alpha: Float = 1f,
     val shadow: ShadowSpec? = null,
-    val blendMode: String = "normal"
+    val blendMode: String = "normal",
+    val removeColor: String = "none"
 )
 
 internal data class ParsedSvgSnippet(
@@ -684,6 +685,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         return when (moved) {
             is ShapeLayer -> moved.copy(
                 alpha = combinedAlpha,
+                removeColor = if (moved.removeColor == "none") group.removeColor else moved.removeColor,
                 blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
                     groupBlend
                 } else {
@@ -701,6 +703,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             is PathLayer -> moved.copy(
                 alpha = combinedAlpha,
+                removeColor = if (moved.removeColor == "none") group.removeColor else moved.removeColor,
                 blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
                     groupBlend
                 } else {
@@ -718,6 +721,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             is TextLayer -> moved.copy(
                 alpha = combinedAlpha,
+                removeColor = if (moved.removeColor == "none") group.removeColor else moved.removeColor,
                 blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
                     groupBlend
                 } else {
@@ -735,6 +739,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             is ImageLayer -> moved.copy(
                 alpha = combinedAlpha,
+                removeColor = if (moved.removeColor == "none") group.removeColor else moved.removeColor,
                 blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
                     groupBlend
                 } else {
@@ -756,6 +761,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 }
                 moved.copy(
                     alpha = combinedAlpha,
+                    removeColor = if (moved.removeColor == "none") group.removeColor else moved.removeColor,
                     blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
                         groupBlend
                     } else {
@@ -2839,7 +2845,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 cornerRadius = layer.cornerRadius,
                 alpha = layer.alpha,
                 shadow = layer.shadow,
-                blendMode = layer.blendMode
+                blendMode = layer.blendMode,
+                removeColor = layer.removeColor
             )
             is PathLayer -> LayerStyleClipboard(
                 fillColor = layer.fillColor,
@@ -2852,7 +2859,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 strokeDashGap = layer.strokeDashGap,
                 alpha = layer.alpha,
                 shadow = layer.shadow,
-                blendMode = layer.blendMode
+                blendMode = layer.blendMode,
+                removeColor = layer.removeColor
             )
             is TextLayer -> LayerStyleClipboard(
                 fillColor = layer.color,
@@ -2861,16 +2869,19 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 strokeWidth = layer.strokeWidth,
                 alpha = layer.alpha,
                 shadow = layer.shadow,
-                blendMode = layer.blendMode
+                blendMode = layer.blendMode,
+                removeColor = layer.removeColor
             )
             is ImageLayer -> LayerStyleClipboard(
                 cornerRadius = layer.cornerRadius,
                 alpha = layer.alpha,
-                blendMode = layer.blendMode
+                blendMode = layer.blendMode,
+                removeColor = layer.removeColor
             )
             is GroupLayer -> LayerStyleClipboard(
                 alpha = layer.alpha,
                 blendMode = layer.blendMode,
+                removeColor = layer.removeColor,
                 strokeColor = layer.sharedStrokeColor,
                 strokeWidth = layer.sharedStrokeWidth ?: 0f,
                 fillColor = layer.tintColor
@@ -2896,7 +2907,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     cornerRadius = clip.cornerRadius,
                     alpha = clip.alpha,
                     shadow = clip.shadow,
-                    blendMode = clip.blendMode
+                    blendMode = clip.blendMode,
+                    removeColor = clip.removeColor
                 )
                 is PathLayer -> layer.copy(
                     fillColor = clip.fillColor,
@@ -2909,7 +2921,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     strokeDashGap = clip.strokeDashGap,
                     alpha = clip.alpha,
                     shadow = clip.shadow,
-                    blendMode = clip.blendMode
+                    blendMode = clip.blendMode,
+                    removeColor = clip.removeColor
                 )
                 is TextLayer -> layer.copy(
                     color = clip.fillColor ?: layer.color,
@@ -2918,16 +2931,19 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     strokeWidth = clip.strokeWidth,
                     alpha = clip.alpha,
                     shadow = clip.shadow,
-                    blendMode = clip.blendMode
+                    blendMode = clip.blendMode,
+                    removeColor = clip.removeColor
                 )
                 is ImageLayer -> layer.copy(
                     cornerRadius = clip.cornerRadius,
                     alpha = clip.alpha,
-                    blendMode = clip.blendMode
+                    blendMode = clip.blendMode,
+                    removeColor = clip.removeColor
                 )
                 is GroupLayer -> layer.copy(
                     alpha = clip.alpha,
                     blendMode = clip.blendMode,
+                    removeColor = clip.removeColor,
                     tintColor = clip.fillColor,
                     sharedStrokeColor = clip.strokeColor,
                     sharedStrokeWidth = clip.strokeWidth.takeIf { it > 0f }

@@ -90,6 +90,9 @@ fun AetherRoot(
     externalBannerSeq: Long = 0L,
     externalBannerMessage: String = "",
     externalBannerTone: AetherBannerTone = AetherBannerTone.INFO,
+    replaceAppWidgetId: Int? = null,
+    replaceSlotName: String? = null,
+    onClearReplaceTarget: () -> Unit = {},
     onRevealSystemWallpaperChange: (Boolean) -> Unit = {}
 ) {
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
@@ -287,7 +290,10 @@ fun AetherRoot(
                         onBanner = showBanner,
                         importEvents = widgetImportEvents,
                         filePickerBackend = filePickerBackend,
-                        onSelectionModeChange = { isSelectionModeActive = it }
+                        onSelectionModeChange = { isSelectionModeActive = it },
+                        replaceAppWidgetId = replaceAppWidgetId,
+                        replaceSlotName = replaceSlotName,
+                        onClearReplaceTarget = onClearReplaceTarget
                     )
 
                     AetherTab.Themes -> ThemesScreen(

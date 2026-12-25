@@ -1,12 +1,20 @@
 package dev.aether.app.update
 
+import android.Manifest
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.pm.Signature
 import android.content.pm.SigningInfo
 import android.net.Uri
+import android.os.Build
 import android.provider.Settings
+import androidx.core.app.NotificationCompat
+import androidx.core.app.NotificationManagerCompat
+import androidx.core.content.ContextCompat
 import androidx.core.content.FileProvider
 import androidx.datastore.preferences.core.longPreferencesKey
 import androidx.datastore.preferences.core.stringPreferencesKey
@@ -219,6 +227,7 @@ class AppUpdateManager(
                     if (manual || dismissedTag != release.tagName) {
                         _showSheet.value = true
                     }
+                    maybeNotifyUpdateAvailable(release)
                     UpdateCheckOutcome.UpdateAvailable(release)
                 } else {
                     latestRelease = null
@@ -767,12 +776,66 @@ class AppUpdateManager(
         return if (base.endsWith(".apk", ignoreCase = true)) base else "$base.apk"
     }
 
+    private suspend fun maybeNotifyUpdateAvailable(release: ReleaseInfo) {
+        val prefs = preferences.dataStore.data.first()
+        if (prefs[KEY_LAST_NOTIFIED_TAG] == release.tagName) return
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            val granted = ContextCompat.checkSelfPermission(
+                appContext,
+                Manifest.permission.POST_NOTIFICATIONS
+            ) == PackageManager.PERMISSION_GRANTED
+            if (!granted) return
+        }
+
+        val nm = appContext.getSystemService(Context.NOTIFICATION_SERVICE) as? NotificationManager
+            ?: return
+        val channel = NotificationChannel(
+            NOTIFICATION_CHANNEL_ID,
+            "App Updates",
+            NotificationManager.IMPORTANCE_DEFAULT
+        ).apply {
+            description = "Notifies when a new Aether version is available."
+        }
+        nm.createNotificationChannel(channel)
+
+        val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
+            ?.apply {
+                addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                putExtra(EXTRA_OPEN_UPDATE_SHEET, true)
+            } ?: return
+
+        val pendingIntent = PendingIntent.getActivity(
+            appContext,
+            UPDATE_NOTIFICATION_ID,
+            launchIntent,
+            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+        )
+
+        val notif = NotificationCompat.Builder(appContext, NOTIFICATION_CHANNEL_ID)
+            .setSmallIcon(android.R.drawable.stat_sys_download_done)
+            .setContentTitle("Aether ${release.tagName} Available")
+            .setContentText("Tap to download and install the latest update.")
+            .setPriority(NotificationCompat.PRIORITY_DEFAULT)
+            .setAutoCancel(true)
+            .setContentIntent(pendingIntent)
+            .build()
+
+        runCatching {
+            NotificationManagerCompat.from(appContext).notify(UPDATE_NOTIFICATION_ID, notif)
+            preferences.set(KEY_LAST_NOTIFIED_TAG, release.tagName)
+        }
+    }
+
     private fun shellQuote(value: String): String =
         "'" + value.replace("'", "'\\''") + "'"
 
     companion object {
         const val GITHUB_OWNER = "3n-krypted"
         const val GITHUB_REPO = "Aether"
+        const val EXTRA_OPEN_UPDATE_SHEET = "dev.aether.extra.OPEN_UPDATE_SHEET"
+        private const val NOTIFICATION_CHANNEL_ID = "aether_updates"
+        private const val UPDATE_NOTIFICATION_ID = 1001
         private const val RELEASES_LATEST_URL =
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
@@ -790,5 +853,6 @@ class AppUpdateManager(
         private val KEY_LAST_ETAG = stringPreferencesKey("ota_last_etag_v1")
         private val KEY_LAST_RELEASE_JSON = stringPreferencesKey("ota_last_release_json_v1")
         private val KEY_DISMISSED_TAG = stringPreferencesKey("ota_dismissed_tag_v1")
+        private val KEY_LAST_NOTIFIED_TAG = stringPreferencesKey("ota_last_notified_tag_v1")
     }
 }

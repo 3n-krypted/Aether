@@ -101,6 +101,7 @@ data class ShapeLayer(
     val pivotY: Float = 0.5f,
     val shadow: ShadowSpec? = null,
     val blendMode: String = "normal",
+    val removeColor: String = "none",
     val segments: Int = 0,
     val segmentGap: Float = 4f,
     override val locked: Boolean = false,
@@ -140,6 +141,7 @@ data class PathLayer(
     val pivotY: Float = 0.5f,
     val shadow: ShadowSpec? = null,
     val blendMode: String = "normal",
+    val removeColor: String = "none",
     override val locked: Boolean = false,
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
@@ -179,6 +181,7 @@ data class TextLayer(
     override val visibleWhen: String? = null,
     val curveRadius: Float = 0f,
     val blendMode: String = "normal",
+    val removeColor: String = "none",
     val maskMode: String = "none" // "none" | "clip_next" | "clip_all" | "invert_next" | "invert_all"
 ) : WidgetLayer
 
@@ -202,6 +205,7 @@ data class ImageLayer(
     val dimAmount: Float = 0f,
     val grayscale: Boolean = false,
     val blendMode: String = "normal",
+    val removeColor: String = "none",
     override val locked: Boolean = false,
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
@@ -222,6 +226,7 @@ data class GroupLayer(
     val pivotX: Float = 0.5f,
     val pivotY: Float = 0.5f,
     val blendMode: String = "normal",
+    val removeColor: String = "none",
     val tintColor: String? = null,
     val sharedStrokeColor: String? = null,
     val sharedStrokeWidth: Float? = null,
@@ -943,7 +948,7 @@ object PresetJson {
             "startAngle", "sweepAngle", "alpha", "pivotX", "pivotY", "viewportWidth",
             "viewportHeight", "fillType", "fontSize", "fontWeight", "color", "align",
             "verticalAlign", "maxLines", "letterSpacing", "lineSpacingMultiplier",
-            "uppercase", "scaleType", "shape", "text", "blendMode", "segments",
+            "uppercase", "scaleType", "shape", "text", "blendMode", "removeColor", "segments",
             "segmentGap", "blurRadius", "dimAmount", "grayscale", "locked", "flipX", "flipY",
             "maskMode", "fillImageScaleType", "fillImageBlur", "fillImageDim", "fillImageGrayscale",
             "curveRadius", "strokeDash", "strokeDashGap",

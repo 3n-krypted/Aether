@@ -23,7 +23,7 @@ enum class WidgetStarterTemplate(
     val subtitle: String,
     val defaultName: String
 ) {
-    BLANK("blank", "Blank Canvas", "Empty dark card", "Untitled Widget"),
+    BLANK("blank", "Blank Canvas", "Transparent canvas", "Untitled Widget"),
     MINIMAL_CLOCK("minimal_clock", "Minimal Clock", "Ivory time & date", "Minimal Clock"),
     MEDIA_DECK("media_deck", "Media Deck", "Art & clean controls", "Clean Media Deck"),
     SYSTEM_PILL("system_pill", "System Pill", "Battery, RAM & disk", "System Pill")
@@ -88,8 +88,8 @@ object WidgetTemplates {
                 id = slug,
                 name = cleanName,
                 author = "Aether Studio",
-                canvas = canvas,
-                layers = listOf(borderLayer),
+                canvas = canvas.copy(backgroundColor = "#00000000"),
+                layers = emptyList(),
                 touchZones = emptyList()
             )
 

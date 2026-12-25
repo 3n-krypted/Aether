@@ -205,6 +205,7 @@ fun ConfirmBatchDeleteSheet(
     count: Int,
     singularLabel: String,
     pluralLabel: String,
+    warningText: String? = null,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -219,6 +220,13 @@ fun ConfirmBatchDeleteSheet(
         title = "Delete $displayCount $label?",
         onDismiss = onDismiss
     ) {
+        if (!warningText.isNullOrBlank()) {
+            BasicText(
+                text = warningText,
+                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                modifier = Modifier.padding(bottom = 12.dp)
+            )
+        }
         IosGroupedSection {
             IosActionRow(
                 label = "Delete $displayCount $label",

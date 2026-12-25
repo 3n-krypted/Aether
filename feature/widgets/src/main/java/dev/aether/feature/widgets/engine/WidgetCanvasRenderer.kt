@@ -220,9 +220,9 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             }
 
             when (layer) {
-                is ShapeLayer -> withLayerBlend(canvas, layer.blendMode) {
+                is ShapeLayer -> withLayerBlend(canvas, layer.blendMode, layer.removeColor) { c ->
                     drawShape(
-                        canvas = canvas,
+                        canvas = c,
                         layer = layer,
                         bundleDir = bundleDir,
                         snapshot = snapshot,
@@ -238,12 +238,12 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         effectiveUse12HourClock = effectiveUse12HourClock
                     )
                 }
-                is PathLayer -> withLayerBlend(canvas, layer.blendMode) {
-                    drawPath(canvas, layer, snapshot, globals, virtualW, virtualH, accentOverride)
+                is PathLayer -> withLayerBlend(canvas, layer.blendMode, layer.removeColor) { c ->
+                    drawPath(c, layer, snapshot, globals, virtualW, virtualH, accentOverride)
                 }
-                is TextLayer -> withLayerBlend(canvas, layer.blendMode) {
+                is TextLayer -> withLayerBlend(canvas, layer.blendMode, layer.removeColor) { c ->
                     drawText(
-                        canvas = canvas,
+                        canvas = c,
                         layer = layer,
                         bundleDir = bundleDir,
                         snapshot = snapshot,
@@ -256,25 +256,31 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         effectiveUse12HourClock = effectiveUse12HourClock
                     )
                 }
-                is ImageLayer -> withLayerBlend(canvas, layer.blendMode) {
-                    drawImage(canvas, layer, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride, textColorOverride, effectiveUse12HourClock)
+                is ImageLayer -> withLayerBlend(canvas, layer.blendMode, layer.removeColor) { c ->
+                    drawImage(c, layer, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride, textColorOverride, effectiveUse12HourClock)
                 }
-                is GroupLayer -> drawGroup(
-                    canvas = canvas,
-                    layer = layer,
-                    bundleDir = bundleDir,
-                    snapshot = snapshot,
-                    globals = globals,
-                    virtualW = virtualW,
-                    virtualH = virtualH,
-                    effectiveCornerRadius = effectiveCornerRadius,
-                    isTransparentCanvas = isTransparentCanvas,
-                    styleOverride = styleOverride,
-                    accentOverride = accentOverride,
-                    surfaceTint = surfaceTintOverride,
-                    textColorOverride = textColorOverride,
-                    effectiveUse12HourClock = effectiveUse12HourClock
-                )
+                is GroupLayer -> withLayerBlend(
+                    canvas,
+                    if (layer.removeColor == "none") "normal" else layer.blendMode,
+                    layer.removeColor
+                ) { c ->
+                    drawGroup(
+                        canvas = c,
+                        layer = if (layer.removeColor == "none") layer else layer.copy(blendMode = "normal"),
+                        bundleDir = bundleDir,
+                        snapshot = snapshot,
+                        globals = globals,
+                        virtualW = virtualW,
+                        virtualH = virtualH,
+                        effectiveCornerRadius = effectiveCornerRadius,
+                        isTransparentCanvas = isTransparentCanvas,
+                        styleOverride = styleOverride,
+                        accentOverride = accentOverride,
+                        surfaceTint = surfaceTintOverride,
+                        textColorOverride = textColorOverride,
+                        effectiveUse12HourClock = effectiveUse12HourClock
+                    )
+                }
             }
 
             if (shouldZoomLayer) {
@@ -444,9 +450,9 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             }
 
             when (child) {
-                is ShapeLayer -> withLayerBlend(canvas, child.blendMode) {
+                is ShapeLayer -> withLayerBlend(canvas, child.blendMode, child.removeColor) { c ->
                     drawShape(
-                        canvas = canvas,
+                        canvas = c,
                         layer = child,
                         bundleDir = bundleDir,
                         snapshot = snapshot,
@@ -462,12 +468,12 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         effectiveUse12HourClock = effectiveUse12HourClock
                     )
                 }
-                is PathLayer -> withLayerBlend(canvas, child.blendMode) {
-                    drawPath(canvas, child, snapshot, globals, virtualW, virtualH, accentOverride)
+                is PathLayer -> withLayerBlend(canvas, child.blendMode, child.removeColor) { c ->
+                    drawPath(c, child, snapshot, globals, virtualW, virtualH, accentOverride)
                 }
-                is TextLayer -> withLayerBlend(canvas, child.blendMode) {
+                is TextLayer -> withLayerBlend(canvas, child.blendMode, child.removeColor) { c ->
                     drawText(
-                        canvas = canvas,
+                        canvas = c,
                         layer = child,
                         bundleDir = bundleDir,
                         snapshot = snapshot,
@@ -480,9 +486,9 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         effectiveUse12HourClock = effectiveUse12HourClock
                     )
                 }
-                is ImageLayer -> withLayerBlend(canvas, child.blendMode) {
+                is ImageLayer -> withLayerBlend(canvas, child.blendMode, child.removeColor) { c ->
                     drawImage(
-                        canvas = canvas,
+                        canvas = c,
                         layer = child,
                         bundleDir = bundleDir,
                         snapshot = snapshot,
@@ -494,22 +500,28 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         effectiveUse12HourClock = effectiveUse12HourClock
                     )
                 }
-                is GroupLayer -> drawGroup(
-                    canvas = canvas,
-                    layer = child,
-                    bundleDir = bundleDir,
-                    snapshot = snapshot,
-                    globals = globals,
-                    virtualW = virtualW,
-                    virtualH = virtualH,
-                    effectiveCornerRadius = effectiveCornerRadius,
-                    isTransparentCanvas = isTransparentCanvas,
-                    styleOverride = styleOverride,
-                    accentOverride = accentOverride,
-                    surfaceTint = surfaceTint,
-                    textColorOverride = textColorOverride ?: sharedTintInt,
-                    effectiveUse12HourClock = effectiveUse12HourClock
-                )
+                is GroupLayer -> withLayerBlend(
+                    canvas,
+                    if (child.removeColor == "none") "normal" else child.blendMode,
+                    child.removeColor
+                ) { c ->
+                    drawGroup(
+                        canvas = c,
+                        layer = if (child.removeColor == "none") child else child.copy(blendMode = "normal"),
+                        bundleDir = bundleDir,
+                        snapshot = snapshot,
+                        globals = globals,
+                        virtualW = virtualW,
+                        virtualH = virtualH,
+                        effectiveCornerRadius = effectiveCornerRadius,
+                        isTransparentCanvas = isTransparentCanvas,
+                        styleOverride = styleOverride,
+                        accentOverride = accentOverride,
+                        surfaceTint = surfaceTint,
+                        textColorOverride = textColorOverride ?: sharedTintInt,
+                        effectiveUse12HourClock = effectiveUse12HourClock
+                    )
+                }
             }
 
             if (nextMask != null) canvas.restore()
@@ -1183,9 +1195,33 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
     }
 
     /** Composites an entire layer offscreen so fill, stroke, shadow, text, and images blend as one unit. */
-    private inline fun withLayerBlend(canvas: Canvas, mode: String, block: () -> Unit) {
+    private inline fun withLayerBlend(
+        canvas: Canvas,
+        mode: String,
+        removeColor: String,
+        block: (Canvas) -> Unit
+    ) {
+        if ((removeColor == "black" || removeColor == "white") && canvas.width > 0 && canvas.height > 0) {
+            // Draw the layer alone, turn black or white into transparency, then composite it.
+            val source = Bitmap.createBitmap(canvas.width, canvas.height, Bitmap.Config.ARGB_8888)
+            try {
+                val offscreen = Canvas(source)
+                @Suppress("DEPRECATION")
+                offscreen.setMatrix(canvas.matrix)
+                block(offscreen)
+                removeColorFrom(source, removeColor == "white")
+                val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { applyLayerBlend(mode) }
+                canvas.save()
+                canvas.setMatrix(null)
+                canvas.drawBitmap(source, 0f, 0f, paint)
+                canvas.restore()
+            } finally {
+                source.recycle()
+            }
+            return
+        }
         if (!isCustomBlendMode(mode)) {
-            block()
+            block(canvas)
             return
         }
         val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
@@ -1193,9 +1229,37 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }
         val saveCount = canvas.saveLayer(null, blendPaint)
         try {
-            block()
+            block(canvas)
         } finally {
             canvas.restoreToCount(saveCount)
+        }
+    }
+
+    /** Black (or white) becomes transparent; in-between shades become partly transparent. */
+    private fun removeColorFrom(bitmap: Bitmap, white: Boolean) {
+        val w = bitmap.width
+        val row = IntArray(w)
+        for (y in 0 until bitmap.height) {
+            bitmap.getPixels(row, 0, w, 0, y, w, 1)
+            for (x in 0 until w) {
+                val p = row[x]
+                val a = p ushr 24
+                if (a == 0) continue
+                val r = (p shr 16) and 0xFF
+                val g = (p shr 8) and 0xFF
+                val b = p and 0xFF
+                val base = if (white) minOf(r, g, b) else 0
+                val strength = if (white) 255 - base else maxOf(r, g, b)
+                row[x] = if (strength == 0) {
+                    0
+                } else {
+                    ((a * strength / 255) shl 24) or
+                        (((r - base) * 255 / strength) shl 16) or
+                        (((g - base) * 255 / strength) shl 8) or
+                        ((b - base) * 255 / strength)
+                }
+            }
+            bitmap.setPixels(row, 0, w, 0, y, w, 1)
         }
     }
 

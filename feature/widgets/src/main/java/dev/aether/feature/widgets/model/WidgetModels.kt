@@ -236,6 +236,8 @@ data class WidgetBundleRecord(
     val addedAtEpochMs: Long
 )
 
+const val REMOVED_BUNDLE_ID = "__aether_removed__"
+
 @Serializable
 data class WidgetEngineConfig(
     val slotBindings: Map<WidgetSlot, String> = emptyMap(),

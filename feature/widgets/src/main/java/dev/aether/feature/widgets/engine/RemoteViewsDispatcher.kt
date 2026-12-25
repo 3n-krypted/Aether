@@ -89,9 +89,10 @@ class RemoteViewsDispatcher(
             val fallbackId = config.slotBindings[slot]
             for (widgetId in widgetIds) {
                 val targetId = config.instanceBindings[widgetId] ?: fallbackId
-                val bundle = targetId?.let { byId[it] }
+                val isRemoved = targetId == dev.aether.feature.widgets.model.REMOVED_BUNDLE_ID
+                val bundle = if (isRemoved) null else targetId?.let { byId[it] }
                 val styleOverride = bundle?.let { config.styleOverrides[it.id] } ?: WidgetStyleOverride()
-                updateSingleWidget(widgetId, slot, bundle, config.toggleStates, styleOverride)
+                updateSingleWidget(widgetId, slot, bundle, config.toggleStates, styleOverride, showRemovedPlaceholder = isRemoved)
             }
         }
     }
@@ -145,11 +146,12 @@ class RemoteViewsDispatcher(
         slot: WidgetSlot,
         bundle: WidgetBundleRecord?,
         toggleStates: Map<String, Boolean>,
-        styleOverride: WidgetStyleOverride = WidgetStyleOverride()
+        styleOverride: WidgetStyleOverride = WidgetStyleOverride(),
+        showRemovedPlaceholder: Boolean = false
     ) {
         // One render at a time per widget (minute alarm and TIME_TICK can fire together)
         synchronized(widgetLocks.getOrPut(appWidgetId) { Any() }) {
-            renderWidget(appWidgetId, slot, bundle, toggleStates, styleOverride)
+            renderWidget(appWidgetId, slot, bundle, toggleStates, styleOverride, showRemovedPlaceholder)
         }
     }
 
@@ -158,11 +160,47 @@ class RemoteViewsDispatcher(
         slot: WidgetSlot,
         bundle: WidgetBundleRecord?,
         toggleStates: Map<String, Boolean>,
-        styleOverride: WidgetStyleOverride
+        styleOverride: WidgetStyleOverride,
+        showRemovedPlaceholder: Boolean = false
     ) {
         val views = RemoteViews(appContext.packageName, R.layout.widget_canvas_host)
 
         if (bundle == null) {
+            if (showRemovedPlaceholder) {
+                val (targetW, targetH) = resolveTargetPixels(appWidgetId, slot)
+                val sig = "removed|$targetW|$targetH|$slot"
+                if (lastSignatures[appWidgetId] != sig) {
+                    val bmp = renderRemovedPlaceholder(targetW, targetH)
+                    try {
+                        val uri = writeRenderAndGrantUri(appWidgetId, bmp)
+                        if (uri != null) {
+                            views.setImageViewUri(R.id.widget_canvas_image, uri)
+                        } else {
+                            val safeBitmap = downsampleUnderBinderLimit(bmp)
+                            views.setImageViewBitmap(R.id.widget_canvas_image, safeBitmap)
+                            if (safeBitmap !== bmp) safeBitmap.recycle()
+                        }
+                    } finally {
+                        bmp.recycle()
+                    }
+                    val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
+                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                        ?.putExtra(EXTRA_REPLACE_APPWIDGET_ID, appWidgetId)
+                        ?.putExtra(EXTRA_REPLACE_SLOT_NAME, slot.name)
+                    if (launchIntent != null) {
+                        val pi = PendingIntent.getActivity(
+                            appContext,
+                            appWidgetId,
+                            launchIntent,
+                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                        )
+                        views.setOnClickPendingIntent(R.id.widget_canvas_image, pi)
+                    }
+                    widgetManager.updateAppWidget(appWidgetId, views)
+                    lastSignatures[appWidgetId] = sig
+                }
+                return
+            }
             lastSignatures.remove(appWidgetId)
             views.setImageViewBitmap(R.id.widget_canvas_image, null)
             widgetManager.updateAppWidget(appWidgetId, views)
@@ -623,6 +661,9 @@ class RemoteViewsDispatcher(
     }
 
     companion object {
+        const val EXTRA_REPLACE_APPWIDGET_ID = "dev.aether.extra.REPLACE_APPWIDGET_ID"
+        const val EXTRA_REPLACE_SLOT_NAME = "dev.aether.extra.REPLACE_SLOT_NAME"
+
         internal fun resolveTapSource(
             styleOverride: WidgetStyleOverride,
             preset: WidgetPreset
@@ -667,7 +708,49 @@ class RemoteViewsDispatcher(
         /** Forces the next update of all active widgets to be sent to the launcher. */
         fun invalidateAllSignatures() = lastSignatures.clear()
 
-        /** Clears decoded preset, media-flag, and render signatures after preset.json writes/renames. */
+        private fun renderRemovedPlaceholder(targetW: Int, targetH: Int): Bitmap {
+        val w = targetW.coerceAtLeast(160)
+        val h = targetH.coerceAtLeast(100)
+        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val minDim = minOf(w, h).toFloat()
+        val radius = (minDim * 0.14f).coerceIn(16f, 48f)
+        val pad = (minDim * 0.01f).coerceAtLeast(1f)
+        val rect = android.graphics.RectF(pad, pad, w - pad, h - pad)
+
+        val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#E6141416")
+            style = android.graphics.Paint.Style.FILL
+        }
+        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+
+        val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#24E1E0DC")
+            style = android.graphics.Paint.Style.STROKE
+            strokeWidth = (minDim * 0.012f).coerceIn(1.5f, 3f)
+        }
+        canvas.drawRoundRect(rect, radius, radius, strokePaint)
+
+        val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#E1E0DC")
+            textAlign = android.graphics.Paint.Align.CENTER
+            textSize = (minDim * 0.12f).coerceIn(18f, 40f)
+            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+        }
+        val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+            color = android.graphics.Color.parseColor("#989792")
+            textAlign = android.graphics.Paint.Align.CENTER
+            textSize = (minDim * 0.085f).coerceIn(14f, 28f)
+        }
+        val cx = w * 0.5f
+        val cy = h * 0.5f
+        val gap = titlePaint.textSize * 0.35f
+        canvas.drawText("Widget Removed", cx, cy - gap * 0.3f, titlePaint)
+        canvas.drawText("Tap to pick a widget", cx, cy + subPaint.textSize + gap * 0.3f, subPaint)
+        return bmp
+    }
+
+    /** Clears decoded preset, media-flag, and render signatures after preset.json writes/renames. */
         fun invalidatePresetCache(presetFilePath: String) {
             presetCache.remove(presetFilePath)
             mediaFlagCache.remove(presetFilePath)

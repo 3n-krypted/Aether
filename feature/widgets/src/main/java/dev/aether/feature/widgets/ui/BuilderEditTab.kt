@@ -202,75 +202,6 @@ private val SHAPE_KINDS = listOf(
     "line" to "Line"
 )
 
-private data class BlendModeGroup(
-    val title: String,
-    val modes: List<Pair<String, String>>
-)
-
-private val BLEND_MODE_GROUPS = listOf(
-    BlendModeGroup(
-        title = "Basic",
-        modes = listOf(
-            "normal" to "Normal",
-            "clear" to "Cutout"
-        )
-    ),
-    BlendModeGroup(
-        title = "Darken",
-        modes = listOf(
-            "darken" to "Darken",
-            "multiply" to "Multiply",
-            "color_burn" to "Color Burn"
-        )
-    ),
-    BlendModeGroup(
-        title = "Lighten",
-        modes = listOf(
-            "lighten" to "Lighten",
-            "screen" to "Screen",
-            "color_dodge" to "Color Dodge",
-            "plus" to "Plus (Add)"
-        )
-    ),
-    BlendModeGroup(
-        title = "Contrast",
-        modes = listOf(
-            "overlay" to "Overlay",
-            "soft_light" to "Soft Light",
-            "hard_light" to "Hard Light"
-        )
-    ),
-    BlendModeGroup(
-        title = "Comparative",
-        modes = listOf(
-            "difference" to "Difference",
-            "exclusion" to "Exclusion"
-        )
-    ),
-    BlendModeGroup(
-        title = "Color (HSL)",
-        modes = listOf(
-            "hue" to "Hue",
-            "saturation" to "Saturation",
-            "color" to "Color",
-            "luminosity" to "Luminosity"
-        )
-    )
-)
-
-private val BLEND_MODE_LABELS: Map<String, String> =
-    BLEND_MODE_GROUPS.flatMap { it.modes }.toMap()
-
-private fun blendModeLabel(id: String): String {
-    val key = id.trim().lowercase(Locale.US).ifEmpty { "normal" }
-    val normalized = when (key) {
-        "cutout" -> "clear"
-        "add", "linear_dodge" -> "plus"
-        else -> key
-    }
-    return BLEND_MODE_LABELS[normalized] ?: "Normal"
-}
-
 private val GRADIENT_TYPES = listOf(
     "linear" to "Linear",
     "radial" to "Radial",
@@ -1075,7 +1006,7 @@ private fun ShapeEditSection(
     var shapeAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = shapeAdvancedExpanded,
-        summary = if (hasFillImage) "Fill FX, stroke, blend, mask & rules" else "Stroke cap, dash, blend, mask & rules",
+        summary = if (hasFillImage) "Fill FX, stroke, remove color, mask & rules" else "Stroke cap, dash, remove color, mask & rules",
         onToggle = { shapeAdvancedExpanded = !shapeAdvancedExpanded }
     ) {
         if (hasFillImage) {
@@ -1249,9 +1180,9 @@ private fun ShapeEditSection(
             }
         }
 
-        BlendModeSection(layer.blendMode) { mode ->
+        RemoveColorSection(layer.removeColor) { value ->
             state.updateSelectedLayer { current ->
-                if (current is ShapeLayer) current.copy(blendMode = mode) else current
+                if (current is ShapeLayer) current.copy(removeColor = value) else current
             }
         }
 
@@ -1830,7 +1761,7 @@ private fun TextEditSection(
     var textAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = textAdvancedExpanded,
-        summary = "Lines, spacing, case, curve, blend & mask",
+        summary = "Lines, spacing, case, curve, remove color & mask",
         onToggle = { textAdvancedExpanded = !textAdvancedExpanded }
     ) {
         BuilderSection(title = "Max Lines") {
@@ -1917,9 +1848,9 @@ private fun TextEditSection(
             onValueChangeFinished = { state.commitGestureTransaction() }
         )
 
-        BlendModeSection(layer.blendMode) { mode ->
+        RemoveColorSection(layer.removeColor) { value ->
             state.updateSelectedLayer { current ->
-                if (current is TextLayer) current.copy(blendMode = mode) else current
+                if (current is TextLayer) current.copy(removeColor = value) else current
             }
         }
 
@@ -2114,7 +2045,7 @@ private fun ImageEditSection(
     var imageAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = imageAdvancedExpanded,
-        summary = "Blur, dim, B&W, blend & rules",
+        summary = "Blur, dim, B&W, remove color & rules",
         onToggle = { imageAdvancedExpanded = !imageAdvancedExpanded }
     ) {
         BuilderSliderRow(
@@ -2159,9 +2090,9 @@ private fun ImageEditSection(
             }
         )
 
-        BlendModeSection(layer.blendMode) { mode ->
+        RemoveColorSection(layer.removeColor) { value ->
             state.updateSelectedLayer { current ->
-                if (current is ImageLayer) current.copy(blendMode = mode) else current
+                if (current is ImageLayer) current.copy(removeColor = value) else current
             }
         }
 
@@ -2685,7 +2616,7 @@ private fun PathEditSection(
     var pathAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = pathAdvancedExpanded,
-        summary = "SVG path, stroke cap, dash, blend & mask",
+        summary = "SVG path, stroke cap, dash, remove color & mask",
         onToggle = { pathAdvancedExpanded = !pathAdvancedExpanded }
     ) {
         BuilderSection(title = "SVG Path Data") {
@@ -2784,9 +2715,9 @@ private fun PathEditSection(
             }
         }
 
-        BlendModeSection(layer.blendMode) { mode ->
+        RemoveColorSection(layer.removeColor) { value ->
             state.updateSelectedLayer { current ->
-                if (current is PathLayer) current.copy(blendMode = mode) else current
+                if (current is PathLayer) current.copy(removeColor = value) else current
             }
         }
 
@@ -3549,12 +3480,12 @@ private fun GroupEditSection(
     var groupAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = groupAdvancedExpanded,
-        summary = "Blend mode, shared stroke & rules",
+        summary = "Remove color, shared stroke & rules",
         onToggle = { groupAdvancedExpanded = !groupAdvancedExpanded }
     ) {
-        BlendModeSection(layer.blendMode) { mode ->
+        RemoveColorSection(layer.removeColor) { value ->
             state.updateSelectedLayer { current ->
-                if (current is GroupLayer) current.copy(blendMode = mode) else current
+                if (current is GroupLayer) current.copy(removeColor = value) else current
             }
         }
 
@@ -3687,265 +3618,41 @@ private fun VisibilityFormulaSection(
 }
 
 @Composable
-private fun BlendModeSection(selected: String, onSelect: (String) -> Unit) {
-    var sheetOpen by remember { mutableStateOf(false) }
-    val normalizedSelected = remember(selected) {
-        val k = selected.trim().lowercase(Locale.US).ifEmpty { "normal" }
-        when (k) {
-            "cutout" -> "clear"
-            "add", "linear_dodge" -> "plus"
-            else -> k
-        }
-    }
-    val isNormal = normalizedSelected == "normal"
-    val currentLabel = blendModeLabel(normalizedSelected)
-
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(14.dp))
-            .background(AetherColors.SurfaceElevated)
-            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
-            .tactileClick(pressedScale = 0.985f) { sheetOpen = true }
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        BasicText(
-            text = "Blend Mode",
-            style = AetherTypography.BodyMedium.copy(color = AetherColors.LabelPrimary)
-        )
+private fun RemoveColorSection(selected: String, onSelect: (String) -> Unit) {
+    BuilderSection(title = "Remove Color") {
         Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            BasicText(
-                text = currentLabel,
-                style = AetherTypography.Caption.copy(
-                    color = if (isNormal) AetherColors.LabelSecondary else AetherColors.Accent,
-                    fontWeight = if (isNormal) FontWeight.Normal else FontWeight.SemiBold
-                )
-            )
-            AetherIcon(
-                imageVector = Icons.Rounded.ChevronRight,
-                tint = AetherColors.LabelTertiary,
-                modifier = Modifier.size(18.dp)
-            )
-        }
-    }
-
-    if (sheetOpen) {
-        BlendModeLivePickerSheet(
-            selected = normalizedSelected,
-            onSelect = onSelect,
-            onDismiss = { sheetOpen = false }
-        )
-    }
-}
-
-/** Scrimless bottom-docked sheet so the widget canvas above stays fully visible while live-testing modes. */
-@Composable
-private fun BlendModeLivePickerSheet(
-    selected: String,
-    onSelect: (String) -> Unit,
-    onDismiss: () -> Unit
-) {
-    val haptics = rememberAetherHaptics()
-    val scope = rememberCoroutineScope()
-    val dragOffsetY = remember { Animatable(0f) }
-    var sheetHeightPx by remember { mutableFloatStateOf(1f) }
-    val enterOffset = remember { Animatable(1f) }
-
-    LaunchedEffect(Unit) {
-        enterOffset.animateTo(
-            targetValue = 0f,
-            animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
-        )
-    }
-
-    val animateDismiss: () -> Unit = {
-        scope.launch {
-            enterOffset.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
-            )
-            onDismiss()
-        }
-    }
-
-    Dialog(
-        onDismissRequest = animateDismiss,
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
-    ) {
-        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
-        SideEffect {
-            dialogWindow?.let { w ->
-                w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
-                w.setDimAmount(0f)
-                w.setWindowAnimations(0)
-            }
-        }
-
-        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
-            val maxSheetHeight = (maxHeight * 0.48f).coerceIn(280.dp, 420.dp)
-
-            // Transparent tap-outside area keeps the canvas completely crisp & bright
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .clickable(
-                        interactionSource = remember { MutableInteractionSource() },
-                        indication = null,
-                        onClick = animateDismiss
-                    )
-            )
-
-            Surface(
-                modifier = Modifier
-                    .align(Alignment.BottomCenter)
-                    .fillMaxWidth()
-                    .heightIn(max = maxSheetHeight)
-                    .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
-                    .graphicsLayer {
-                        translationY = enterOffset.value * sheetHeightPx + dragOffsetY.value
-                    }
-                    .draggable(
-                        orientation = Orientation.Vertical,
-                        state = rememberDraggableState { delta ->
-                            scope.launch {
-                                dragOffsetY.snapTo((dragOffsetY.value + delta).coerceAtLeast(0f))
-                            }
-                        },
-                        onDragStopped = { velocity ->
-                            if (dragOffsetY.value > sheetHeightPx * 0.28f || velocity > 900f) {
-                                animateDismiss()
-                            } else {
-                                scope.launch {
-                                    dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
-                                }
-                            }
-                        }
-                    ),
-                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
-                color = AetherColors.SurfaceElevated,
-                border = BorderStroke(0.5.dp, AetherColors.Hairline),
-                shadowElevation = 20.dp
-            ) {
-                Column(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .navigationBarsPadding()
-                ) {
+            listOf("none" to "None", "black" to "Black", "white" to "White")
+                .forEach { (id, label) ->
+                    val active = selected.equals(id, ignoreCase = true)
                     Box(
                         modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(top = 10.dp, bottom = 6.dp),
+                            .weight(1f)
+                            .clip(RoundedCornerShape(14.dp))
+                            .background(if (active) AetherColors.Accent else AetherColors.SurfaceElevated)
+                            .border(
+                                width = 0.5.dp,
+                                color = if (active) Color.Transparent else AetherColors.Hairline,
+                                shape = RoundedCornerShape(14.dp)
+                            )
+                            .tactileClick(pressedScale = 0.96f) { onSelect(id) }
+                            .padding(vertical = 11.dp),
                         contentAlignment = Alignment.Center
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .width(36.dp)
-                                .height(4.dp)
-                                .clip(CircleShape)
-                                .background(AetherColors.LabelTertiary.copy(alpha = 0.45f))
-                        )
-                    }
-
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
-                    ) {
                         BasicText(
-                            text = "Blend Mode",
-                            style = AetherTypography.NavTitle.copy(
-                                fontSize = 20.sp,
-                                lineHeight = 25.sp,
-                                color = AetherColors.LabelPrimary
+                            text = label,
+                            style = AetherTypography.Caption.copy(
+                                color = if (active) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                                fontWeight = if (active) FontWeight.SemiBold else FontWeight.Normal
                             )
                         )
-                        Box(
-                            modifier = Modifier
-                                .clip(CircleShape)
-                                .background(AetherColors.SurfaceSecondary)
-                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                                .tactileClick(pressedScale = 0.94f, onClick = animateDismiss)
-                                .padding(horizontal = 14.dp, vertical = 6.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            BasicText(
-                                text = "Done",
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.Accent,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            )
-                        }
-                    }
-
-                    HairlineDivider()
-
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 16.dp, vertical = 12.dp),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        BLEND_MODE_GROUPS.forEach { group ->
-                            IosGroupedSection(title = group.title) {
-                                group.modes.forEachIndexed { idx, (id, label) ->
-                                    val isSelected = selected == id
-                                    Row(
-                                        modifier = Modifier
-                                            .fillMaxWidth()
-                                            .clickable(
-                                                interactionSource = remember { MutableInteractionSource() },
-                                                indication = ripple(color = AetherColors.Accent.copy(alpha = 0.14f))
-                                            ) {
-                                                if (!isSelected) {
-                                                    haptics.tick()
-                                                    onSelect(id)
-                                                }
-                                            }
-                                            .padding(horizontal = 16.dp, vertical = 11.dp),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.SpaceBetween
-                                    ) {
-                                        BasicText(
-                                            text = label,
-                                            style = AetherTypography.BodyMedium.copy(
-                                                color = if (isSelected) AetherColors.Accent else AetherColors.LabelPrimary,
-                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
-                                            )
-                                        )
-                                        if (isSelected) {
-                                            AetherIcon(
-                                                imageVector = Icons.Rounded.Check,
-                                                tint = AetherColors.Accent,
-                                                modifier = Modifier.size(18.dp)
-                                            )
-                                        }
-                                    }
-                                    if (idx < group.modes.lastIndex) {
-                                        HairlineDivider(startIndent = true)
-                                    }
-                                }
-                            }
-                        }
-                        Spacer(modifier = Modifier.height(6.dp))
                     }
                 }
-            }
         }
     }
 }
-
 @Composable
 private fun GradientTypeRow(selected: String, onSelect: (String) -> Unit) {
     Row(

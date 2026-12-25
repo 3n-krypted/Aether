@@ -19,6 +19,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
@@ -574,11 +575,51 @@ internal fun BuilderCanvasOverlay(
         val zones = state.preset.touchZones
         val guideX = activeGuideX
         val guideY = activeGuideY
+        val canvasSpec = state.preset.canvas
+        val isTransparentBg = remember(canvasSpec.backgroundColor, canvasSpec.backgroundGradient) {
+            if (canvasSpec.backgroundGradient != null) {
+                false
+            } else {
+                val parsed = dev.aether.feature.widgets.engine.WidgetStyleApplier.parseColorOrNull(canvasSpec.backgroundColor)
+                parsed == null || android.graphics.Color.alpha(parsed) < 20
+            }
+        }
 
         Canvas(modifier = Modifier.fillMaxSize()) {
             val pxW = size.width
             val pxH = size.height
             fun toPx(vx: Float, vy: Float): Offset = Offset(vx * (pxW / vw), vy * (pxH / vh))
+
+            // Always show widget canvas boundary: crisp dashed rounded border when transparent,
+            // faint hairline when filled so cut-off edges stay readable in Widget Studio.
+            val boundaryStrokeW = if (isTransparentBg) 1.dp.toPx() else 0.6.dp.toPx()
+            val halfStroke = boundaryStrokeW * 0.5f
+            val cornerPx = (canvasSpec.cornerRadius * (pxW / vw)).coerceAtLeast(0f)
+            val boundaryStyle = if (isTransparentBg) {
+                Stroke(
+                    width = boundaryStrokeW,
+                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                )
+            } else {
+                Stroke(width = boundaryStrokeW)
+            }
+            drawRoundRect(
+                color = if (isTransparentBg) {
+                    AetherColors.LabelSecondary.copy(alpha = 0.55f)
+                } else {
+                    AetherColors.LabelPrimary.copy(alpha = 0.16f)
+                },
+                topLeft = Offset(halfStroke, halfStroke),
+                size = androidx.compose.ui.geometry.Size(
+                    width = (pxW - boundaryStrokeW).coerceAtLeast(0f),
+                    height = (pxH - boundaryStrokeW).coerceAtLeast(0f)
+                ),
+                cornerRadius = CornerRadius(
+                    x = (cornerPx - halfStroke).coerceAtLeast(0f),
+                    y = (cornerPx - halfStroke).coerceAtLeast(0f)
+                ),
+                style = boundaryStyle
+            )
 
             // Optional Illustrator alignment grid (20-unit spacing + center crosshair)
             if (state.showGrid) {
