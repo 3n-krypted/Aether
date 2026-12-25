@@ -39,6 +39,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                             RemoteViewsDispatcher.invalidate(intArrayOf(widgetId))
                             repo.refreshSlotWidget(slot, widgetId)
                         } else {
+                            RemoteViewsDispatcher.invalidateAllSignatures()
                             repo.refreshAllWidgets()
                         }
                     }

@@ -99,6 +99,7 @@ data class WidgetStyleOverride(
     val textOpacity: Float = 1f,
     val secondaryTextDim: Float = 1f,
     val textShadowPreset: WidgetTextShadowPreset = WidgetTextShadowPreset.DEFAULT,
+    /** Deprecated / unused in Quick Style UI; kept only for legacy JSON compatibility. */
     val textContrast: Float = 1f,
     val letterSpacingDelta: Float = 0f,
     val textCasePreset: WidgetTextCasePreset = WidgetTextCasePreset.DEFAULT,
@@ -119,7 +120,7 @@ data class WidgetStyleOverride(
 
     /** True when at least one visual override can be flattened directly into preset.json layers/canvas. */
     fun hasBakeableVisualOverride(): Boolean =
-        surfacePreset == WidgetSurfacePreset.AMOLED ||
+        surfacePreset != WidgetSurfacePreset.DEFAULT ||
             !surfaceTintHex.isNullOrBlank() ||
             backgroundOpacity < 0.995f ||
             !accentHex.isNullOrBlank() ||
@@ -130,19 +131,18 @@ data class WidgetStyleOverride(
             !textColorHex.isNullOrBlank() ||
             textOpacity < 0.995f ||
             textShadowPreset != WidgetTextShadowPreset.DEFAULT ||
-            abs(letterSpacingDelta) >= 0.002f
+            abs(letterSpacingDelta) >= 0.002f ||
+            textCasePreset != WidgetTextCasePreset.DEFAULT
 
     /** True when any visual style override differs from preset defaults (bakeable or Quick-Style-only). */
     fun hasAnyVisualOverride(): Boolean =
         hasBakeableVisualOverride() ||
-            surfacePreset != WidgetSurfacePreset.DEFAULT ||
-            textCasePreset != WidgetTextCasePreset.DEFAULT ||
             secondaryTextDim < 0.995f ||
-            textContrast !in 0.99f..1.01f
+            use12HourClock != null
 
     /** Clears visual fields that QuickStyleBaker writes into preset.json, preserving layout/tap/procedural effects. */
     fun clearBakedVisuals(): WidgetStyleOverride = copy(
-        surfacePreset = if (surfacePreset == WidgetSurfacePreset.AMOLED) WidgetSurfacePreset.DEFAULT else surfacePreset,
+        surfacePreset = WidgetSurfacePreset.DEFAULT,
         surfaceTintHex = null,
         backgroundOpacity = 1f,
         accentHex = null,
@@ -160,7 +160,8 @@ data class WidgetStyleOverride(
         textColorHex = null,
         textOpacity = 1f,
         textShadowPreset = WidgetTextShadowPreset.DEFAULT,
-        letterSpacingDelta = 0f
+        letterSpacingDelta = 0f,
+        textCasePreset = WidgetTextCasePreset.DEFAULT
     )
 
     /**
@@ -202,7 +203,6 @@ data class WidgetStyleOverride(
             textOpacity >= 0.995f &&
             secondaryTextDim >= 0.995f &&
             textShadowPreset == WidgetTextShadowPreset.DEFAULT &&
-            textContrast in 0.99f..1.01f &&
             abs(letterSpacingDelta) < 0.002f &&
             textCasePreset == WidgetTextCasePreset.DEFAULT &&
             use12HourClock == null &&

@@ -330,7 +330,21 @@ class WidgetRepository(
     suspend fun importBundleFontAsset(
         bundleId: String,
         uri: Uri
-    ): Result<Pair<String, String>> = withContext(Dispatchers.IO) {
+    ): Result<Pair<String, String>> =
+        importBundleFontAssetInternal(bundleId, uri, staged = false)
+            .map { (_, finalRel, cleanName) -> finalRel to cleanName }
+
+    suspend fun stageBundleFontAsset(
+        bundleId: String,
+        uri: Uri
+    ): Result<Triple<String, String, String>> =
+        importBundleFontAssetInternal(bundleId, uri, staged = true)
+
+    private suspend fun importBundleFontAssetInternal(
+        bundleId: String,
+        uri: Uri,
+        staged: Boolean
+    ): Result<Triple<String, String, String>> = withContext(Dispatchers.IO) {
         runCatching {
             val current = bundles.first()
             val target = current.firstOrNull { it.id == bundleId }
@@ -348,8 +362,13 @@ class WidgetRepository(
                 .ifBlank { "font" }
 
             val fontsDir = File(target.bundleDirPath, "fonts").apply { mkdirs() }
-            val fileName = "${safeSlug}_${System.currentTimeMillis()}.$ext"
-            val destFile = File(fontsDir, fileName)
+            val finalFileName = "${safeSlug}_${System.currentTimeMillis()}.$ext"
+            val writeFileName = if (staged) {
+                ".staged_${safeSlug}_${System.nanoTime()}.$ext"
+            } else {
+                finalFileName
+            }
+            val destFile = File(fontsDir, writeFileName)
             val tmpFile = File(fontsDir, "${UUID.randomUUID()}.tmp")
 
             appContext.contentResolver.openInputStream(uri)?.use { input ->
@@ -374,7 +393,7 @@ class WidgetRepository(
                 error("Unsupported font file. Pick a valid .ttf or .otf font.")
             }
 
-            "fonts/$fileName" to cleanName
+            Triple("fonts/$writeFileName", "fonts/$finalFileName", cleanName)
         }
     }
 
@@ -439,6 +458,38 @@ class WidgetRepository(
     suspend fun updateBundlePresetJson(
         bundleId: String,
         rawJson: String
+    ): Result<Pair<WidgetBundleRecord, Int>> =
+        writeBundlePresetJsonInternal(bundleId, rawJson, refreshAfter = true)
+
+    suspend fun updatePresetAndClearLegacyOverride(
+        bundleId: String,
+        rawJson: String
+    ): Result<Pair<WidgetBundleRecord, Int>> = withContext(Dispatchers.IO) {
+        val res = writeBundlePresetJsonInternal(bundleId, rawJson, refreshAfter = false)
+        if (res.isSuccess) {
+            val bundleRecord = res.getOrNull()?.first
+            if (bundleRecord != null) {
+                runCatching {
+                    val legacyFile = File(bundleRecord.bundleDirPath, "style_override.json")
+                    if (legacyFile.exists()) legacyFile.delete()
+                }
+            }
+            val updatedCfg = updateConfig { cfg ->
+                if (bundleId in cfg.styleOverrides) {
+                    cfg.copy(styleOverrides = cfg.styleOverrides - bundleId)
+                } else {
+                    cfg
+                }
+            }
+            refreshAllWidgets(updatedCfg)
+        }
+        res
+    }
+
+    private suspend fun writeBundlePresetJsonInternal(
+        bundleId: String,
+        rawJson: String,
+        refreshAfter: Boolean
     ): Result<Pair<WidgetBundleRecord, Int>> = withContext(Dispatchers.IO) {
         runCatching {
             val candidate = extractWidgetJson(rawJson) ?: rawJson
@@ -453,6 +504,7 @@ class WidgetRepository(
             val toWrite = PresetJson.sanitizeJsonText(candidate)
             writeTextAtomic(presetFile, toWrite)
             presetCache.remove(presetFile.absolutePath)
+            RemoteViewsDispatcher.invalidatePresetCache(presetFile.absolutePath)
 
             val updated = target.copy(
                 name = preset.name.ifBlank { target.name },
@@ -461,7 +513,9 @@ class WidgetRepository(
                 canvasHeight = preset.canvas.height
             )
             updateBundles { list -> list.map { if (it.id == bundleId) updated else it } }
-            refreshAllWidgets()
+            if (refreshAfter) {
+                refreshAllWidgets()
+            }
             updated to report.skippedLayers
         }
     }
@@ -692,18 +746,18 @@ class WidgetRepository(
             }
         }
 
-    private val presetCache = ConcurrentHashMap<String, Pair<Long, WidgetPreset>>()
+    private val presetCache = ConcurrentHashMap<String, Pair<String, WidgetPreset>>()
 
     fun loadPreset(record: WidgetBundleRecord): WidgetPreset? {
         val file = File(record.bundleDirPath, "preset.json")
         if (!file.exists()) return null
-        val mod = file.lastModified()
+        val stamp = "${file.lastModified()}:${file.length()}"
         val key = file.absolutePath
-        presetCache[key]?.let { (cachedMod, cachedPreset) ->
-            if (cachedMod == mod) return cachedPreset
+        presetCache[key]?.let { (cachedStamp, cachedPreset) ->
+            if (cachedStamp == stamp) return cachedPreset
         }
         return runCatching { PresetJson.decode(file.readText(Charsets.UTF_8)) }.getOrNull()?.also {
-            presetCache[key] = mod to it
+            presetCache[key] = stamp to it
         }
     }
 
@@ -729,10 +783,12 @@ class WidgetRepository(
                     val updatedRaw = updateJsonTitleField(raw, trimmed)
                     writeTextAtomic(presetFile, updatedRaw)
                     presetCache.remove(presetFile.absolutePath)
+                    RemoteViewsDispatcher.invalidatePresetCache(presetFile.absolutePath)
                 }
 
                 val updated = target.copy(name = trimmed)
                 updateBundles { list -> list.map { if (it.id == bundleId) updated else it } }
+                refreshAllWidgets()
                 updated
             }
         }

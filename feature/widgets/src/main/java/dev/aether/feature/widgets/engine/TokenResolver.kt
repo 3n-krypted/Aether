@@ -530,22 +530,6 @@ class TokenResolver(context: Context) {
         }
     }
 
-    private fun applyClockPreference(pattern: String, use12HourClock: Boolean?): String {
-        return when (use12HourClock) {
-            true -> pattern
-                .replace("HH", "h")
-                .replace("H", "h")
-                .replace("hh", "h")
-            false -> pattern
-                .replace("hh", "HH")
-                .replace("h", "HH")
-                .replace(" a", "")
-                .replace("a", "")
-                .trim()
-            null -> pattern
-        }
-    }
-
     private fun formatDuration(ms: Long): String {
         if (ms <= 0L) return "0:00"
         val totalSec = ms / 1000L
@@ -584,6 +568,72 @@ class TokenResolver(context: Context) {
             SimpleDateFormat(pattern, Locale.getDefault()).format(date)
         }.getOrElse {
             SimpleDateFormat("HH:mm", Locale.getDefault()).format(date)
+        }
+    }
+
+    companion object {
+        internal fun applyClockPreference(pattern: String, use12HourClock: Boolean?): String {
+            if (use12HourClock == null) return pattern
+            val result = StringBuilder(pattern.length)
+            var i = 0
+            while (i < pattern.length) {
+                val ch = pattern[i]
+                if (ch == '\'') {
+                    // Preserve quoted literal sections verbatim (handling '' escaped quotes).
+                    result.append(ch)
+                    i++
+                    while (i < pattern.length) {
+                        val q = pattern[i]
+                        result.append(q)
+                        i++
+                        if (q == '\'') {
+                            if (i < pattern.length && pattern[i] == '\'') {
+                                result.append(pattern[i])
+                                i++
+                            } else {
+                                break
+                            }
+                        }
+                    }
+                    continue
+                }
+                if (use12HourClock) {
+                    if (ch == 'H' || ch == 'h') {
+                        while (i < pattern.length && pattern[i] == ch) i++
+                        result.append('h')
+                        continue
+                    }
+                } else {
+                    if (ch == 'h') {
+                        while (i < pattern.length && pattern[i] == 'h') i++
+                        result.append("HH")
+                        continue
+                    }
+                    if (ch == 'a') {
+                        var end = i
+                        while (end < pattern.length && pattern[end] == 'a') end++
+                        val prevChar = if (i > 0) pattern[i - 1] else null
+                        val nextChar = if (end < pattern.length) pattern[end] else null
+                        val validBefore = prevChar == null || prevChar.isWhitespace() || prevChar == '\u00A0' ||
+                            prevChar in ":.-/,msS'"
+                        val validAfter = nextChar == null || nextChar.isWhitespace() || nextChar == '\u00A0' ||
+                            nextChar in ":.-/,'"
+                        if (validBefore && validAfter) {
+                            if (result.isNotEmpty() && (result[result.length - 1] == ' ' || result[result.length - 1] == '\u00A0')) {
+                                result.deleteCharAt(result.length - 1)
+                            }
+                            i = end
+                            continue
+                        }
+                        result.append(pattern, i, end)
+                        i = end
+                        continue
+                    }
+                }
+                result.append(ch)
+                i++
+            }
+            return result.toString().replace(Regex("\\s{2,}"), " ").trim()
         }
     }
 }

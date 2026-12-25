@@ -22,10 +22,15 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.ime
+import androidx.compose.foundation.layout.navigationBars
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.union
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -33,10 +38,12 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
@@ -46,6 +53,8 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -56,6 +65,14 @@ import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.tactileClick
 import kotlinx.coroutines.launch
+
+object AetherModalSheetState {
+    var activeSheetCount by mutableIntStateOf(0)
+        internal set
+
+    val isAnySheetOpen: Boolean
+        get() = activeSheetCount > 0
+}
 
 @Composable
 fun IosModalSheet(
@@ -115,6 +132,14 @@ fun IosModalSheet(
 
     if (!visible && !mounted) return
 
+    DisposableEffect(Unit) {
+        AetherModalSheetState.activeSheetCount++
+        onDispose {
+            AetherModalSheetState.activeSheetCount =
+                (AetherModalSheetState.activeSheetCount - 1).coerceAtLeast(0)
+        }
+    }
+
     Dialog(
         onDismissRequest = { if (visible) onDismiss() },
         properties = DialogProperties(
@@ -130,6 +155,24 @@ fun IosModalSheet(
                 w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
                 w.setDimAmount(0f)
                 w.setWindowAnimations(0)
+                val curMode = w.attributes.softInputMode
+                if ((curMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_ADJUST) != WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE) {
+                    val stateBits = curMode and WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE
+                    @Suppress("DEPRECATION")
+                    w.setSoftInputMode(stateBits or WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE)
+                }
+            }
+        }
+
+        val density = LocalDensity.current
+        val keyboardController = LocalSoftwareKeyboardController.current
+        val imeInsets = WindowInsets.ime
+        val bottomInsets = WindowInsets.navigationBars.union(imeInsets)
+        val isImeVisible = imeInsets.getBottom(density) > 0
+
+        LaunchedEffect(visible) {
+            if (!visible && imeInsets.getBottom(density) > 0) {
+                keyboardController?.hide()
             }
         }
 
@@ -156,6 +199,8 @@ fun IosModalSheet(
                 modifier = Modifier
                     .align(Alignment.BottomCenter)
                     .fillMaxWidth()
+                    .statusBarsPadding()
+                    .padding(top = 12.dp)
                     .onSizeChanged { sheetHeightPx = it.height.toFloat() }
                     .draggable(
                         orientation = Orientation.Vertical,
@@ -199,9 +244,12 @@ fun IosModalSheet(
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .navigationBarsPadding()
+                        .windowInsetsPadding(bottomInsets)
                         .padding(horizontal = 20.dp)
-                        .padding(top = 12.dp, bottom = 24.dp)
+                        .padding(
+                            top = if (isImeVisible) 10.dp else 12.dp,
+                            bottom = if (isImeVisible) 12.dp else 24.dp
+                        )
                 ) {
                     Box(
                         modifier = Modifier
@@ -211,7 +259,7 @@ fun IosModalSheet(
                             .clip(CircleShape)
                             .background(AetherColors.LabelTertiary)
                     )
-                    Spacer(modifier = Modifier.height(16.dp))
+                    Spacer(modifier = Modifier.height(if (isImeVisible) 10.dp else 16.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
@@ -236,8 +284,13 @@ fun IosModalSheet(
                             )
                         }
                     }
-                    Spacer(modifier = Modifier.height(18.dp))
-                    content()
+                    Spacer(modifier = Modifier.height(if (isImeVisible) 12.dp else 18.dp))
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .weight(1f, fill = false),
+                        content = content
+                    )
                 }
             }
         }

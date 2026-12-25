@@ -2,6 +2,7 @@ package dev.aether.feature.wallpapers.ui
 
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -145,7 +146,7 @@ fun WallpapersScreen(
     BackHandler(enabled = selectionMode, onBack = exitSelection)
 
     val pickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
+        contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
             scope.launch { repository.importFromUri(uri) }
@@ -154,15 +155,7 @@ fun WallpapersScreen(
 
     val launchImport = {
         pickerLauncher.launch(
-            arrayOf(
-                "video/mp4",
-                "video/webm",
-                "video/quicktime",
-                "video/x-matroska",
-                "image/jpeg",
-                "image/png",
-                "image/webp"
-            )
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageAndVideo)
         )
     }
 

@@ -30,7 +30,9 @@ data class WidgetPreset(
     val canvas: CanvasSpec = CanvasSpec(),
     val layers: List<WidgetLayer> = emptyList(),
     val touchZones: List<TouchZone> = emptyList(),
-    val globals: List<WidgetGlobal> = emptyList()
+    val globals: List<WidgetGlobal> = emptyList(),
+    val clockFormat: String? = null, // "12h" | "24h" | null
+    val defaultTapAction: TouchAction? = null
 )
 
 @Serializable
@@ -141,7 +143,8 @@ data class PathLayer(
     override val locked: Boolean = false,
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
-    override val visibleWhen: String? = null
+    override val visibleWhen: String? = null,
+    val maskMode: String = "none" // "none" | "clip_next" | "clip_all" | "invert_next" | "invert_all"
 ) : WidgetLayer
 
 @Serializable
@@ -462,6 +465,32 @@ object PresetJson {
             }
         }
 
+        val clockFormat = when (val rawClock = rootObj["clockFormat"]) {
+            null, is JsonNull -> null
+            else -> when (primitiveString(rawClock)?.lowercase(Locale.US)) {
+                "12h", "12", "12hr" -> "12h"
+                "24h", "24", "24hr" -> "24h"
+                else -> {
+                    repairs++
+                    null
+                }
+            }
+        }
+
+        val rawDefaultTap = rootObj["defaultTapAction"]
+        val defaultTapAction = if (rawDefaultTap == null || rawDefaultTap is JsonNull) {
+            null
+        } else {
+            val (repairedAction, didRepair) = repairTouchActionElement(rawDefaultTap)
+            if (didRepair) repairs++
+            repairedAction?.let { elem ->
+                runCatching { serializer.decodeFromJsonElement<TouchAction>(elem) }.getOrNull()
+            } ?: run {
+                repairs++
+                null
+            }
+        }
+
         val preset = WidgetPreset(
             schemaVersion = schemaVersion,
             id = id,
@@ -470,7 +499,9 @@ object PresetJson {
             canvas = canvas,
             layers = decodedLayers,
             touchZones = decodedZones,
-            globals = decodedGlobals
+            globals = decodedGlobals,
+            clockFormat = clockFormat,
+            defaultTapAction = defaultTapAction
         )
 
         return PresetDecodeReport(
@@ -942,61 +973,64 @@ object PresetJson {
         }
 
         val rawAction = map["action"]
+        val (repairedAction, actionChanged) = repairTouchActionElement(rawAction)
+        if (repairedAction != null && actionChanged) {
+            map["action"] = repairedAction
+            changed = true
+        }
+
+        return (if (changed) JsonObject(map) else obj) to changed
+    }
+
+    private fun repairTouchActionElement(rawAction: JsonElement?): Pair<JsonElement?, Boolean> {
+        var changed = false
         val actionObj = when (rawAction) {
             is JsonPrimitive -> primitiveString(rawAction)?.let {
                 JsonObject(mapOf("type" to JsonPrimitive(it)))
             }?.also { changed = true }
             is JsonObject -> rawAction
             else -> null
+        } ?: return null to false
+
+        val actMap = actionObj.toMutableMap()
+        var actChanged = false
+        val rawType = primitiveString(actMap["type"])?.lowercase(Locale.US).orEmpty()
+        val mappedType = when (rawType) {
+            "open_app", "launch", "app" -> "launch_app"
+            "open_url", "open_link", "url", "link" -> "open_uri"
+            "play_pause", "play", "pause" -> "media_play_pause"
+            "next", "skip_next" -> "media_next"
+            "prev", "previous", "skip_prev" -> "media_prev"
+            "open_music", "music", "open_player" -> "open_media_app"
+            "vol_up", "volume_up" -> "volume_up"
+            "vol_down", "volume_down" -> "volume_down"
+            else -> rawType
         }
-        if (actionObj != null) {
-            val actMap = actionObj.toMutableMap()
-            var actChanged = false
-            val rawType = primitiveString(actMap["type"])?.lowercase(Locale.US).orEmpty()
-            val mappedType = when (rawType) {
-                "open_app", "launch", "app" -> "launch_app"
-                "open_url", "open_link", "url", "link" -> "open_uri"
-                "play_pause", "play", "pause" -> "media_play_pause"
-                "next", "skip_next" -> "media_next"
-                "prev", "previous", "skip_prev" -> "media_prev"
-                "open_music", "music", "open_player" -> "open_media_app"
-                "vol_up", "volume_up" -> "volume_up"
-                "vol_down", "volume_down" -> "volume_down"
-                else -> rawType
-            }
-            if (mappedType != rawType && mappedType.isNotBlank()) {
-                actMap["type"] = JsonPrimitive(mappedType)
+        if (mappedType != rawType && mappedType.isNotBlank()) {
+            actMap["type"] = JsonPrimitive(mappedType)
+            actChanged = true
+        }
+        if (mappedType == "launch_app" && "packageName" !in actMap) {
+            val alias = actMap["package"] ?: actMap["pkg"] ?: actMap["app"]
+            if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
+                actMap["packageName"] = alias
                 actChanged = true
             }
-            if (mappedType == "launch_app" && "packageName" !in actMap) {
-                val alias = actMap["package"] ?: actMap["pkg"] ?: actMap["app"]
-                if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
-                    actMap["packageName"] = alias
-                    actChanged = true
-                }
-            }
-            if (mappedType == "open_uri" && "uri" !in actMap) {
-                val alias = actMap["url"] ?: actMap["link"]
-                if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
-                    actMap["uri"] = alias
-                    actChanged = true
-                }
-            }
-            if (mappedType == "toggle_state" && "key" !in actMap) {
-                val alias = actMap["state"] ?: actMap["name"] ?: actMap["id"]
-                if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
-                    actMap["key"] = alias
-                    actChanged = true
-                }
-            }
-            if (actChanged) {
-                map["action"] = JsonObject(actMap)
-                changed = true
-            } else if (rawAction is JsonPrimitive) {
-                map["action"] = JsonObject(actMap)
+        }
+        if (mappedType == "open_uri" && "uri" !in actMap) {
+            val alias = actMap["url"] ?: actMap["link"]
+            if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
+                actMap["uri"] = alias
+                actChanged = true
             }
         }
-
-        return (if (changed) JsonObject(map) else obj) to changed
+        if (mappedType == "toggle_state" && "key" !in actMap) {
+            val alias = actMap["state"] ?: actMap["name"] ?: actMap["id"]
+            if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
+                actMap["key"] = alias
+                actChanged = true
+            }
+        }
+        return JsonObject(actMap) to (changed || actChanged)
     }
 }

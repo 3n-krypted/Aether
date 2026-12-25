@@ -12,6 +12,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.graphics.Color
 import dev.aether.feature.widgets.engine.WidgetCanvasRenderer
+import dev.aether.feature.widgets.engine.WidgetStyleApplier
 import dev.aether.feature.widgets.schema.CanvasSpec
 import dev.aether.feature.widgets.schema.GradientSpec
 import dev.aether.feature.widgets.schema.GroupLayer
@@ -65,12 +66,29 @@ internal enum class BuilderAnchor9(
     BOTTOM_RIGHT("↘", 1f, 1f)
 }
 
-private data class BuilderSnapshot(
+internal data class BuilderSnapshot(
     val preset: WidgetPreset,
     val selectedLayerIndex: Int?,
     val selectedChildIndex: Int? = null,
     val hiddenAlphaCache: Map<Int, Float>,
-    val linkedZoneIds: Map<Int, String>
+    val linkedZoneIds: Map<Int, String>,
+    val selectedPath: List<Int>? = selectedLayerIndex?.let { root ->
+        if (selectedChildIndex != null) listOf(root, selectedChildIndex) else listOf(root)
+    },
+    val multiSelectedIndices: Set<Int> = emptySet()
+)
+
+internal data class UngroupTransformWarning(
+    val hasRotation: Boolean,
+    val hasFlipX: Boolean,
+    val hasFlipY: Boolean
+) {
+    val hasLossyTransform: Boolean get() = hasRotation || hasFlipX || hasFlipY
+}
+
+internal data class UngroupResult(
+    val success: Boolean,
+    val warning: UngroupTransformWarning? = null
 )
 
 internal data class LayerStyleClipboard(
@@ -145,14 +163,22 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     var savedPreset: WidgetPreset by mutableStateOf(initialPreset)
         private set
 
-    var selectedLayerIndex: Int? by mutableStateOf(null)
+    var selectedPath: List<Int>? by mutableStateOf(null)
         private set
 
-    var selectedChildIndex: Int? by mutableStateOf(null)
-        private set
+    val selectedLayerIndex: Int?
+        get() = selectedPath?.firstOrNull()
+
+    val selectedChildIndex: Int?
+        get() = selectedPath?.takeIf { it.size >= 2 }?.get(1)
 
     var multiSelectedIndices: Set<Int> by mutableStateOf(emptySet())
         private set
+
+    var isMultiSelectMode: Boolean by mutableStateOf(false)
+        private set
+
+    private var aspectLockOverride: Pair<String, Boolean>? by mutableStateOf(null)
 
     var snapEnabled: Boolean by mutableStateOf(true)
     var showTouchZones: Boolean by mutableStateOf(false)
@@ -185,6 +211,17 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     private var inTransaction: Boolean = false
     private var transactionStartSnapshot: BuilderSnapshot? = null
 
+    internal var onSnapshotCommitted: ((before: BuilderSnapshot, after: BuilderSnapshot) -> Unit)? = null
+
+    internal fun captureSnapshot(): BuilderSnapshot = currentSnapshot()
+
+    internal fun restoreSnapshot(snapshot: BuilderSnapshot) {
+        inTransaction = false
+        transactionStartSnapshot = null
+        applySnapshot(snapshot)
+        historyRevision++
+    }
+
     val isDirty: Boolean
         get() = preset != savedPreset
 
@@ -206,19 +243,22 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         get() = selectedLayerIndex?.let { preset.layers.getOrNull(it) }
 
     val selectedLayer: WidgetLayer?
-        get() {
-            val root = selectedRootLayer ?: return null
-            val childIdx = selectedChildIndex ?: return root
-            return if (root is GroupLayer) root.children.getOrNull(childIdx) ?: root else root
-        }
+        get() = selectedPath?.let { LayerTransformEngine.getLayerAtPath(preset, it) }
 
     val selectedLayerParentOffset: Pair<Float, Float>
+        get() = selectedPath?.let { LayerTransformEngine.parentOffsetForPath(preset, it) } ?: (0f to 0f)
+
+    val activeTransformTarget: TransformTarget
         get() {
-            val root = selectedRootLayer
-            return if (selectedChildIndex != null && root is GroupLayer) {
-                root.x to root.y
-            } else {
-                0f to 0f
+            val validMulti = multiSelectedIndices.filter { idx ->
+                val layer = preset.layers.getOrNull(idx)
+                layer != null && !layer.locked && !isOuterFrameBorderLayer(layer, preset.canvas)
+            }.sorted()
+            return when {
+                validMulti.size >= 2 -> TransformTarget.Multi(validMulti.map { listOf(it) }.toSet())
+                validMulti.size == 1 -> TransformTarget.Single(listOf(validMulti.first()))
+                selectedPath != null -> TransformTarget.Single(selectedPath!!)
+                else -> TransformTarget.AllContent
             }
         }
 
@@ -231,20 +271,26 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         selectedLayerIndex = selectedLayerIndex,
         selectedChildIndex = selectedChildIndex,
         hiddenAlphaCache = hiddenAlphaCache.toMap(),
-        linkedZoneIds = linkedZoneIds.toMap()
+        linkedZoneIds = linkedZoneIds.toMap(),
+        selectedPath = selectedPath,
+        multiSelectedIndices = multiSelectedIndices
     )
 
     private fun applySnapshot(snapshot: BuilderSnapshot) {
         preset = snapshot.preset
-        val validRoot = snapshot.selectedLayerIndex?.takeIf { it in snapshot.preset.layers.indices }
-        selectedLayerIndex = validRoot
-        val rootLayer = validRoot?.let { snapshot.preset.layers.getOrNull(it) }
-        selectedChildIndex = if (rootLayer is GroupLayer) {
-            snapshot.selectedChildIndex?.takeIf { it in rootLayer.children.indices }
-        } else {
-            null
+        val rawPath = snapshot.selectedPath ?: snapshot.selectedLayerIndex?.let { root ->
+            if (snapshot.selectedChildIndex != null) listOf(root, snapshot.selectedChildIndex) else listOf(root)
         }
-        multiSelectedIndices = multiSelectedIndices.filter { it in snapshot.preset.layers.indices }.toSet()
+        selectedPath = LayerTransformEngine.validateOrClampPath(snapshot.preset, rawPath)
+        multiSelectedIndices = snapshot.multiSelectedIndices
+            .filter { idx ->
+                val layer = snapshot.preset.layers.getOrNull(idx)
+                layer != null && !layer.locked && !isOuterFrameBorderLayer(layer, snapshot.preset.canvas)
+            }
+            .toSet()
+        if (multiSelectedIndices.isNotEmpty()) {
+            isMultiSelectMode = true
+        }
         hiddenAlphaCache.clear()
         hiddenAlphaCache.putAll(snapshot.hiddenAlphaCache)
         linkedZoneIds.clear()
@@ -258,6 +304,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         undoStack.addLast(snapshot)
         redoStack.clear()
         historyRevision++
+        onSnapshotCommitted?.invoke(snapshot, currentSnapshot())
     }
 
     private fun commitMutation(inGesture: Boolean = false, mutate: () -> Unit) {
@@ -333,10 +380,41 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         }
     }
 
-    fun replacePresetUndoable(newPreset: WidgetPreset) {
-        commitMutation {
+    fun replacePresetUndoable(newPreset: WidgetPreset, inGesture: Boolean = false) {
+        commitMutation(inGesture = inGesture) {
             preset = newPreset
         }
+    }
+
+    fun replaceFontPathInHistory(fromRel: String, toRel: String) {
+        fun rewrite(stack: ArrayDeque<BuilderSnapshot>) {
+            val items = stack.toList()
+            stack.clear()
+            for (snap in items) {
+                val updated = dev.aether.feature.widgets.engine.QuickStyleBaker.replaceFontPath(snap.preset, fromRel, toRel)
+                stack.addLast(if (updated !== snap.preset) snap.copy(preset = updated) else snap)
+            }
+        }
+        rewrite(undoStack)
+        rewrite(redoStack)
+        transactionStartSnapshot?.let { base ->
+            val updated = dev.aether.feature.widgets.engine.QuickStyleBaker.replaceFontPath(base.preset, fromRel, toRel)
+            if (updated !== base.preset) {
+                transactionStartSnapshot = base.copy(preset = updated)
+            }
+        }
+        val activeUpdated = dev.aether.feature.widgets.engine.QuickStyleBaker.replaceFontPath(preset, fromRel, toRel)
+        if (activeUpdated !== preset) {
+            preset = activeUpdated
+        }
+    }
+
+    fun collectReferencedFontsInHistory(): Set<String> {
+        val out = mutableSetOf<String>()
+        for (snap in undoStack) out.addAll(dev.aether.feature.widgets.engine.QuickStyleBaker.collectReferencedFonts(snap.preset))
+        for (snap in redoStack) out.addAll(dev.aether.feature.widgets.engine.QuickStyleBaker.collectReferencedFonts(snap.preset))
+        transactionStartSnapshot?.let { out.addAll(dev.aether.feature.widgets.engine.QuickStyleBaker.collectReferencedFonts(it.preset)) }
+        return out
     }
 
     fun syncFromExternal(newPreset: WidgetPreset, resetDirty: Boolean = true) {
@@ -344,15 +422,30 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         transactionStartSnapshot = null
         undoStack.clear()
         redoStack.clear()
-        preset = newPreset
-        if (resetDirty) {
-            savedPreset = newPreset
+        val laidOutLayers = LayerTransformEngine.applyGroupLayoutRecursive(newPreset.layers)
+        val laidOutPreset = if (laidOutLayers !== newPreset.layers) {
+            newPreset.copy(layers = laidOutLayers)
+        } else {
+            newPreset
         }
-        selectedLayerIndex = selectedLayerIndex?.takeIf { it in newPreset.layers.indices }
-        selectedChildIndex = null
+        preset = laidOutPreset
+        if (resetDirty) {
+            savedPreset = laidOutPreset
+        }
+        selectedPath = LayerTransformEngine.validateOrClampPath(laidOutPreset, selectedPath)
         multiSelectedIndices = emptySet()
+        isMultiSelectMode = false
+        aspectLockOverride = null
         hiddenAlphaCache.clear()
-        rebuildLinkedZoneIds(newPreset)
+        rebuildLinkedZoneIds(laidOutPreset)
+        val syncedZones = syncAllLinkedZones(laidOutPreset.layers, laidOutPreset.touchZones)
+        if (syncedZones !== laidOutPreset.touchZones) {
+            val withZones = laidOutPreset.copy(touchZones = syncedZones)
+            preset = withZones
+            if (resetDirty) {
+                savedPreset = withZones
+            }
+        }
         historyRevision++
     }
 
@@ -376,20 +469,28 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     }
 
     fun selectLayer(index: Int?) {
-        selectedLayerIndex = if (index != null && index in preset.layers.indices) index else null
-        selectedChildIndex = null
+        selectPath(index?.let(::listOf))
     }
 
-    fun selectGroupChild(groupIndex: Int, childIndex: Int) {
-        val group = preset.layers.getOrNull(groupIndex) as? GroupLayer ?: return
-        if (childIndex !in group.children.indices) return
-        selectedLayerIndex = groupIndex
-        selectedChildIndex = childIndex
+    fun selectPath(path: List<Int>?) {
+        selectedPath = LayerTransformEngine.validatePath(preset, path)
         multiSelectedIndices = emptySet()
     }
 
+    fun selectGroupChild(groupIndex: Int, childIndex: Int) {
+        selectPath(listOf(groupIndex, childIndex))
+    }
+
+    fun updateMultiSelectMode(enabled: Boolean) {
+        isMultiSelectMode = enabled
+        if (!enabled) {
+            multiSelectedIndices = emptySet()
+        }
+    }
+
     fun toggleMultiSelect(index: Int) {
-        if (index !in preset.layers.indices) return
+        val layer = preset.layers.getOrNull(index) ?: return
+        if (layer.locked || isOuterFrameBorderLayer(layer, preset.canvas)) return
         multiSelectedIndices = if (index in multiSelectedIndices) {
             multiSelectedIndices - index
         } else {
@@ -401,8 +502,24 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         multiSelectedIndices = emptySet()
     }
 
+    fun allContentIndices(): Set<Int> = LayerTransformEngine.allContentRootIndices(preset).toSet()
+
+    fun selectAllContent() {
+        val content = allContentIndices()
+        multiSelectedIndices = content
+        if (content.isNotEmpty()) {
+            isMultiSelectMode = true
+            selectedPath = null
+        }
+    }
+
     fun groupSelectedLayers(): Boolean {
-        val indices = multiSelectedIndices.filter { it in preset.layers.indices }.sorted()
+        val indices = multiSelectedIndices
+            .filter { idx ->
+                val layer = preset.layers.getOrNull(idx)
+                layer != null && !layer.locked && !isOuterFrameBorderLayer(layer, preset.canvas)
+            }
+            .sorted()
         if (indices.size < 2) return false
         commitMutation {
             val targets = indices.map { preset.layers[it] }
@@ -410,8 +527,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             val minY = targets.minOf { it.y }
             val maxR = targets.maxOf { it.x + it.width }
             val maxB = targets.maxOf { it.y + it.height }
-            val groupW = max(12f, roundHalf(maxR - minX))
-            val groupH = max(12f, roundHalf(maxB - minY))
+            val groupW = max(2f, roundHalf(maxR - minX))
+            val groupH = max(2f, roundHalf(maxB - minY))
             val relativeChildren = targets.map { child ->
                 withBounds(child, roundHalf(child.x - minX), roundHalf(child.y - minY), child.width, child.height)
             }
@@ -423,52 +540,292 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 height = groupH,
                 children = relativeChildren
             )
+            val indexSet = indices.toSet()
             val insertAt = indices.last() - (indices.size - 1)
-            val remaining = preset.layers.filterIndexed { idx, _ -> idx !in indices }.toMutableList()
+            val remaining = preset.layers.filterIndexed { idx, _ -> idx !in indexSet }.toMutableList()
             val safeInsert = insertAt.coerceIn(0, remaining.size)
             remaining.add(safeInsert, group)
 
+            // Preserve unrelated hiddenAlphaCache & linkedZoneIds entries across the z-order remap.
+            val newHidden = mutableMapOf<Int, Float>()
+            val newLinked = mutableMapOf<Int, String>()
+            for (oldIdx in preset.layers.indices) {
+                if (oldIdx in indexSet) continue
+                val removedBefore = indices.count { it < oldIdx }
+                val afterRemove = oldIdx - removedBefore
+                val newIdx = if (afterRemove >= safeInsert) afterRemove + 1 else afterRemove
+                hiddenAlphaCache[oldIdx]?.let { newHidden[newIdx] = it }
+                linkedZoneIds[oldIdx]?.let { newLinked[newIdx] = it }
+            }
             hiddenAlphaCache.clear()
+            hiddenAlphaCache.putAll(newHidden)
             linkedZoneIds.clear()
-            preset = preset.copy(layers = remaining)
-            rebuildLinkedZoneIds(preset)
+            linkedZoneIds.putAll(newLinked)
+
+            preset = preset.copy(
+                layers = remaining,
+                touchZones = syncAllLinkedZones(remaining, preset.touchZones)
+            )
             multiSelectedIndices = emptySet()
-            selectedLayerIndex = safeInsert
-            selectedChildIndex = null
+            isMultiSelectMode = false
+            selectedPath = listOf(safeInsert)
         }
         return true
     }
 
-    fun ungroupSelectedLayer(): Boolean {
-        val idx = selectedLayerIndex ?: return false
-        val group = preset.layers.getOrNull(idx) as? GroupLayer ?: return false
-        commitMutation {
-            val restored = group.children.map { child ->
-                withBounds(child, roundHalf(group.x + child.x), roundHalf(group.y + child.y), child.width, child.height)
-            }
-            val mutable = preset.layers.toMutableList()
-            mutable.removeAt(idx)
-            mutable.addAll(idx, restored)
+    fun inspectUngroupWarning(path: List<Int>? = selectedPath): UngroupTransformWarning? {
+        if (path.isNullOrEmpty()) return null
+        val group = LayerTransformEngine.getLayerAtPath(preset, path) as? GroupLayer ?: return null
+        val hasRotation = !group.rotation.isNullOrBlank() &&
+            group.rotation.trim() != "0" &&
+            (group.rotation.trim().toFloatOrNull()?.let { abs(it) > 0.01f } ?: true)
+        return UngroupTransformWarning(
+            hasRotation = hasRotation,
+            hasFlipX = group.flipX,
+            hasFlipY = group.flipY
+        )
+    }
 
-            hiddenAlphaCache.clear()
-            linkedZoneIds.clear()
-            preset = preset.copy(layers = mutable)
-            rebuildLinkedZoneIds(preset)
-            selectedChildIndex = null
-            selectedLayerIndex = if (restored.isNotEmpty()) idx else null
-            multiSelectedIndices = emptySet()
+    fun ungroupSelectedLayerWithResult(allowDropLossyTransform: Boolean = true): UngroupResult {
+        val path = selectedPath ?: return UngroupResult(success = false)
+        val group = LayerTransformEngine.getLayerAtPath(preset, path) as? GroupLayer
+            ?: return UngroupResult(success = false)
+        val laidOut = applyGroupLayout(group)
+        val hasRotation = !laidOut.rotation.isNullOrBlank() &&
+            laidOut.rotation.trim() != "0" &&
+            (laidOut.rotation.trim().toFloatOrNull()?.let { abs(it) > 0.01f } ?: true)
+        val warning = UngroupTransformWarning(
+            hasRotation = hasRotation,
+            hasFlipX = laidOut.flipX,
+            hasFlipY = laidOut.flipY
+        )
+        if (!allowDropLossyTransform && warning.hasLossyTransform) {
+            return UngroupResult(success = false, warning = warning)
         }
-        return true
+
+        commitMutation {
+            val restored = laidOut.children.map { child ->
+                propagateGroupPropertiesToChild(laidOut, child)
+            }
+            if (path.size == 1) {
+                val idx = path[0]
+                val mutable = preset.layers.toMutableList()
+                mutable.removeAt(idx)
+                mutable.addAll(idx, restored)
+
+                val delta = restored.size - 1
+                val newHidden = mutableMapOf<Int, Float>()
+                val newLinked = mutableMapOf<Int, String>()
+                hiddenAlphaCache.forEach { (k, v) ->
+                    when {
+                        k < idx -> newHidden[k] = v
+                        k > idx -> newHidden[k + delta] = v
+                    }
+                }
+                linkedZoneIds.forEach { (k, v) ->
+                    when {
+                        k < idx -> newLinked[k] = v
+                        k > idx -> newLinked[k + delta] = v
+                    }
+                }
+                hiddenAlphaCache.clear()
+                hiddenAlphaCache.putAll(newHidden)
+                linkedZoneIds.clear()
+                linkedZoneIds.putAll(newLinked)
+
+                preset = preset.copy(
+                    layers = mutable,
+                    touchZones = syncAllLinkedZones(mutable, preset.touchZones)
+                )
+                selectedPath = if (restored.isNotEmpty()) listOf(idx) else null
+                multiSelectedIndices = emptySet()
+            } else {
+                val parentPath = path.dropLast(1)
+                val childIdx = path.last()
+                var updated = LayerTransformEngine.replaceLayerAtPath(preset, parentPath) { parent ->
+                    if (parent !is GroupLayer) return@replaceLayerAtPath parent
+                    val mutableChildren = parent.children.toMutableList()
+                    if (childIdx !in mutableChildren.indices) return@replaceLayerAtPath parent
+                    mutableChildren.removeAt(childIdx)
+                    mutableChildren.addAll(childIdx, restored)
+                    parent.copy(children = mutableChildren)
+                }
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+                preset = updated.copy(
+                    touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+                )
+                selectedPath = if (restored.isNotEmpty()) parentPath + childIdx else parentPath
+                multiSelectedIndices = emptySet()
+            }
+        }
+        return UngroupResult(success = true, warning = warning.takeIf { it.hasLossyTransform })
+    }
+
+    fun ungroupSelectedLayer(): Boolean = ungroupSelectedLayerWithResult(allowDropLossyTransform = true).success
+
+    private fun propagateGroupPropertiesToChild(group: GroupLayer, child: WidgetLayer): WidgetLayer {
+        val moved = withBounds(
+            layer = child,
+            x = roundHalf(group.x + child.x),
+            y = roundHalf(group.y + child.y),
+            width = child.width,
+            height = child.height
+        )
+        val groupBlend = group.blendMode.trim().takeIf {
+            it.isNotEmpty() && !it.equals("normal", ignoreCase = true)
+        }
+        val groupTint = group.tintColor?.takeIf { it.isNotBlank() }
+        val groupStrokeColor = group.sharedStrokeColor?.takeIf { it.isNotBlank() }
+        val groupStrokeWidth = group.sharedStrokeWidth
+        val combinedAlpha = (layerAlpha(moved) * group.alpha.coerceIn(0f, 1f)).coerceIn(0f, 1f)
+        val combinedVisibleWhen = combineVisibleWhen(group.visibleWhen, moved.visibleWhen)
+        val combinedLocked = moved.locked || group.locked
+
+        return when (moved) {
+            is ShapeLayer -> moved.copy(
+                alpha = combinedAlpha,
+                blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
+                    groupBlend
+                } else {
+                    moved.blendMode
+                },
+                fillColor = if (groupTint != null && WidgetStyleApplier.hasVisibleColor(moved.fillColor)) {
+                    groupTint
+                } else {
+                    moved.fillColor
+                },
+                strokeColor = groupStrokeColor ?: moved.strokeColor,
+                strokeWidth = groupStrokeWidth ?: moved.strokeWidth,
+                visibleWhen = combinedVisibleWhen,
+                locked = combinedLocked
+            )
+            is PathLayer -> moved.copy(
+                alpha = combinedAlpha,
+                blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
+                    groupBlend
+                } else {
+                    moved.blendMode
+                },
+                fillColor = if (groupTint != null && WidgetStyleApplier.hasVisibleColor(moved.fillColor)) {
+                    groupTint
+                } else {
+                    moved.fillColor
+                },
+                strokeColor = groupStrokeColor ?: moved.strokeColor,
+                strokeWidth = groupStrokeWidth ?: moved.strokeWidth,
+                visibleWhen = combinedVisibleWhen,
+                locked = combinedLocked
+            )
+            is TextLayer -> moved.copy(
+                alpha = combinedAlpha,
+                color = if (groupTint != null && WidgetStyleApplier.hasVisibleColor(moved.color)) {
+                    groupTint
+                } else {
+                    moved.color
+                },
+                strokeColor = groupStrokeColor ?: moved.strokeColor,
+                strokeWidth = groupStrokeWidth ?: moved.strokeWidth,
+                visibleWhen = combinedVisibleWhen,
+                locked = combinedLocked
+            )
+            is ImageLayer -> moved.copy(
+                alpha = combinedAlpha,
+                tint = if (groupTint != null && !WidgetStyleApplier.isMediaArtSrc(moved.src)) {
+                    groupTint
+                } else {
+                    moved.tint
+                },
+                visibleWhen = combinedVisibleWhen,
+                locked = combinedLocked
+            )
+            is GroupLayer -> {
+                val tintedChildren = if (groupTint != null) {
+                    applyInheritedGroupTintToDescendants(moved.children, groupTint)
+                } else {
+                    moved.children
+                }
+                moved.copy(
+                    alpha = combinedAlpha,
+                    blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
+                        groupBlend
+                    } else {
+                        moved.blendMode
+                    },
+                    children = tintedChildren,
+                    visibleWhen = combinedVisibleWhen,
+                    locked = combinedLocked
+                )
+            }
+        }
+    }
+
+    // Matches WidgetCanvasRenderer.drawGroup passing outer sharedTintInt as textColorOverride to nested groups.
+    private fun applyInheritedGroupTintToDescendants(
+        children: List<WidgetLayer>,
+        tintHex: String
+    ): List<WidgetLayer> = children.map { child ->
+        when (child) {
+            is TextLayer -> {
+                val hasVisibleFill = WidgetStyleApplier.hasVisibleColor(child.color)
+                val parsed = WidgetStyleApplier.parseColorOrNull(child.color)
+                val isAccent = parsed != null && WidgetStyleApplier.isAccentColor(parsed)
+                val isDarkGlyph = parsed != null && WidgetStyleApplier.colorLuminance(parsed) < 0.16f && !isAccent
+                if (hasVisibleFill && !isAccent && !isDarkGlyph) {
+                    child.copy(color = tintHex)
+                } else if (!hasVisibleFill && child.strokeWidth > 0f && WidgetStyleApplier.hasVisibleColor(child.strokeColor)) {
+                    child.copy(strokeColor = tintHex)
+                } else {
+                    child
+                }
+            }
+            is ImageLayer -> {
+                if (WidgetStyleApplier.isDynamicGlyphImage(child.src)) {
+                    child.copy(tint = tintHex)
+                } else {
+                    child
+                }
+            }
+            is GroupLayer -> child.copy(
+                children = applyInheritedGroupTintToDescendants(child.children, tintHex)
+            )
+            else -> child
+        }
+    }
+
+    private fun combineVisibleWhen(parentRule: String?, childRule: String?): String? {
+        val p = parentRule?.trim()?.takeIf { it.isNotEmpty() }
+        val c = childRule?.trim()?.takeIf { it.isNotEmpty() }
+        if (p == null) return c
+        if (c == null) return p
+        if (p == c) return p
+        val pInner = if (p.startsWith("$") && p.endsWith("$") && p.count { it == '$' } == 2) {
+            p.substring(1, p.length - 1).trim()
+        } else {
+            p
+        }
+        val cInner = if (c.startsWith("$") && c.endsWith("$") && c.count { it == '$' } == 2) {
+            c.substring(1, c.length - 1).trim()
+        } else {
+            c
+        }
+        return if (!pInner.contains('$') && !cInner.contains('$')) {
+            "\$(${pInner}) && (${cInner})\$"
+        } else {
+            p
+        }
     }
 
     fun splitSelectedTextIntoGroup(): Boolean {
-        val rootIdx = selectedLayerIndex ?: return false
+        val path = selectedPath ?: return false
+        if (path.size != 1) return false
+        val rootIdx = path[0]
         val rootLayer = preset.layers.getOrNull(rootIdx) ?: return false
-        if (selectedChildIndex != null || rootLayer !is TextLayer) return false
+        if (rootLayer !is TextLayer) return false
         val parts = smartSplitTextParts(rootLayer.text)
         val nonBlankCount = parts.count { it.isNotBlank() }
         if (nonBlankCount < 2) return false
 
+        var didSplit = false
         commitMutation {
             val fontSize = rootLayer.fontSize.coerceAtLeast(4f)
             val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
@@ -495,9 +852,15 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                         height = h,
                         text = part,
                         align = "center",
+                        alpha = 1f,
                         rotation = null,
                         pivotX = 0.5f,
-                        pivotY = 0.5f
+                        pivotY = 0.5f,
+                        locked = false,
+                        flipX = false,
+                        flipY = false,
+                        visibleWhen = null,
+                        maskMode = "none"
                     )
                 }
                 cursorX += measured
@@ -534,11 +897,15 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             val mutable = preset.layers.toMutableList()
             mutable[rootIdx] = group
-            preset = preset.copy(layers = mutable)
-            selectedLayerIndex = rootIdx
-            selectedChildIndex = 0
+            preset = preset.copy(
+                layers = mutable,
+                touchZones = syncAllLinkedZones(mutable, preset.touchZones)
+            )
+            selectedPath = listOf(rootIdx, 0)
+            multiSelectedIndices = emptySet()
+            didSplit = true
         }
-        return true
+        return didSplit
     }
 
     private fun smartSplitTextParts(raw: String): List<String> {
@@ -640,20 +1007,9 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     fun isOuterFrameBorderLayer(
         layer: WidgetLayer,
         canvas: CanvasSpec = preset.canvas
-    ): Boolean {
-        if (layer !is ShapeLayer) return false
-        if (!layer.shape.equals("rect", ignoreCase = true)) return false
-        val coversCanvas = layer.x <= 4f &&
-            layer.y <= 4f &&
-            layer.width >= canvas.width - 8f &&
-            layer.height >= canvas.height - 8f
-        if (!coversCanvas) return false
-        val fillTransparent = layer.fillGradient == null && (
-            layer.fillColor.isNullOrBlank() ||
-                (WidgetCanvasRenderer.parseColorOrNull(layer.fillColor)?.let { AndroidColor.alpha(it) == 0 } ?: true)
-            )
-        return fillTransparent && !layer.strokeColor.isNullOrBlank()
-    }
+    ): Boolean = layer is ShapeLayer &&
+        layer.maskMode.equals("none", ignoreCase = true) &&
+        WidgetStyleApplier.isOuterFrameBorder(layer, canvas.width, canvas.height)
 
     fun addLayer(kind: BuilderLayerKind) {
         commitMutation {
@@ -739,26 +1095,34 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
 
             val updated = preset.layers + newLayer
             preset = preset.copy(layers = updated)
-            selectedLayerIndex = updated.lastIndex
-            selectedChildIndex = null
+            selectedPath = listOf(updated.lastIndex)
+            multiSelectedIndices = emptySet()
         }
     }
 
     fun moveLayerUp(index: Int = selectedLayerIndex ?: -1) {
-        val childIdx = selectedChildIndex
-        val rootLayer = preset.layers.getOrNull(index)
-        if (index == selectedLayerIndex && childIdx != null && rootLayer is GroupLayer) {
-            if (childIdx !in rootLayer.children.indices || childIdx >= rootLayer.children.lastIndex) return
+        val path = selectedPath
+        if (index == selectedLayerIndex && path != null && path.size >= 2) {
+            val parentPath = path.dropLast(1)
+            val childIdx = path.last()
+            val parent = LayerTransformEngine.getLayerAtPath(preset, parentPath) as? GroupLayer ?: return
+            if (childIdx !in parent.children.indices || childIdx >= parent.children.lastIndex) return
             commitMutation {
                 val target = childIdx + 1
-                val mutableChildren = rootLayer.children.toMutableList()
-                val item = mutableChildren[childIdx]
-                mutableChildren[childIdx] = mutableChildren[target]
-                mutableChildren[target] = item
-                val mutableLayers = preset.layers.toMutableList()
-                mutableLayers[index] = applyGroupLayout(rootLayer.copy(children = mutableChildren))
-                preset = preset.copy(layers = mutableLayers)
-                selectedChildIndex = target
+                var updated = LayerTransformEngine.replaceLayerAtPath(preset, parentPath) { group ->
+                    if (group !is GroupLayer) return@replaceLayerAtPath group
+                    val mutableChildren = group.children.toMutableList()
+                    val item = mutableChildren[childIdx]
+                    mutableChildren[childIdx] = mutableChildren[target]
+                    mutableChildren[target] = item
+                    group.copy(children = mutableChildren)
+                }
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+                preset = updated.copy(
+                    touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+                )
+                selectedPath = parentPath + target
+                multiSelectedIndices = emptySet()
             }
             return
         }
@@ -772,29 +1136,40 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             swapMapEntries(hiddenAlphaCache, index, target)
             swapMapEntries(linkedZoneIds, index, target)
             preset = preset.copy(layers = mutable)
-            if (selectedLayerIndex == index) {
-                selectedLayerIndex = target
-            } else if (selectedLayerIndex == target) {
-                selectedLayerIndex = index
+            selectedPath = selectedPath?.let { current ->
+                when (current.firstOrNull()) {
+                    index -> listOf(target) + current.drop(1)
+                    target -> listOf(index) + current.drop(1)
+                    else -> current
+                }
             }
+            multiSelectedIndices = swapSetIndices(multiSelectedIndices, index, target)
         }
     }
 
     fun moveLayerDown(index: Int = selectedLayerIndex ?: -1) {
-        val childIdx = selectedChildIndex
-        val rootLayer = preset.layers.getOrNull(index)
-        if (index == selectedLayerIndex && childIdx != null && rootLayer is GroupLayer) {
-            if (childIdx !in rootLayer.children.indices || childIdx <= 0) return
+        val path = selectedPath
+        if (index == selectedLayerIndex && path != null && path.size >= 2) {
+            val parentPath = path.dropLast(1)
+            val childIdx = path.last()
+            val parent = LayerTransformEngine.getLayerAtPath(preset, parentPath) as? GroupLayer ?: return
+            if (childIdx !in parent.children.indices || childIdx <= 0) return
             commitMutation {
                 val target = childIdx - 1
-                val mutableChildren = rootLayer.children.toMutableList()
-                val item = mutableChildren[childIdx]
-                mutableChildren[childIdx] = mutableChildren[target]
-                mutableChildren[target] = item
-                val mutableLayers = preset.layers.toMutableList()
-                mutableLayers[index] = applyGroupLayout(rootLayer.copy(children = mutableChildren))
-                preset = preset.copy(layers = mutableLayers)
-                selectedChildIndex = target
+                var updated = LayerTransformEngine.replaceLayerAtPath(preset, parentPath) { group ->
+                    if (group !is GroupLayer) return@replaceLayerAtPath group
+                    val mutableChildren = group.children.toMutableList()
+                    val item = mutableChildren[childIdx]
+                    mutableChildren[childIdx] = mutableChildren[target]
+                    mutableChildren[target] = item
+                    group.copy(children = mutableChildren)
+                }
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+                preset = updated.copy(
+                    touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+                )
+                selectedPath = parentPath + target
+                multiSelectedIndices = emptySet()
             }
             return
         }
@@ -808,55 +1183,58 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             swapMapEntries(hiddenAlphaCache, index, target)
             swapMapEntries(linkedZoneIds, index, target)
             preset = preset.copy(layers = mutable)
-            if (selectedLayerIndex == index) {
-                selectedLayerIndex = target
-            } else if (selectedLayerIndex == target) {
-                selectedLayerIndex = index
+            selectedPath = selectedPath?.let { current ->
+                when (current.firstOrNull()) {
+                    index -> listOf(target) + current.drop(1)
+                    target -> listOf(index) + current.drop(1)
+                    else -> current
+                }
             }
+            multiSelectedIndices = swapSetIndices(multiSelectedIndices, index, target)
         }
     }
 
     fun duplicateSelectedLayer() {
-        val index = selectedLayerIndex ?: return
-        val rootLayer = preset.layers.getOrNull(index) ?: return
-        val childIdx = selectedChildIndex
-        if (childIdx != null && rootLayer is GroupLayer) {
-            val sourceChild = rootLayer.children.getOrNull(childIdx) ?: return
+        val path = selectedPath ?: return
+        if (path.size >= 2) {
+            val parentPath = path.dropLast(1)
+            val childIdx = path.last()
+            val parent = LayerTransformEngine.getLayerAtPath(preset, parentPath) as? GroupLayer ?: return
+            val sourceChild = parent.children.getOrNull(childIdx) ?: return
             commitMutation {
-                val copy = withBounds(sourceChild, roundHalf(sourceChild.x + 8f), roundHalf(sourceChild.y + 8f), sourceChild.width, sourceChild.height).let {
-                    when (it) {
-                        is ShapeLayer -> it.copy(locked = false)
-                        is PathLayer -> it.copy(locked = false)
-                        is TextLayer -> it.copy(locked = false)
-                        is ImageLayer -> it.copy(locked = false)
-                        is GroupLayer -> it.copy(locked = false)
-                    }
-                }
+                val copy = withBounds(
+                    sourceChild,
+                    roundHalf(sourceChild.x + 8f),
+                    roundHalf(sourceChild.y + 8f),
+                    sourceChild.width,
+                    sourceChild.height
+                ).let(::unlockLayer)
                 val insertAt = childIdx + 1
-                val mutableChildren = rootLayer.children.toMutableList()
-                mutableChildren.add(insertAt, copy)
-                val mutableLayers = preset.layers.toMutableList()
-                mutableLayers[index] = rootLayer.copy(children = mutableChildren)
-                preset = preset.copy(layers = mutableLayers)
-                selectedChildIndex = insertAt
+                var updated = LayerTransformEngine.replaceLayerAtPath(preset, parentPath) { group ->
+                    if (group !is GroupLayer) return@replaceLayerAtPath group
+                    val mutableChildren = group.children.toMutableList()
+                    mutableChildren.add(insertAt, copy)
+                    group.copy(children = mutableChildren)
+                }
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+                preset = updated.copy(
+                    touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+                )
+                selectedPath = parentPath + insertAt
+                multiSelectedIndices = emptySet()
             }
             return
         }
-        val source = rootLayer
+        val index = path[0]
+        val source = preset.layers.getOrNull(index) ?: return
         commitMutation {
             val maxX = (preset.canvas.width - source.width).coerceAtLeast(0f)
             val maxY = (preset.canvas.height - source.height).coerceAtLeast(0f)
             val nx = roundHalf((source.x + 12f).coerceIn(0f, maxX))
             val ny = roundHalf((source.y + 12f).coerceIn(0f, maxY))
-            val copy = withBounds(source, nx, ny, source.width, source.height).let {
-                when (it) {
-                    is ShapeLayer -> it.copy(locked = false)
-                    is PathLayer -> it.copy(locked = false)
-                    is TextLayer -> it.copy(locked = false)
-                    is ImageLayer -> it.copy(locked = false)
-                    is GroupLayer -> it.copy(locked = false)
-                }
-            }
+            val copy = withBounds(source, nx, ny, source.width, source.height)
+                .let(::unlockLayer)
+                .let { if (it is GroupLayer) applyGroupLayout(it) else it }
             val insertAt = index + 1
             val mutable = preset.layers.toMutableList()
             mutable.add(insertAt, copy)
@@ -866,25 +1244,28 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             hiddenAlphaCache[index]?.let { hiddenAlphaCache[insertAt] = it }
 
             preset = preset.copy(layers = mutable)
-            selectedLayerIndex = insertAt
+            selectedPath = listOf(insertAt)
+            multiSelectedIndices = emptySet()
         }
     }
 
     fun toggleLayerVisibility(index: Int = selectedLayerIndex ?: -1) {
-        val layer = preset.layers.getOrNull(index) ?: return
-        val childIdx = selectedChildIndex
-        if (index == selectedLayerIndex && childIdx != null && layer is GroupLayer) {
-            val child = layer.children.getOrNull(childIdx) ?: return
+        val path = selectedPath
+        if (index == selectedLayerIndex && path != null && path.size >= 2) {
+            val child = LayerTransformEngine.getLayerAtPath(preset, path) ?: return
             commitMutation {
                 val nextAlpha = if (layerAlpha(child) <= 0.005f) 1f else 0f
-                val updatedChildren = layer.children.toMutableList()
-                updatedChildren[childIdx] = withAlpha(child, nextAlpha)
-                val updatedLayers = preset.layers.toMutableList()
-                updatedLayers[index] = layer.copy(children = updatedChildren)
-                preset = preset.copy(layers = updatedLayers)
+                var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) {
+                    withAlpha(it, nextAlpha)
+                }
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+                preset = updated.copy(
+                    touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+                )
             }
             return
         }
+        val layer = preset.layers.getOrNull(index) ?: return
         commitMutation {
             val currentAlpha = layerAlpha(layer)
             val nextAlpha = if (currentAlpha <= 0.005f) {
@@ -895,61 +1276,93 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 0f
             }
             val updatedLayers = preset.layers.toMutableList()
-            updatedLayers[index] = withAlpha(layer, nextAlpha)
-            preset = preset.copy(layers = updatedLayers)
+            val nextLayer = withAlpha(layer, nextAlpha).let {
+                if (it is GroupLayer) applyGroupLayout(it) else it
+            }
+            updatedLayers[index] = nextLayer
+            preset = preset.copy(
+                layers = updatedLayers,
+                touchZones = syncAllLinkedZones(updatedLayers, preset.touchZones)
+            )
         }
     }
 
     fun toggleLayerLock(index: Int = selectedLayerIndex ?: -1) {
-        val layer = preset.layers.getOrNull(index) ?: return
+        toggleLockAtPath(listOf(index))
+    }
+
+    fun toggleLockAtPath(path: List<Int>) {
+        val layer = LayerTransformEngine.getLayerAtPath(preset, path) ?: return
         commitMutation {
-            val updatedLayers = preset.layers.toMutableList()
-            updatedLayers[index] = when (layer) {
-                is ShapeLayer -> layer.copy(locked = !layer.locked)
-                is PathLayer -> layer.copy(locked = !layer.locked)
-                is TextLayer -> layer.copy(locked = !layer.locked)
-                is ImageLayer -> layer.copy(locked = !layer.locked)
-                is GroupLayer -> layer.copy(locked = !layer.locked)
+            val nextLocked = !layer.locked
+            val updated = LayerTransformEngine.replaceLayerAtPath(preset, path) { target ->
+                setLayerLocked(target, nextLocked)
             }
-            preset = preset.copy(layers = updatedLayers)
+            preset = updated
+            if (path.size == 1 && nextLocked) {
+                multiSelectedIndices = multiSelectedIndices - path[0]
+            }
         }
     }
 
     fun deleteSelectedLayer() {
-        val index = selectedLayerIndex ?: return
-        if (index !in preset.layers.indices) return
-        val childIdx = selectedChildIndex
-        val rootLayer = preset.layers[index]
-        if (childIdx != null && rootLayer is GroupLayer && childIdx in rootLayer.children.indices) {
+        val path = selectedPath ?: return
+        if (path.size >= 2) {
             commitMutation {
-                val mutableChildren = rootLayer.children.toMutableList()
-                mutableChildren.removeAt(childIdx)
-                if (mutableChildren.isEmpty()) {
-                    val removedZoneId = linkedZoneIds.remove(index)
-                    val mutableLayers = preset.layers.toMutableList()
-                    mutableLayers.removeAt(index)
-                    hiddenAlphaCache.remove(index)
-                    shiftIndicesDown(hiddenAlphaCache, index)
-                    shiftIndicesDown(linkedZoneIds, index)
-                    val nextZones = if (removedZoneId != null) {
-                        preset.touchZones.filterNot { it.id == removedZoneId }
-                    } else preset.touchZones
-                    preset = preset.copy(layers = mutableLayers, touchZones = nextZones)
-                    selectedChildIndex = null
-                    selectedLayerIndex = when {
-                        mutableLayers.isEmpty() -> null
-                        index < mutableLayers.size -> index
-                        else -> mutableLayers.lastIndex
+                var currentPreset = preset
+                var removePath = path
+                while (removePath.size >= 2) {
+                    val parentPath = removePath.dropLast(1)
+                    val childIdx = removePath.last()
+                    val parent = LayerTransformEngine.getLayerAtPath(currentPreset, parentPath) as? GroupLayer ?: break
+                    if (childIdx !in parent.children.indices) break
+                    val mutableChildren = parent.children.toMutableList()
+                    mutableChildren.removeAt(childIdx)
+                    if (mutableChildren.isNotEmpty()) {
+                        currentPreset = LayerTransformEngine.replaceLayerAtPath(currentPreset, parentPath) { grp ->
+                            if (grp is GroupLayer) grp.copy(children = mutableChildren) else grp
+                        }
+                        currentPreset = LayerTransformEngine.applyAncestorLayouts(currentPreset, removePath)
+                        preset = currentPreset.copy(
+                            touchZones = syncAllLinkedZones(currentPreset.layers, currentPreset.touchZones)
+                        )
+                        val nextChildIdx = if (childIdx < mutableChildren.size) childIdx else mutableChildren.lastIndex
+                        selectedPath = parentPath + nextChildIdx
+                        multiSelectedIndices = emptySet()
+                        return@commitMutation
                     }
-                } else {
-                    val mutableLayers = preset.layers.toMutableList()
-                    mutableLayers[index] = rootLayer.copy(children = mutableChildren)
-                    preset = preset.copy(layers = mutableLayers)
-                    selectedChildIndex = if (childIdx < mutableChildren.size) childIdx else mutableChildren.lastIndex
+                    // Parent group is now empty; continue removing upwards.
+                    removePath = parentPath
+                }
+
+                // Removing an emptied root group.
+                val rootIdx = removePath[0]
+                if (rootIdx in currentPreset.layers.indices) {
+                    val removedZoneId = linkedZoneIds.remove(rootIdx)
+                    val mutableLayers = currentPreset.layers.toMutableList()
+                    mutableLayers.removeAt(rootIdx)
+                    hiddenAlphaCache.remove(rootIdx)
+                    shiftIndicesDown(hiddenAlphaCache, rootIdx)
+                    shiftIndicesDown(linkedZoneIds, rootIdx)
+                    val nextZones = if (removedZoneId != null) {
+                        currentPreset.touchZones.filterNot { it.id == removedZoneId }
+                    } else {
+                        currentPreset.touchZones
+                    }
+                    preset = currentPreset.copy(layers = mutableLayers, touchZones = nextZones)
+                    multiSelectedIndices = shiftSetIndicesDown(multiSelectedIndices, rootIdx)
+                    aspectLockOverride = null
+                    selectedPath = when {
+                        mutableLayers.isEmpty() -> null
+                        rootIdx < mutableLayers.size -> listOf(rootIdx)
+                        else -> listOf(mutableLayers.lastIndex)
+                    }
                 }
             }
             return
         }
+        val index = path[0]
+        if (index !in preset.layers.indices) return
         commitMutation {
             val removedZoneId = linkedZoneIds.remove(index)
             val mutableLayers = preset.layers.toMutableList()
@@ -966,11 +1379,483 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             }
 
             preset = preset.copy(layers = mutableLayers, touchZones = nextZones)
-            selectedLayerIndex = when {
+            multiSelectedIndices = shiftSetIndicesDown(multiSelectedIndices, index)
+            aspectLockOverride = null
+            selectedPath = when {
                 mutableLayers.isEmpty() -> null
-                index < mutableLayers.size -> index
-                else -> mutableLayers.lastIndex
+                index < mutableLayers.size -> listOf(index)
+                else -> listOf(mutableLayers.lastIndex)
             }
+        }
+    }
+
+    private fun transformTargetKey(target: TransformTarget): String = when (target) {
+        is TransformTarget.Single -> "S:${target.path.joinToString(".")}"
+        is TransformTarget.Multi -> "M:${target.paths.map { it.joinToString(".") }.sorted().joinToString(",")}"
+        TransformTarget.AllContent -> "ALL"
+    }
+
+    fun defaultCornerAspectLocked(target: TransformTarget = activeTransformTarget): Boolean = when (target) {
+        TransformTarget.AllContent -> true
+        is TransformTarget.Multi -> true
+        is TransformTarget.Single -> {
+            val layer = LayerTransformEngine.getLayerAtPath(preset, target.path)
+            layer is GroupLayer || layer is ImageLayer || layer is PathLayer
+        }
+    }
+
+    fun isCornerAspectLocked(target: TransformTarget = activeTransformTarget): Boolean {
+        val key = transformTargetKey(target)
+        val override = aspectLockOverride
+        return if (override != null && override.first == key) {
+            override.second
+        } else {
+            defaultCornerAspectLocked(target)
+        }
+    }
+
+    var cornerAspectLocked: Boolean
+        get() = isCornerAspectLocked(activeTransformTarget)
+        set(value) {
+            setCornerAspectLocked(value, activeTransformTarget)
+        }
+
+    fun setCornerAspectLocked(locked: Boolean, target: TransformTarget = activeTransformTarget) {
+        aspectLockOverride = transformTargetKey(target) to locked
+    }
+
+    fun isPathLinkedToTouchZone(path: List<Int>): Boolean =
+        path.size == 1 && isLayerLinkedToTouchZone(path[0])
+
+    fun duplicateMultiSelected(): Boolean {
+        val indices = multiSelectedIndices
+            .filter { idx ->
+                val layer = preset.layers.getOrNull(idx)
+                layer != null && !layer.locked && !isOuterFrameBorderLayer(layer, preset.canvas)
+            }
+            .sorted()
+        if (indices.isEmpty()) return false
+        commitMutation {
+            val mutable = preset.layers.toMutableList()
+            val borderIndices = LayerTransformEngine.outerFrameBorderIndices(preset)
+            var insertAt = mutable.size
+            while (insertAt > 0 && (insertAt - 1) in borderIndices) {
+                insertAt--
+            }
+            val sourceHidden = indices.associateWith { hiddenAlphaCache[it] }
+            val newSelected = mutableSetOf<Int>()
+            val cw = preset.canvas.width
+            val ch = preset.canvas.height
+            for (idx in indices) {
+                val source = preset.layers[idx]
+                val maxX = (cw - source.width).coerceAtLeast(0f)
+                val maxY = (ch - source.height).coerceAtLeast(0f)
+                val nx = roundHalf((source.x + 12f).coerceIn(0f, maxX))
+                val ny = roundHalf((source.y + 12f).coerceIn(0f, maxY))
+                val copy = withBounds(source, nx, ny, source.width, source.height)
+                    .let(::unlockLayer)
+                    .let { if (it is GroupLayer) applyGroupLayout(it) else it }
+                val newIdx = insertAt++
+                shiftIndicesUp(hiddenAlphaCache, newIdx)
+                shiftIndicesUp(linkedZoneIds, newIdx)
+                mutable.add(newIdx, copy)
+                sourceHidden[idx]?.let { hiddenAlphaCache[newIdx] = it }
+                newSelected.add(newIdx)
+            }
+            preset = preset.copy(
+                layers = mutable,
+                touchZones = syncAllLinkedZones(mutable, preset.touchZones)
+            )
+            multiSelectedIndices = newSelected
+            isMultiSelectMode = newSelected.size >= 2
+            if (newSelected.size == 1) {
+                selectedPath = listOf(newSelected.first())
+            }
+        }
+        return true
+    }
+
+    fun areAllMultiSelectedHidden(): Boolean {
+        val indices = multiSelectedIndices.filter { it in preset.layers.indices }
+        return indices.isNotEmpty() && indices.all { isLayerHidden(it) }
+    }
+
+    fun toggleHideMultiSelected(): Boolean {
+        val indices = multiSelectedIndices
+            .filter { idx ->
+                val layer = preset.layers.getOrNull(idx)
+                layer != null && !layer.locked && !isOuterFrameBorderLayer(layer, preset.canvas)
+            }
+            .sorted()
+        if (indices.isEmpty()) return false
+        val showAll = indices.all { isLayerHidden(it) }
+        commitMutation {
+            val updatedLayers = preset.layers.toMutableList()
+            for (idx in indices) {
+                val layer = updatedLayers[idx]
+                val currentAlpha = layerAlpha(layer)
+                val nextAlpha = if (showAll) {
+                    val restored = hiddenAlphaCache.remove(idx) ?: 1f
+                    if (restored <= 0.05f) 1f else restored
+                } else {
+                    if (currentAlpha > 0.005f) hiddenAlphaCache[idx] = currentAlpha
+                    0f
+                }
+                updatedLayers[idx] = withAlpha(layer, nextAlpha).let {
+                    if (it is GroupLayer) applyGroupLayout(it) else it
+                }
+            }
+            preset = preset.copy(
+                layers = updatedLayers,
+                touchZones = syncAllLinkedZones(updatedLayers, preset.touchZones)
+            )
+        }
+        return true
+    }
+
+    fun deleteMultiSelected(): Boolean {
+        val indices = multiSelectedIndices
+            .filter { idx ->
+                val layer = preset.layers.getOrNull(idx)
+                layer != null && !layer.locked && !isOuterFrameBorderLayer(layer, preset.canvas)
+            }
+            .sortedDescending()
+        if (indices.isEmpty()) return false
+        commitMutation {
+            val mutableLayers = preset.layers.toMutableList()
+            val removedZoneIds = mutableSetOf<String>()
+            for (idx in indices) {
+                linkedZoneIds.remove(idx)?.let(removedZoneIds::add)
+                mutableLayers.removeAt(idx)
+                hiddenAlphaCache.remove(idx)
+                shiftIndicesDown(hiddenAlphaCache, idx)
+                shiftIndicesDown(linkedZoneIds, idx)
+            }
+            val nextZones = if (removedZoneIds.isNotEmpty()) {
+                preset.touchZones.filterNot { it.id in removedZoneIds }
+            } else {
+                preset.touchZones
+            }
+            preset = preset.copy(
+                layers = mutableLayers,
+                touchZones = syncAllLinkedZones(mutableLayers, nextZones)
+            )
+            multiSelectedIndices = emptySet()
+            isMultiSelectMode = false
+            aspectLockOverride = null
+            selectedPath = null
+        }
+        return true
+    }
+
+    data class OuterBorderInfo(
+        val layerIndex: Int,
+        val strokeWidth: Float,
+        val colorHex: String,
+        val opacity: Float
+    )
+
+    fun currentOuterBorderInfo(): OuterBorderInfo? {
+        val borderIdx = LayerTransformEngine.outerFrameBorderIndices(preset).maxOrNull() ?: return null
+        val border = preset.layers.getOrNull(borderIdx) as? ShapeLayer ?: return null
+        val parsed = WidgetStyleApplier.parseColorOrNull(border.strokeColor) ?: return null
+        val opacity = (AndroidColor.alpha(parsed) / 255f).coerceIn(0f, 1f)
+        val opaqueHex = String.format(
+            Locale.US,
+            "#%06X",
+            parsed and 0x00FFFFFF
+        )
+        return OuterBorderInfo(
+            layerIndex = borderIdx,
+            strokeWidth = border.strokeWidth.coerceIn(0f, 4f),
+            colorHex = opaqueHex,
+            opacity = opacity
+        )
+    }
+
+    fun updateCanvasCornerRadius(radius: Float, inGesture: Boolean = false) {
+        val clamped = radius.coerceIn(0f, min(preset.canvas.width, preset.canvas.height) * 0.5f)
+        commitMutation(inGesture = inGesture) {
+            val borderIndices = LayerTransformEngine.outerFrameBorderIndices(preset)
+            val nextCanvas = preset.canvas.copy(cornerRadius = clamped)
+            val nextLayers = if (borderIndices.isEmpty()) {
+                preset.layers
+            } else {
+                preset.layers.mapIndexed { idx, layer ->
+                    if (idx in borderIndices && layer is ShapeLayer) {
+                        val inset = layer.strokeWidth * 0.5f
+                        layer.copy(cornerRadius = (clamped - inset).coerceAtLeast(0f))
+                    } else {
+                        layer
+                    }
+                }
+            }
+            preset = preset.copy(canvas = nextCanvas, layers = nextLayers)
+        }
+    }
+
+    fun updateCanvasBorder(
+        widthDp: Float,
+        colorHex: String?,
+        opacity: Float,
+        inGesture: Boolean = false
+    ) {
+        val strokeW = widthDp.coerceIn(0f, 4f)
+        val clampedOpacity = opacity.coerceIn(0f, 1f)
+        commitMutation(inGesture = inGesture) {
+            val vw = preset.canvas.width.coerceAtLeast(1f)
+            val vh = preset.canvas.height.coerceAtLeast(1f)
+            val borderIndices = LayerTransformEngine.outerFrameBorderIndices(preset).sorted()
+            if (strokeW <= 0.05f || clampedOpacity <= 0.01f || colorHex.isNullOrBlank()) {
+                if (borderIndices.isEmpty()) return@commitMutation
+                val mutable = preset.layers.toMutableList()
+                val removedZoneIds = mutableSetOf<String>()
+                for (idx in borderIndices.asReversed()) {
+                    linkedZoneIds.remove(idx)?.let(removedZoneIds::add)
+                    mutable.removeAt(idx)
+                    hiddenAlphaCache.remove(idx)
+                    shiftIndicesDown(hiddenAlphaCache, idx)
+                    shiftIndicesDown(linkedZoneIds, idx)
+                    multiSelectedIndices = shiftSetIndicesDown(multiSelectedIndices, idx)
+                    selectedPath = selectedPath?.let { cur ->
+                        val root = cur.firstOrNull() ?: return@let null
+                        when {
+                            root == idx -> null
+                            root > idx -> listOf(root - 1) + cur.drop(1)
+                            else -> cur
+                        }
+                    }
+                }
+                val nextZones = if (removedZoneIds.isNotEmpty()) {
+                    preset.touchZones.filterNot { it.id in removedZoneIds }
+                } else {
+                    preset.touchZones
+                }
+                preset = preset.copy(layers = mutable, touchZones = nextZones)
+                return@commitMutation
+            }
+
+            val baseColor = WidgetStyleApplier.parseColorOrNull(colorHex) ?: AndroidColor.parseColor("#E1E0DC")
+            val opaqueBase = AndroidColor.rgb(
+                AndroidColor.red(baseColor),
+                AndroidColor.green(baseColor),
+                AndroidColor.blue(baseColor)
+            )
+            val argb = WidgetStyleApplier.scaleAlpha(opaqueBase, clampedOpacity)
+            val formattedHex = WidgetStyleApplier.formatHexArgb(argb)
+            val inset = strokeW * 0.5f
+            val cornerR = (preset.canvas.cornerRadius - inset).coerceAtLeast(0f)
+
+            val mutable = preset.layers.toMutableList()
+            val primaryIdx = borderIndices.lastOrNull()
+            val removedZoneIds = mutableSetOf<String>()
+            if (primaryIdx != null) {
+                val existing = mutable[primaryIdx] as ShapeLayer
+                mutable[primaryIdx] = existing.copy(
+                    shape = "rect",
+                    x = inset,
+                    y = inset,
+                    width = (vw - strokeW).coerceAtLeast(1f),
+                    height = (vh - strokeW).coerceAtLeast(1f),
+                    cornerRadius = cornerR,
+                    fillColor = null,
+                    fillGradient = null,
+                    strokeColor = formattedHex,
+                    strokeGradient = null,
+                    strokeWidth = strokeW,
+                    alpha = 1f
+                )
+                // Drop stale duplicate outer borders so rendered border & inspector info stay 1:1.
+                for (dupIdx in borderIndices.dropLast(1).asReversed()) {
+                    linkedZoneIds.remove(dupIdx)?.let(removedZoneIds::add)
+                    mutable.removeAt(dupIdx)
+                    hiddenAlphaCache.remove(dupIdx)
+                    shiftIndicesDown(hiddenAlphaCache, dupIdx)
+                    shiftIndicesDown(linkedZoneIds, dupIdx)
+                    multiSelectedIndices = shiftSetIndicesDown(multiSelectedIndices, dupIdx)
+                    selectedPath = selectedPath?.let { cur ->
+                        val root = cur.firstOrNull() ?: return@let null
+                        when {
+                            root == dupIdx -> null
+                            root > dupIdx -> listOf(root - 1) + cur.drop(1)
+                            else -> cur
+                        }
+                    }
+                }
+            } else {
+                mutable.add(
+                    ShapeLayer(
+                        shape = "rect",
+                        x = inset,
+                        y = inset,
+                        width = (vw - strokeW).coerceAtLeast(1f),
+                        height = (vh - strokeW).coerceAtLeast(1f),
+                        cornerRadius = cornerR,
+                        fillColor = null,
+                        strokeColor = formattedHex,
+                        strokeWidth = strokeW,
+                        alpha = 1f
+                    )
+                )
+            }
+            val nextZones = if (removedZoneIds.isNotEmpty()) {
+                preset.touchZones.filterNot { it.id in removedZoneIds }
+            } else {
+                preset.touchZones
+            }
+            preset = preset.copy(layers = mutable, touchZones = nextZones)
+        }
+    }
+
+    fun detectCanvasSurfacePreset(): dev.aether.feature.widgets.model.WidgetSurfacePreset {
+        val targetPreset = dev.aether.feature.widgets.model.WidgetSurfacePreset.entries
+        val backdropIdx = LayerTransformEngine.outerBackdropIndices(preset).firstOrNull()
+        val isTrans = WidgetStyleApplier.isTransparentCanvas(preset)
+        val bgColorRaw: String?
+        val bgGrad: GradientSpec?
+        val isCircleBackdrop: Boolean
+        if (isTrans && backdropIdx != null) {
+            val shape = preset.layers.getOrNull(backdropIdx) as? ShapeLayer
+            bgColorRaw = shape?.fillColor
+            bgGrad = shape?.fillGradient
+            isCircleBackdrop = shape?.shape?.equals("circle", ignoreCase = true) == true
+        } else {
+            bgColorRaw = preset.canvas.backgroundColor
+            bgGrad = preset.canvas.backgroundGradient
+            isCircleBackdrop = false
+        }
+        val parsedBg = WidgetStyleApplier.parseColorOrNull(bgColorRaw)
+        for (opt in targetPreset) {
+            if (opt == dev.aether.feature.widgets.model.WidgetSurfacePreset.DEFAULT) continue
+            if (isCircleBackdrop) {
+                val expectedGrad = WidgetStyleApplier.surfaceGradientForCircle(opt, isInnerDial = false)
+                if (expectedGrad != null && bgGrad == expectedGrad) return opt
+                if (opt == dev.aether.feature.widgets.model.WidgetSurfacePreset.AMOLED &&
+                    bgGrad == null &&
+                    parsedBg == AndroidColor.parseColor("#FF0E0E10")
+                ) return opt
+            } else {
+                val resolved = WidgetStyleApplier.resolveEffectiveCanvasSurface(
+                    presetBgColor = AndroidColor.parseColor("#FF141416"),
+                    presetBgGradient = null,
+                    surfacePreset = opt,
+                    surfaceTint = null,
+                    bgOpacity = 1f
+                ) ?: continue
+                if (resolved.backgroundGradient != null && bgGrad == resolved.backgroundGradient) return opt
+                if (resolved.backgroundGradient == null && bgGrad == null && parsedBg == resolved.backgroundColor) return opt
+            }
+        }
+        return dev.aether.feature.widgets.model.WidgetSurfacePreset.DEFAULT
+    }
+
+    fun applyCanvasSurfacePreset(surfacePreset: dev.aether.feature.widgets.model.WidgetSurfacePreset) {
+        val defaultBg = AndroidColor.parseColor("#FF141416")
+        commitMutation {
+            val isTrans = WidgetStyleApplier.isTransparentCanvas(preset)
+            val backdropIndices = LayerTransformEngine.outerBackdropIndices(preset)
+            val borderIndices = LayerTransformEngine.outerFrameBorderIndices(preset)
+            if (isTrans && backdropIndices.isNotEmpty()) {
+                val mutable = preset.layers.toMutableList()
+                val vw = preset.canvas.width.coerceAtLeast(1f)
+                val vh = preset.canvas.height.coerceAtLeast(1f)
+                var rectRimToAdd: ShapeLayer? = null
+                for (idx in backdropIndices) {
+                    val shape = mutable[idx] as? ShapeLayer ?: continue
+                    if (shape.shape.equals("circle", ignoreCase = true)) {
+                        val isInnerDial = shape.width < vw * 0.94f
+                        mutable[idx] = when (surfacePreset) {
+                            dev.aether.feature.widgets.model.WidgetSurfacePreset.DEFAULT ->
+                                shape.copy(fillColor = "#FF141416", fillGradient = null)
+                            dev.aether.feature.widgets.model.WidgetSurfacePreset.AMOLED ->
+                                shape.copy(fillColor = if (isInnerDial) "#FF000000" else "#FF0E0E10", fillGradient = null)
+                            else -> shape.copy(
+                                fillColor = "#00000000",
+                                fillGradient = WidgetStyleApplier.surfaceGradientForCircle(surfacePreset, isInnerDial)
+                            )
+                        }
+                    } else {
+                        val resolved = WidgetStyleApplier.resolveEffectiveCanvasSurface(
+                            presetBgColor = defaultBg,
+                            presetBgGradient = null,
+                            surfacePreset = surfacePreset,
+                            surfaceTint = null,
+                            bgOpacity = 1f,
+                            suppressDefaultRim = borderIndices.isNotEmpty()
+                        ) ?: continue
+                        mutable[idx] = if (resolved.backgroundGradient != null) {
+                            shape.copy(fillColor = "#00000000", fillGradient = resolved.backgroundGradient)
+                        } else {
+                            shape.copy(
+                                fillColor = WidgetStyleApplier.formatHexArgb(resolved.backgroundColor),
+                                fillGradient = null
+                            )
+                        }
+                        if (borderIndices.isEmpty() && resolved.rimColor != null && rectRimToAdd == null) {
+                            val strokeW = resolved.rimStrokeWidth
+                            val inset = resolved.rimInset
+                            rectRimToAdd = ShapeLayer(
+                                shape = "rect",
+                                x = inset,
+                                y = inset,
+                                width = (vw - strokeW).coerceAtLeast(1f),
+                                height = (vh - strokeW).coerceAtLeast(1f),
+                                cornerRadius = (shape.cornerRadius - inset).coerceAtLeast(0f),
+                                fillColor = null,
+                                strokeColor = WidgetStyleApplier.formatHexArgb(resolved.rimColor),
+                                strokeWidth = strokeW,
+                                alpha = 1f
+                            )
+                        }
+                    }
+                }
+                if (rectRimToAdd != null) {
+                    mutable.add(rectRimToAdd)
+                }
+                preset = preset.copy(layers = mutable)
+                return@commitMutation
+            }
+
+            val resolved = WidgetStyleApplier.resolveEffectiveCanvasSurface(
+                presetBgColor = defaultBg,
+                presetBgGradient = null,
+                surfacePreset = surfacePreset,
+                surfaceTint = null,
+                bgOpacity = 1f,
+                suppressDefaultRim = borderIndices.isNotEmpty()
+            ) ?: return@commitMutation
+            val nextCanvas = if (resolved.backgroundGradient != null) {
+                preset.canvas.copy(
+                    backgroundColor = "#00000000",
+                    backgroundGradient = resolved.backgroundGradient
+                )
+            } else {
+                preset.canvas.copy(
+                    backgroundColor = WidgetStyleApplier.formatHexArgb(resolved.backgroundColor),
+                    backgroundGradient = null
+                )
+            }
+            val nextLayers = if (borderIndices.isEmpty() && resolved.rimColor != null) {
+                val strokeW = resolved.rimStrokeWidth
+                val inset = resolved.rimInset
+                val vw = preset.canvas.width.coerceAtLeast(1f)
+                val vh = preset.canvas.height.coerceAtLeast(1f)
+                preset.layers + ShapeLayer(
+                    shape = "rect",
+                    x = inset,
+                    y = inset,
+                    width = (vw - strokeW).coerceAtLeast(1f),
+                    height = (vh - strokeW).coerceAtLeast(1f),
+                    cornerRadius = (preset.canvas.cornerRadius - inset).coerceAtLeast(0f),
+                    fillColor = null,
+                    strokeColor = WidgetStyleApplier.formatHexArgb(resolved.rimColor),
+                    strokeWidth = strokeW,
+                    alpha = 1f
+                )
+            } else {
+                preset.layers
+            }
+            preset = preset.copy(canvas = nextCanvas, layers = nextLayers)
         }
     }
 
@@ -980,9 +1865,14 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         }
     }
 
-    fun resizeCanvasPreset(canvasPreset: WidgetCanvasPreset) {
+    fun resizeCanvasPreset(
+        canvasPreset: WidgetCanvasPreset,
+        scaleContentToFit: Boolean = false
+    ) {
         commitMutation {
             val oldCanvas = preset.canvas
+            val oldW = oldCanvas.width.coerceAtLeast(1f)
+            val oldH = oldCanvas.height.coerceAtLeast(1f)
             val newW = canvasPreset.width
             val newH = canvasPreset.height
             val newCorner = when (canvasPreset) {
@@ -996,20 +1886,101 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 cornerRadius = newCorner
             )
 
+            val borderIndices = LayerTransformEngine.outerFrameBorderIndices(preset)
+            val backdropIndices = LayerTransformEngine.outerBackdropIndices(preset)
+            val oldCx = oldW * 0.5f
+            val oldCy = oldH * 0.5f
+            val newCx = newW * 0.5f
+            val newCy = newH * 0.5f
+            val fitScale = min(newW / oldW, newH / oldH).coerceIn(0.05f, 4.0f)
+            val centerDx = roundHalf((newW - oldW) * 0.5f)
+            val centerDy = roundHalf((newH - oldH) * 0.5f)
+
             val updatedLayers = preset.layers.mapIndexed { idx, layer ->
-                if (idx == 0 && isOuterFrameBorderLayer(layer, oldCanvas) && layer is ShapeLayer) {
-                    layer.copy(
-                        x = 0.75f,
-                        y = 0.75f,
-                        width = (newW - 1.5f).coerceAtLeast(10f),
-                        height = (newH - 1.5f).coerceAtLeast(10f),
-                        cornerRadius = (newCorner - 0.75f).coerceAtLeast(0f)
-                    )
-                } else {
-                    layer
+                when {
+                    idx in borderIndices && layer is ShapeLayer -> {
+                        val inset = if (layer.strokeWidth > 0f) layer.strokeWidth * 0.5f else 0.75f
+                        layer.copy(
+                            x = inset,
+                            y = inset,
+                            width = (newW - inset * 2f).coerceAtLeast(10f),
+                            height = (newH - inset * 2f).coerceAtLeast(10f),
+                            cornerRadius = (newCorner - inset).coerceAtLeast(0f)
+                        )
+                    }
+                    idx in backdropIndices && layer is ShapeLayer -> {
+                        if (layer.shape.equals("circle", ignoreCase = true)) {
+                            val nextSideW = roundHalf(max(1f, layer.width * fitScale))
+                            val nextSideH = roundHalf(max(1f, layer.height * fitScale))
+                            layer.copy(
+                                x = roundHalf((newW - nextSideW) * 0.5f),
+                                y = roundHalf((newH - nextSideH) * 0.5f),
+                                width = nextSideW,
+                                height = nextSideH,
+                                strokeWidth = if (layer.strokeWidth > 0f) {
+                                    roundHalf((layer.strokeWidth * fitScale).coerceAtLeast(0.5f))
+                                } else {
+                                    0f
+                                }
+                            )
+                        } else {
+                            val nextRadius = when {
+                                abs(layer.cornerRadius - oldCanvas.cornerRadius) <= 2f -> newCorner
+                                layer.cornerRadius <= 0f -> 0f
+                                else -> layer.cornerRadius.coerceIn(0f, min(newW, newH) * 0.5f)
+                            }
+                            layer.copy(
+                                x = 0f,
+                                y = 0f,
+                                width = newW,
+                                height = newH,
+                                cornerRadius = nextRadius
+                            )
+                        }
+                    }
+                    scaleContentToFit && abs(fitScale - 1f) > 0.001f -> {
+                        val nextX = roundHalf(newCx + (layer.x - oldCx) * fitScale)
+                        val nextY = roundHalf(newCy + (layer.y - oldCy) * fitScale)
+                        val minW = LayerTransformEngine.childFloorForScale(
+                            layer.width,
+                            LayerTransformEngine.minDimensionFor(layer, isWidth = true, isChild = false),
+                            fitScale
+                        )
+                        val minH = LayerTransformEngine.childFloorForScale(
+                            layer.height,
+                            LayerTransformEngine.minDimensionFor(layer, isWidth = false, isChild = false),
+                            fitScale
+                        )
+                        val nextW = roundHalf(max(minW, layer.width * fitScale))
+                        val nextH = roundHalf(max(minH, layer.height * fitScale))
+                        LayerTransformEngine.scaleLayerProperties(
+                            layer = layer,
+                            x = nextX,
+                            y = nextY,
+                            width = nextW,
+                            height = nextH,
+                            sx = fitScale,
+                            sy = fitScale,
+                            relayoutAutoStackGroup = true
+                        )
+                    }
+                    abs(centerDx) > 0.001f || abs(centerDy) > 0.001f -> {
+                        withBounds(
+                            layer = layer,
+                            x = roundHalf(layer.x + centerDx),
+                            y = roundHalf(layer.y + centerDy),
+                            width = layer.width,
+                            height = layer.height
+                        )
+                    }
+                    else -> layer
                 }
             }
-            preset = preset.copy(canvas = newCanvas, layers = updatedLayers)
+            preset = preset.copy(
+                canvas = newCanvas,
+                layers = updatedLayers,
+                touchZones = syncAllLinkedZones(updatedLayers, preset.touchZones)
+            )
         }
     }
 
@@ -1017,43 +1988,33 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         inGesture: Boolean = false,
         transform: (WidgetLayer) -> WidgetLayer
     ) {
-        val index = selectedLayerIndex ?: return
-        val currentRoot = preset.layers.getOrNull(index) ?: return
-        val childIdx = selectedChildIndex
-        if (childIdx != null && currentRoot is GroupLayer) {
-            val currentChild = currentRoot.children.getOrNull(childIdx) ?: return
-            commitMutation(inGesture = inGesture) {
-                val nextChild = transform(currentChild)
-                val updatedChildren = currentRoot.children.toMutableList()
-                updatedChildren[childIdx] = nextChild
-                val updatedLayers = preset.layers.toMutableList()
-                updatedLayers[index] = applyGroupLayout(currentRoot.copy(children = updatedChildren))
-                preset = preset.copy(layers = updatedLayers)
-            }
-            return
-        }
+        val path = selectedPath ?: return
+        updateLayerAtPath(path, inGesture = inGesture, transform = transform)
+    }
+
+    fun updateLayerAtPath(
+        path: List<Int>,
+        inGesture: Boolean = false,
+        transform: (WidgetLayer) -> WidgetLayer
+    ) {
+        val currentTarget = LayerTransformEngine.getLayerAtPath(preset, path) ?: return
         commitMutation(inGesture = inGesture) {
-            val next = transform(currentRoot)
-            val updatedLayers = preset.layers.toMutableList()
-            updatedLayers[index] = next
-
-            val boundsChanged = next.x != currentRoot.x ||
-                next.y != currentRoot.y ||
-                next.width != currentRoot.width ||
-                next.height != currentRoot.height
-
-            val nextZones = if (boundsChanged) {
-                syncLinkedZoneBounds(index, next, preset.touchZones)
+            val next = transform(currentTarget)
+            var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) { next }
+            if (path.size >= 2) {
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
             } else {
-                preset.touchZones
+                // Keep hiddenAlphaCache aligned if user explicitly raised root alpha above 0
+                if (layerAlpha(next) > 0.005f) {
+                    hiddenAlphaCache.remove(path[0])
+                }
+                if (next.locked || isOuterFrameBorderLayer(next, preset.canvas)) {
+                    multiSelectedIndices = multiSelectedIndices - path[0]
+                }
             }
-
-            // Keep hiddenAlphaCache aligned if user explicitly raised alpha above 0
-            if (layerAlpha(next) > 0.005f) {
-                hiddenAlphaCache.remove(index)
-            }
-
-            preset = preset.copy(layers = updatedLayers, touchZones = nextZones)
+            preset = updated.copy(
+                touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+            )
         }
     }
 
@@ -1066,63 +2027,57 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         inGesture: Boolean = false,
         childIndex: Int? = null
     ) {
-        val currentRoot = preset.layers.getOrNull(index) ?: return
-        if (childIndex != null && currentRoot is GroupLayer) {
-            val currentChild = currentRoot.children.getOrNull(childIndex) ?: return
-            val isLine = currentChild is ShapeLayer && currentChild.shape.equals("line", ignoreCase = true)
-            val minW = if (currentChild is TextLayer) 4f else 12f
-            val safeW = roundHalf(max(minW, width))
-            val safeH = roundHalf(max(if (isLine) 2f else 12f, height))
-            val safeX = roundHalf(x)
-            val safeY = roundHalf(y)
-            commitMutation(inGesture = inGesture) {
-                val updatedChildren = currentRoot.children.toMutableList()
-                updatedChildren[childIndex] = withBounds(currentChild, safeX, safeY, safeW, safeH)
-                val updatedLayers = preset.layers.toMutableList()
-                updatedLayers[index] = applyGroupLayout(currentRoot.copy(children = updatedChildren))
-                preset = preset.copy(layers = updatedLayers)
-            }
-            return
-        }
-        val isLine = currentRoot is ShapeLayer && currentRoot.shape.equals("line", ignoreCase = true)
-        val minW = if (currentRoot is TextLayer) 4f else 12f
-        val minH = if (isLine) 2f else 12f
+        val path = if (childIndex != null) listOf(index, childIndex) else listOf(index)
+        updateLayerBoundsAtPath(path, x, y, width, height, inGesture = inGesture)
+    }
+
+    fun updateLayerBoundsAtPath(
+        path: List<Int>,
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+        inGesture: Boolean = false
+    ) {
+        val current = LayerTransformEngine.getLayerAtPath(preset, path) ?: return
+        val isChild = path.size >= 2
+        val minW = LayerTransformEngine.minDimensionFor(current, isWidth = true, isChild = isChild)
+        val minH = LayerTransformEngine.minDimensionFor(current, isWidth = false, isChild = isChild)
         val safeW = roundHalf(max(minW, width))
         val safeH = roundHalf(max(minH, height))
         val safeX = roundHalf(x)
         val safeY = roundHalf(y)
 
         commitMutation(inGesture = inGesture) {
-            val next = withBounds(currentRoot, safeX, safeY, safeW, safeH)
-            val updatedLayers = preset.layers.toMutableList()
-            updatedLayers[index] = next
-            val nextZones = syncLinkedZoneBounds(index, next, preset.touchZones)
-            preset = preset.copy(layers = updatedLayers, touchZones = nextZones)
+            var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) {
+                withBounds(current, safeX, safeY, safeW, safeH)
+            }
+            if (isChild) {
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+            }
+            preset = updated.copy(
+                touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+            )
         }
     }
 
     fun applyAnchorToSelectedLayer(anchor: BuilderAnchor9, inset: Float = 0f) {
-        val index = selectedLayerIndex ?: return
-        val layer = preset.layers.getOrNull(index) ?: return
-        val safeInset = inset.coerceAtLeast(0f)
-        val minX = safeInset
-        val minY = safeInset
-        val maxX = max(minX, preset.canvas.width - safeInset - layer.width)
-        val maxY = max(minY, preset.canvas.height - safeInset - layer.height)
-        val targetX = minX + (maxX - minX) * anchor.xFactor
-        val targetY = minY + (maxY - minY) * anchor.yFactor
-        updateLayerBounds(
-            index = index,
-            x = targetX,
-            y = targetY,
-            width = layer.width,
-            height = layer.height
-        )
+        anchorTarget(activeTransformTarget, anchor, inset)
+    }
+
+    fun toggleSelectedLayerLock() {
+        val path = selectedPath ?: return
+        toggleLockAtPath(path)
     }
 
     fun updateSelectedLayerRotation(rotation: String?, inGesture: Boolean = false) {
+        val path = selectedPath ?: return
+        updateLayerRotationAtPath(path, rotation, inGesture = inGesture)
+    }
+
+    fun updateLayerRotationAtPath(path: List<Int>, rotation: String?, inGesture: Boolean = false) {
         val normalized = rotation?.trim()?.takeIf { it.isNotEmpty() }
-        updateSelectedLayer(inGesture = inGesture) { layer ->
+        updateLayerAtPath(path, inGesture = inGesture) { layer ->
             when (layer) {
                 is ShapeLayer -> layer.copy(rotation = normalized)
                 is PathLayer -> layer.copy(rotation = normalized)
@@ -1134,9 +2089,14 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     }
 
     fun updateSelectedLayerPivot(pivotX: Float, pivotY: Float) {
+        val path = selectedPath ?: return
+        updateLayerPivotAtPath(path, pivotX, pivotY)
+    }
+
+    fun updateLayerPivotAtPath(path: List<Int>, pivotX: Float, pivotY: Float) {
         val px = pivotX.coerceIn(0f, 1f)
         val py = pivotY.coerceIn(0f, 1f)
-        updateSelectedLayer { layer ->
+        updateLayerAtPath(path) { layer ->
             when (layer) {
                 is ShapeLayer -> layer.copy(pivotX = px, pivotY = py)
                 is PathLayer -> layer.copy(pivotX = px, pivotY = py)
@@ -1148,7 +2108,12 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     }
 
     fun toggleSelectedLayerFlip(horizontal: Boolean) {
-        updateSelectedLayer { layer ->
+        val path = selectedPath ?: return
+        toggleLayerFlipAtPath(path, horizontal)
+    }
+
+    fun toggleLayerFlipAtPath(path: List<Int>, horizontal: Boolean) {
+        updateLayerAtPath(path) { layer ->
             val x = if (horizontal) !layer.flipX else layer.flipX
             val y = if (horizontal) layer.flipY else !layer.flipY
             when (layer) {
@@ -1157,18 +2122,6 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 is TextLayer -> layer.copy(flipX = x, flipY = y)
                 is ImageLayer -> layer.copy(flipX = x, flipY = y)
                 is GroupLayer -> layer.copy(flipX = x, flipY = y)
-            }
-        }
-    }
-
-    fun toggleSelectedLayerLock() {
-        updateSelectedLayer { layer ->
-            when (layer) {
-                is ShapeLayer -> layer.copy(locked = !layer.locked)
-                is PathLayer -> layer.copy(locked = !layer.locked)
-                is TextLayer -> layer.copy(locked = !layer.locked)
-                is ImageLayer -> layer.copy(locked = !layer.locked)
-                is GroupLayer -> layer.copy(locked = !layer.locked)
             }
         }
     }
@@ -1294,14 +2247,23 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         return "tz_layer_$suffix"
     }
 
-    private fun syncLinkedZoneBounds(
-        layerIndex: Int,
-        layer: WidgetLayer,
+    private fun syncAllLinkedZones(
+        layers: List<WidgetLayer>,
         zones: List<TouchZone>
     ): List<TouchZone> {
-        val zoneId = linkedZoneIds[layerIndex] ?: return zones
-        return zones.map { zone ->
-            if (zone.id == zoneId) {
+        if (linkedZoneIds.isEmpty() || zones.isEmpty()) return zones
+        val layerByZoneId = mutableMapOf<String, WidgetLayer>()
+        linkedZoneIds.forEach { (idx, zoneId) ->
+            layers.getOrNull(idx)?.let { layer ->
+                layerByZoneId[zoneId] = layer
+            }
+        }
+        if (layerByZoneId.isEmpty()) return zones
+        var changed = false
+        val updated = zones.map { zone ->
+            val layer = layerByZoneId[zone.id] ?: return@map zone
+            if (zone.x != layer.x || zone.y != layer.y || zone.width != layer.width || zone.height != layer.height) {
+                changed = true
                 zone.copy(
                     x = layer.x,
                     y = layer.y,
@@ -1312,6 +2274,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 zone
             }
         }
+        return if (changed) updated else zones
     }
 
     fun addShapeLayer(shapeKind: String) {
@@ -1388,8 +2351,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 }
             }
             preset = preset.copy(layers = preset.layers + layer)
-            selectedLayerIndex = preset.layers.lastIndex
-            selectedChildIndex = null
+            selectedPath = listOf(preset.layers.lastIndex)
+            multiSelectedIndices = emptySet()
         }
     }
 
@@ -1424,8 +2387,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             val updated = preset.layers + layer
             preset = preset.copy(layers = updated)
-            selectedLayerIndex = updated.lastIndex
-            selectedChildIndex = null
+            selectedPath = listOf(updated.lastIndex)
+            multiSelectedIndices = emptySet()
         }
     }
 
@@ -1449,51 +2412,32 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 fillColor = "#FFE1E0DC"
             )
             preset = preset.copy(layers = preset.layers + layer)
-            selectedLayerIndex = preset.layers.lastIndex
-            selectedChildIndex = null
+            selectedPath = listOf(preset.layers.lastIndex)
+            multiSelectedIndices = emptySet()
         }
     }
 
-    fun applyGroupLayout(group: GroupLayer): GroupLayer {
-        val mode = group.layoutMode.lowercase(Locale.US)
-        if ((mode != "row" && mode != "column") || group.children.isEmpty()) return group
-        val gap = group.spacing.coerceAtLeast(0f)
-        val crossSize = if (mode == "row") {
-            group.children.maxOf { it.height }.coerceAtLeast(12f)
-        } else {
-            group.children.maxOf { it.width }.coerceAtLeast(12f)
-        }
-        var cursor = 0f
-        val laidOut = group.children.map { child ->
-            val nx: Float
-            val ny: Float
-            if (mode == "row") {
-                nx = roundHalf(cursor)
-                ny = roundHalf(
-                    when (group.alignItems.lowercase(Locale.US)) {
-                        "start" -> 0f
-                        "end" -> (crossSize - child.height).coerceAtLeast(0f)
-                        else -> (crossSize - child.height) * 0.5f
-                    }
-                )
-                cursor += child.width + gap
-            } else {
-                ny = roundHalf(cursor)
-                nx = roundHalf(
-                    when (group.alignItems.lowercase(Locale.US)) {
-                        "start" -> 0f
-                        "end" -> (crossSize - child.width).coerceAtLeast(0f)
-                        else -> (crossSize - child.width) * 0.5f
-                    }
-                )
-                cursor += child.height + gap
+    fun applyGroupLayout(group: GroupLayer): GroupLayer = LayerTransformEngine.applyGroupLayout(group)
+
+    fun fitSelectedGroupBoundsToChildren(): Boolean {
+        val path = selectedPath ?: return false
+        return fitGroupBoundsAtPath(path)
+    }
+
+    fun fitGroupBoundsAtPath(path: List<Int>): Boolean {
+        val group = LayerTransformEngine.getLayerAtPath(preset, path) as? GroupLayer ?: return false
+        val fitted = LayerTransformEngine.fitGroupBoundsToChildren(group)
+        if (fitted === group || fitted == group) return false
+        commitMutation {
+            var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) { fitted }
+            if (path.size >= 2) {
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
             }
-            withBounds(child, nx, ny, child.width, child.height)
+            preset = updated.copy(
+                touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+            )
         }
-        val mainSize = (cursor - gap).coerceAtLeast(12f)
-        val nextW = roundHalf(if (mode == "row") mainSize else crossSize)
-        val nextH = roundHalf(if (mode == "row") crossSize else mainSize)
-        return group.copy(children = laidOut, width = nextW, height = nextH)
+        return true
     }
 
     fun updateSelectedGroupLayout(
@@ -1514,71 +2458,22 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     }
 
     fun alignMultiSelected(mode: String) {
-        val indices = multiSelectedIndices.filter { it in preset.layers.indices }
-        if (indices.size < 2) return
-        commitMutation {
-            val targets = indices.map { preset.layers[it] }
-            val minX = targets.minOf { it.x }
-            val minY = targets.minOf { it.y }
-            val maxR = targets.maxOf { it.x + it.width }
-            val maxB = targets.maxOf { it.y + it.height }
-            val midX = (minX + maxR) * 0.5f
-            val midY = (minY + maxB) * 0.5f
-            val mutable = preset.layers.toMutableList()
-            indices.forEach { idx ->
-                val l = mutable[idx]
-                val nx = when (mode) {
-                    "left" -> minX
-                    "center_h" -> midX - l.width * 0.5f
-                    "right" -> maxR - l.width
-                    else -> l.x
-                }
-                val ny = when (mode) {
-                    "top" -> minY
-                    "center_v" -> midY - l.height * 0.5f
-                    "bottom" -> maxB - l.height
-                    else -> l.y
-                }
-                mutable[idx] = withBounds(l, roundHalf(nx), roundHalf(ny), l.width, l.height)
-            }
-            preset = preset.copy(layers = mutable)
-        }
+        val alignMode = LayerAlignMode.fromKey(mode) ?: return
+        val paths = multiSelectedIndices
+            .filter { it in preset.layers.indices }
+            .map { listOf(it) }
+            .toSet()
+        if (paths.size < 2) return
+        alignTarget(TransformTarget.Multi(paths), alignMode)
     }
 
     fun distributeMultiSelected(horizontal: Boolean) {
-        val indices = multiSelectedIndices.filter { it in preset.layers.indices }
-        if (indices.size < 3) return
-        commitMutation {
-            val sorted = indices.sortedBy { idx ->
-                val l = preset.layers[idx]
-                if (horizontal) l.x else l.y
-            }
-            val first = preset.layers[sorted.first()]
-            val last = preset.layers[sorted.last()]
-            val mutable = preset.layers.toMutableList()
-            if (horizontal) {
-                val totalSpan = (last.x + last.width) - first.x
-                val totalItems = sorted.sumOf { preset.layers[it].width.toDouble() }.toFloat()
-                val gap = (totalSpan - totalItems) / (sorted.size - 1)
-                var cursor = first.x
-                sorted.forEach { idx ->
-                    val l = mutable[idx]
-                    mutable[idx] = withBounds(l, roundHalf(cursor), l.y, l.width, l.height)
-                    cursor += l.width + gap
-                }
-            } else {
-                val totalSpan = (last.y + last.height) - first.y
-                val totalItems = sorted.sumOf { preset.layers[it].height.toDouble() }.toFloat()
-                val gap = (totalSpan - totalItems) / (sorted.size - 1)
-                var cursor = first.y
-                sorted.forEach { idx ->
-                    val l = mutable[idx]
-                    mutable[idx] = withBounds(l, l.x, roundHalf(cursor), l.width, l.height)
-                    cursor += l.height + gap
-                }
-            }
-            preset = preset.copy(layers = mutable)
-        }
+        val paths = multiSelectedIndices
+            .filter { it in preset.layers.indices }
+            .map { listOf(it) }
+            .toSet()
+        if (paths.size < 3) return
+        distributeTarget(TransformTarget.Multi(paths), horizontal)
     }
 
     fun addPresetBlock(kind: BuilderBlockKind) {
@@ -1914,8 +2809,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             }
             val updated = preset.layers + group
             preset = preset.copy(layers = updated)
-            selectedLayerIndex = updated.lastIndex
-            selectedChildIndex = null
+            selectedPath = listOf(updated.lastIndex)
+            multiSelectedIndices = emptySet()
         }
     }
 
@@ -2028,61 +2923,190 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         return true
     }
 
-    fun nudgeSelectedLayer(dx: Float, dy: Float) {
-        updateSelectedLayer { layer ->
-            withBounds(
-                layer,
-                roundHalf(layer.x + dx),
-                roundHalf(layer.y + dy),
-                layer.width,
-                layer.height
+    fun captureTransformBaseline(target: TransformTarget = activeTransformTarget): TransformBaseline? =
+        LayerTransformEngine.captureBaseline(preset, target)
+
+    fun targetBounds(target: TransformTarget = activeTransformTarget): LayerBounds? =
+        LayerTransformEngine.targetBounds(preset, target)
+
+    fun translateTargetFromBaseline(
+        baseline: TransformBaseline,
+        dx: Float,
+        dy: Float,
+        inGesture: Boolean = false
+    ) {
+        commitMutation(inGesture = inGesture) {
+            val next = LayerTransformEngine.translateFromBaseline(baseline, dx, dy)
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
+        }
+    }
+
+    fun scaleTargetFromBaseline(
+        baseline: TransformBaseline,
+        factor: Float,
+        inGesture: Boolean = false,
+        minFactor: Float = 0.2f,
+        maxFactor: Float = 4.0f
+    ) {
+        commitMutation(inGesture = inGesture) {
+            val next = LayerTransformEngine.scaleFromBaseline(
+                baseline = baseline,
+                factor = factor,
+                minFactor = minFactor,
+                maxFactor = maxFactor
+            )
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
+        }
+    }
+
+    fun resizeTargetFromBaseline(
+        baseline: TransformBaseline,
+        newBounds: LayerBounds,
+        aspectLocked: Boolean = true,
+        constrainedAxis: TransformAxis? = null,
+        inGesture: Boolean = false,
+        anchorRatioX: Float = 0f,
+        anchorRatioY: Float = 0f
+    ) {
+        commitMutation(inGesture = inGesture) {
+            val next = LayerTransformEngine.resizeFromBaseline(
+                baseline = baseline,
+                newBounds = newBounds,
+                aspectLocked = aspectLocked,
+                constrainedAxis = constrainedAxis,
+                anchorRatioX = anchorRatioX,
+                anchorRatioY = anchorRatioY
+            )
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
+        }
+    }
+
+    fun rotateTargetFromBaseline(
+        baseline: TransformBaseline,
+        deltaDegrees: Float,
+        snapDegrees: Float? = null,
+        inGesture: Boolean = false
+    ) {
+        commitMutation(inGesture = inGesture) {
+            val next = LayerTransformEngine.rotateFromBaseline(
+                baseline = baseline,
+                deltaDegrees = deltaDegrees,
+                snapDegrees = snapDegrees
+            )
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
+        }
+    }
+
+    fun toggleTargetFlip(
+        target: TransformTarget = activeTransformTarget,
+        horizontal: Boolean
+    ) {
+        if (target is TransformTarget.Single) {
+            toggleLayerFlipAtPath(target.path, horizontal = horizontal)
+            return
+        }
+        val baseline = captureTransformBaseline(target) ?: return
+        val cx = baseline.bounds.x + baseline.bounds.width * 0.5f
+        val cy = baseline.bounds.y + baseline.bounds.height * 0.5f
+        commitMutation {
+            var updatedLayers = preset.layers
+            baseline.paths.forEach { path ->
+                val cur = LayerTransformEngine.getLayerAtPath(preset.copy(layers = updatedLayers), path) ?: return@forEach
+                val nextX = if (horizontal) roundHalf(2f * cx - (cur.x + cur.width)) else cur.x
+                val nextY = if (!horizontal) roundHalf(2f * cy - (cur.y + cur.height)) else cur.y
+                val flipped = when (cur) {
+                    is ShapeLayer -> cur.copy(x = nextX, y = nextY, flipX = if (horizontal) !cur.flipX else cur.flipX, flipY = if (!horizontal) !cur.flipY else cur.flipY)
+                    is PathLayer -> cur.copy(x = nextX, y = nextY, flipX = if (horizontal) !cur.flipX else cur.flipX, flipY = if (!horizontal) !cur.flipY else cur.flipY)
+                    is TextLayer -> cur.copy(x = nextX, y = nextY, flipX = if (horizontal) !cur.flipX else cur.flipX, flipY = if (!horizontal) !cur.flipY else cur.flipY)
+                    is ImageLayer -> cur.copy(x = nextX, y = nextY, flipX = if (horizontal) !cur.flipX else cur.flipX, flipY = if (!horizontal) !cur.flipY else cur.flipY)
+                    is GroupLayer -> cur.copy(x = nextX, y = nextY, flipX = if (horizontal) !cur.flipX else cur.flipX, flipY = if (!horizontal) !cur.flipY else cur.flipY)
+                }
+                updatedLayers = LayerTransformEngine.replaceLayerAtPath(preset.copy(layers = updatedLayers), path) { flipped }.layers
+            }
+            preset = preset.copy(
+                layers = updatedLayers,
+                touchZones = syncAllLinkedZones(updatedLayers, preset.touchZones)
             )
         }
     }
 
-    private fun activeContainerSize(): Pair<Float, Float> {
-        val root = selectedRootLayer
-        return if (selectedChildIndex != null && root is GroupLayer) {
-            root.width.coerceAtLeast(1f) to root.height.coerceAtLeast(1f)
-        } else {
-            preset.canvas.width.coerceAtLeast(1f) to preset.canvas.height.coerceAtLeast(1f)
+    fun alignTarget(
+        target: TransformTarget = activeTransformTarget,
+        mode: LayerAlignMode
+    ) {
+        commitMutation {
+            val next = LayerTransformEngine.align(preset, target, mode)
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
         }
+    }
+
+    fun anchorTarget(
+        target: TransformTarget = activeTransformTarget,
+        anchor: BuilderAnchor9,
+        inset: Float = 0f
+    ) {
+        commitMutation {
+            val next = LayerTransformEngine.anchor(preset, target, anchor, inset = inset)
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
+        }
+    }
+
+    fun fitTargetToCanvas(
+        target: TransformTarget = activeTransformTarget,
+        inset: Float = 0f
+    ) {
+        val container = if (target is TransformTarget.Single && target.path.size >= 2) {
+            LayerTransformEngine.defaultContainerForPath(preset, target.path)
+        } else {
+            LayerTransformEngine.canvasBounds(preset)
+        }
+        commitMutation {
+            val next = LayerTransformEngine.fitToBox(preset, target, container, inset = inset)
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
+        }
+    }
+
+    fun centerTarget(target: TransformTarget = activeTransformTarget) {
+        anchorTarget(target, BuilderAnchor9.CENTER, inset = 0f)
+    }
+
+    fun distributeTarget(
+        target: TransformTarget = activeTransformTarget,
+        horizontal: Boolean
+    ) {
+        commitMutation {
+            val next = LayerTransformEngine.distribute(preset, target, horizontal)
+            preset = next.copy(touchZones = syncAllLinkedZones(next.layers, next.touchZones))
+        }
+    }
+
+    fun nudgeSelectedLayer(dx: Float, dy: Float) {
+        val baseline = captureTransformBaseline(activeTransformTarget) ?: return
+        translateTargetFromBaseline(baseline, dx, dy)
     }
 
     fun fitSelectedLayerToCanvas() {
-        val (cw, ch) = activeContainerSize()
-        updateSelectedLayer { layer -> withBounds(layer, 0f, 0f, cw, ch) }
+        fitTargetToCanvas(activeTransformTarget)
     }
 
     fun centerSelectedLayer() {
-        val (cw, ch) = activeContainerSize()
-        updateSelectedLayer { layer ->
-            withBounds(layer, roundHalf((cw - layer.width) * 0.5f), roundHalf((ch - layer.height) * 0.5f), layer.width, layer.height)
-        }
+        centerTarget(activeTransformTarget)
     }
 
     fun alignSelectedLayerHorizontal(mode: String) {
-        val (cw, _) = activeContainerSize()
-        updateSelectedLayer { layer ->
-            val nx = when (mode) {
-                "left" -> 0f
-                "right" -> (cw - layer.width).coerceAtLeast(0f)
-                else -> (cw - layer.width) * 0.5f
-            }
-            withBounds(layer, roundHalf(nx), layer.y, layer.width, layer.height)
+        val alignMode = when (mode.trim().lowercase(Locale.US)) {
+            "center" -> LayerAlignMode.CENTER_H
+            else -> LayerAlignMode.fromKey(mode) ?: return
         }
+        alignTarget(activeTransformTarget, alignMode)
     }
 
     fun alignSelectedLayerVertical(mode: String) {
-        val (_, ch) = activeContainerSize()
-        updateSelectedLayer { layer ->
-            val ny = when (mode) {
-                "top" -> 0f
-                "bottom" -> (ch - layer.height).coerceAtLeast(0f)
-                else -> (ch - layer.height) * 0.5f
-            }
-            withBounds(layer, layer.x, roundHalf(ny), layer.width, layer.height)
+        val alignMode = when (mode.trim().lowercase(Locale.US)) {
+            "center" -> LayerAlignMode.CENTER_V
+            else -> LayerAlignMode.fromKey(mode) ?: return
         }
+        alignTarget(activeTransformTarget, alignMode)
     }
 
     fun updateSelectedLayerVisibility(visibleWhen: String?) {
@@ -2098,35 +3122,46 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         }
     }
 
+    fun applyScaledLayerToSelected(
+        baseLayer: WidgetLayer,
+        factor: Float,
+        inGesture: Boolean = false
+    ): WidgetLayer? {
+        val path = selectedPath ?: return null
+        if (LayerTransformEngine.getLayerAtPath(preset, path) == null) return null
+        val scaled = LayerTransformEngine.scaleSingleLayerFromBaseline(
+            baseLayer = baseLayer,
+            factor = factor,
+            isChild = path.size >= 2
+        )
+        commitMutation(inGesture = inGesture) {
+            var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) { scaled }
+            if (path.size >= 2) {
+                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+            }
+            preset = updated.copy(
+                touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+            )
+        }
+        return LayerTransformEngine.getLayerAtPath(preset, path) ?: scaled
+    }
+
     private fun withBounds(
         layer: WidgetLayer,
         x: Float,
         y: Float,
         width: Float,
         height: Float
-    ): WidgetLayer = when (layer) {
-        is ShapeLayer -> layer.copy(x = x, y = y, width = width, height = height)
-        is PathLayer -> layer.copy(x = x, y = y, width = width, height = height)
-        is TextLayer -> layer.copy(x = x, y = y, width = width, height = height)
-        is ImageLayer -> layer.copy(x = x, y = y, width = width, height = height)
-        is GroupLayer -> {
-            val sx = if (layer.width > 0.5f) width / layer.width else 1f
-            val sy = if (layer.height > 0.5f) height / layer.height else 1f
-            val scaledChildren = if (abs(sx - 1f) > 0.001f || abs(sy - 1f) > 0.001f) {
-                layer.children.map { child ->
-                    withBounds(
-                        child,
-                        roundHalf(child.x * sx),
-                        roundHalf(child.y * sy),
-                        max(6f, roundHalf(child.width * sx)),
-                        max(6f, roundHalf(child.height * sy))
-                    )
-                }
-            } else {
-                layer.children
-            }
-            layer.copy(x = x, y = y, width = width, height = height, children = scaledChildren)
-        }
+    ): WidgetLayer = LayerTransformEngine.withBounds(layer, x, y, width, height)
+
+    private fun unlockLayer(layer: WidgetLayer): WidgetLayer = setLayerLocked(layer, false)
+
+    private fun setLayerLocked(layer: WidgetLayer, locked: Boolean): WidgetLayer = when (layer) {
+        is ShapeLayer -> layer.copy(locked = locked)
+        is PathLayer -> layer.copy(locked = locked)
+        is TextLayer -> layer.copy(locked = locked)
+        is ImageLayer -> layer.copy(locked = locked)
+        is GroupLayer -> layer.copy(locked = locked)
     }
 
     private fun withAlpha(layer: WidgetLayer, alpha: Float): WidgetLayer {
@@ -2138,6 +3173,25 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             is ImageLayer -> layer.copy(alpha = clamped)
             is GroupLayer -> layer.copy(alpha = clamped)
         }
+    }
+
+    private fun swapSetIndices(indices: Set<Int>, a: Int, b: Int): Set<Int> {
+        if (indices.isEmpty()) return indices
+        return indices.map { idx ->
+            when (idx) {
+                a -> b
+                b -> a
+                else -> idx
+            }
+        }.toSet()
+    }
+
+    private fun shiftSetIndicesDown(indices: Set<Int>, removedIndex: Int): Set<Int> {
+        if (indices.isEmpty()) return indices
+        return indices
+            .filter { it != removedIndex }
+            .map { if (it > removedIndex) it - 1 else it }
+            .toSet()
     }
 
     private fun <V> swapMapEntries(map: MutableMap<Int, V>, a: Int, b: Int) {
@@ -2163,7 +3217,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         shifted.forEach { (k, v) -> map[k] = v }
     }
 
-    private fun roundHalf(value: Float): Float = (value * 2f).roundToInt() / 2f
+    private fun roundHalf(value: Float): Float = LayerTransformEngine.roundHalf(value)
 }
 
 internal fun extractHexAlpha(hex: String?, defaultAlpha: Float = 1f): Float {

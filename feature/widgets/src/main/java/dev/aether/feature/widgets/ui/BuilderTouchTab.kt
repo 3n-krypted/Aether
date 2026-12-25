@@ -24,7 +24,6 @@ import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.Apps
 import androidx.compose.material.icons.rounded.ChevronRight
-import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Link
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.PlayArrow
@@ -32,6 +31,7 @@ import androidx.compose.material.icons.rounded.Refresh
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.ToggleOn
+import androidx.compose.material.icons.rounded.TouchApp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -58,6 +58,7 @@ import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
+import dev.aether.feature.widgets.engine.QuickStyleBaker
 import dev.aether.feature.widgets.schema.LaunchAppAction
 import dev.aether.feature.widgets.schema.MediaNextAction
 import dev.aether.feature.widgets.schema.MediaPlayPauseAction
@@ -67,10 +68,8 @@ import dev.aether.feature.widgets.schema.OpenUriAction
 import dev.aether.feature.widgets.schema.RefreshAction
 import dev.aether.feature.widgets.schema.ToggleStateAction
 import dev.aether.feature.widgets.schema.TouchAction
-import dev.aether.feature.widgets.schema.TouchZone
 import dev.aether.feature.widgets.schema.VolumeDownAction
 import dev.aether.feature.widgets.schema.VolumeUpAction
-import kotlin.math.roundToInt
 
 private enum class TouchActionKind(
     val label: String,
@@ -124,14 +123,15 @@ private fun TouchAction.displayLabel(appLabels: Map<String, String>): String = w
 }
 
 @Composable
-internal fun BuilderTouchTab(
+internal fun InlineLayerTapSection(
     state: WidgetBuilderState,
+    defaultTapAction: TouchAction?,
+    onUseZones: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberAetherHaptics()
 
     val selectedIdx = state.selectedLayerIndex
-    val selectedLayer = state.selectedLayer
     val isEditingChild = state.selectedChildIndex != null
     val selectedRootLayer = state.selectedRootLayer
     val hasSelection = selectedIdx != null && selectedRootLayer != null
@@ -167,49 +167,106 @@ internal fun BuilderTouchTab(
             modifier = Modifier
                 .fillMaxWidth()
                 .animateContentSize(animationSpec = AetherMotion.expressiveSpatialSpring()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            verticalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            // 1. Link toggle card
-            IosGroupedSection {
+            if (defaultTapAction != null) {
+                val targetLabel = when (defaultTapAction) {
+                    is LaunchAppAction -> selectedAppLabels[defaultTapAction.packageName] ?: defaultTapAction.packageName
+                    else -> QuickStyleBaker.touchActionToTapOverride(defaultTapAction).label
+                }
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AetherColors.SelectionTint)
+                        .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.45f), RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    Row(
+                        verticalAlignment = Alignment.Top,
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        AetherIcon(
+                            imageVector = Icons.Rounded.TouchApp,
+                            tint = AetherColors.Accent,
+                            modifier = Modifier.padding(top = 2.dp).size(16.dp)
+                        )
+                        Column(
+                            modifier = Modifier.weight(1f),
+                            verticalArrangement = Arrangement.spacedBy(2.dp)
+                        ) {
+                            BasicText(
+                                text = "Whole-widget tap is active",
+                                style = AetherTypography.BodyMedium.copy(
+                                    color = AetherColors.LabelPrimary,
+                                    fontSize = 13.sp
+                                )
+                            )
+                            BasicText(
+                                text = "Taps open '$targetLabel' instead of per-layer zones.",
+                                style = AetherTypography.Caption.copy(
+                                    color = AetherColors.LabelSecondary,
+                                    fontSize = 11.5.sp
+                                )
+                            )
+                        }
+                    }
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .heightIn(min = 38.dp)
+                            .clip(RoundedCornerShape(100.dp))
+                            .background(AetherColors.Accent)
+                            .tactileClick(pressedScale = 0.96f, onClick = onUseZones)
+                            .padding(horizontal = 14.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "Use Zones",
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.OnAccent,
+                                fontWeight = FontWeight.SemiBold,
+                                fontSize = 12.sp
+                            )
+                        )
+                    }
+                }
+            }
+
+            IosGroupedSection(title = "On Tap") {
                 val subtitle = when {
-                    !hasSelection -> "Select a layer in Layers or on the canvas"
-                    isLinked && isEditingChild -> "Linked to parent group '${selectedLayerName ?: "Group"}'"
-                    isLinked -> "Linked to '${selectedLayerName ?: "Layer"}' · moves with layer"
-                    isEditingChild -> "Off · tap zone attaches to parent group '${selectedLayerName ?: "Group"}'"
-                    else -> "Off · layer is not interactive"
+                    !hasSelection -> "Select a layer first"
+                    isLinked && linkedZone != null -> linkedZone.action.displayLabel(selectedAppLabels)
+                    isEditingChild -> "Off · links to parent '${selectedLayerName ?: "Group"}'"
+                    else -> "Off · not interactive"
                 }
 
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 18.dp, vertical = 15.dp),
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(14.dp)
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
                     Column(
                         modifier = Modifier.weight(1f),
-                        verticalArrangement = Arrangement.spacedBy(3.dp)
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         BasicText(
-                            text = "Link Tap Action to Selected Layer",
+                            text = "Layer Tap Action",
                             style = AetherTypography.BodyMedium.copy(
-                                color = if (hasSelection) {
-                                    AetherColors.LabelPrimary
-                                } else {
-                                    AetherColors.LabelSecondary
-                                }
+                                color = AetherColors.LabelPrimary,
+                                fontSize = 13.5.sp
                             )
                         )
                         BasicText(
                             text = subtitle,
-                            maxLines = 2,
+                            maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
                             style = AetherTypography.Caption.copy(
-                                color = if (isLinked) {
-                                    AetherColors.Green
-                                } else {
-                                    AetherColors.LabelTertiary
-                                }
+                                color = if (isLinked) AetherColors.Green else AetherColors.LabelTertiary,
+                                fontSize = 11.5.sp
                             )
                         )
                     }
@@ -224,19 +281,17 @@ internal fun BuilderTouchTab(
                         }
                     )
                 }
-            }
 
-            // 2. Action picker (shown when selected layer is linked)
-            if (hasSelection && linkedZone != null) {
-                val zone = linkedZone
-                val activeKind = zone.action.toKind()
+                if (hasSelection && linkedZone != null) {
+                    val zone = linkedZone
+                    val activeKind = zone.action.toKind()
 
-                IosGroupedSection(title = "Tap Action") {
+                    HairlineDivider(startIndent = false)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                            .padding(12.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val rows = remember { TouchActionKind.entries.chunked(2) }
                         rows.forEach { rowKinds ->
@@ -291,7 +346,6 @@ internal fun BuilderTouchTab(
                             }
                         }
 
-                        // Action-specific configuration detail
                         when (val current = zone.action) {
                             is LaunchAppAction -> {
                                 val resolvedLabel = selectedAppLabels[current.packageName]
@@ -346,38 +400,6 @@ internal fun BuilderTouchTab(
 
                             else -> Unit
                         }
-                    }
-                }
-            }
-
-            // 3. All touch zones list
-            IosGroupedSection(title = "All Touch Zones") {
-                val zones = state.preset.touchZones
-                if (zones.isEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 20.dp),
-                        contentAlignment = Alignment.CenterStart
-                    ) {
-                        BasicText(
-                            text = "No touch zones configured",
-                            style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary)
-                        )
-                    }
-                } else {
-                    zones.forEachIndexed { index, zone ->
-                        if (index > 0) {
-                            HairlineDivider(startIndent = true)
-                        }
-                        TouchZoneRow(
-                            zone = zone,
-                            appLabels = selectedAppLabels,
-                            onDelete = {
-                                haptics.tick()
-                                state.removeTouchZone(zone.id)
-                            }
-                        )
                     }
                 }
             }
@@ -599,63 +621,4 @@ private fun InlineParameterEditor(
     }
 }
 
-@Composable
-private fun TouchZoneRow(
-    zone: TouchZone,
-    appLabels: Map<String, String>,
-    onDelete: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .padding(start = 18.dp, end = 8.dp, top = 11.dp, bottom = 11.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(12.dp)
-    ) {
-        Box(
-            modifier = Modifier
-                .size(7.dp)
-                .clip(CircleShape)
-                .background(AetherColors.Green)
-        )
 
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            BasicText(
-                text = zone.action.displayLabel(appLabels),
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.BodyMedium.copy(
-                    color = AetherColors.LabelPrimary,
-                    fontSize = 14.sp
-                )
-            )
-            BasicText(
-                text = "X ${zone.x.roundToInt()} · Y ${zone.y.roundToInt()} · ${zone.width.roundToInt()}×${zone.height.roundToInt()}",
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.Mono.copy(
-                    color = AetherColors.LabelTertiary,
-                    fontSize = 11.sp
-                )
-            )
-        }
-
-        Box(
-            modifier = Modifier
-                .size(44.dp)
-                .clip(CircleShape)
-                .tactileClick(pressedScale = 0.9f, onClick = onDelete),
-            contentAlignment = Alignment.Center
-        ) {
-            AetherIcon(
-                imageVector = Icons.Rounded.DeleteOutline,
-                tint = AetherColors.Red,
-                contentDescription = "Remove touch zone",
-                modifier = Modifier.size(19.dp)
-            )
-        }
-    }
-}

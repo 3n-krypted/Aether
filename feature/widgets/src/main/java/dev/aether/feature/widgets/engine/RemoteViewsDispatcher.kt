@@ -43,12 +43,14 @@ import dev.aether.feature.widgets.schema.OpenUriAction
 import dev.aether.feature.widgets.schema.PresetJson
 import dev.aether.feature.widgets.schema.RefreshAction
 import dev.aether.feature.widgets.schema.ToggleStateAction
+import dev.aether.feature.widgets.schema.TouchAction
 import dev.aether.feature.widgets.schema.TouchZone
 import dev.aether.feature.widgets.schema.VolumeDownAction
 import dev.aether.feature.widgets.schema.VolumeUpAction
 import dev.aether.feature.widgets.schema.WidgetPreset
 import java.io.File
 import java.io.FileOutputStream
+import java.util.Locale
 import kotlin.math.sqrt
 
 class RemoteViewsDispatcher(
@@ -336,7 +338,13 @@ class RemoteViewsDispatcher(
         targetW: Int,
         targetH: Int
     ) {
-        val overridePi = buildTapOverridePendingIntent(styleOverride, appWidgetId, slot)
+        val overridePi = when (resolveTapSource(styleOverride, preset)) {
+            EffectiveTapSource.LEGACY_OVERRIDE -> buildTapOverridePendingIntent(styleOverride, appWidgetId, slot)
+            EffectiveTapSource.PRESET_DEFAULT -> preset.defaultTapAction?.let { action ->
+                buildPendingIntentForAction(action, appWidgetId, slot, (appWidgetId * 41) + 1200)
+            }
+            EffectiveTapSource.TOUCH_ZONES -> null
+        }
         if (overridePi != null) {
             for (row in 0 until GRID_ROWS) {
                 for (col in 0 until GRID_COLS) {
@@ -346,32 +354,15 @@ class RemoteViewsDispatcher(
             return
         }
 
-        val virtualW = preset.canvas.width.coerceAtLeast(1f)
-        val virtualH = preset.canvas.height.coerceAtLeast(1f)
-        val outW = targetW.coerceIn(64, WidgetCanvasRenderer.MAX_RENDER_DIM_PX).toFloat()
-        val outH = targetH.coerceIn(64, WidgetCanvasRenderer.MAX_RENDER_DIM_PX).toFloat()
-
-        // Match WidgetCanvasRenderer.render(fillTargetBounds = true) placement geometry
-        val uniformScale = min(outW / virtualW, outH / virtualH)
-        val freeformScalable = WidgetCanvasRenderer.isFreeformScalable(preset, styleOverride)
-        val maxScale = if (freeformScalable) {
-            WidgetCanvasRenderer.MAX_FREEFORM_SCALE
-        } else {
-            WidgetCanvasRenderer.MAX_FRAMED_SCALE
-        }
-        val contentScale = styleOverride.contentScale.coerceIn(WidgetCanvasRenderer.MIN_SCALE, maxScale)
-        val boxScale = if (freeformScalable) {
-            (uniformScale * contentScale).coerceAtLeast(0.01f)
-        } else {
-            (uniformScale * min(contentScale, 1f)).coerceAtLeast(0.01f)
-        }
-        val innerZoom = if (!freeformScalable && contentScale > 1.001f) contentScale else 1f
-        val drawnW = virtualW * boxScale
-        val drawnH = virtualH * boxScale
-        val freeW = if (freeformScalable) (outW - drawnW) else (outW - drawnW).coerceAtLeast(0f)
-        val freeH = if (freeformScalable) (outH - drawnH) else (outH - drawnH).coerceAtLeast(0f)
-        val drawLeft = freeW * styleOverride.anchor.xFactor + styleOverride.offsetX.coerceIn(-0.35f, 0.35f) * outW
-        val drawTop = freeH * styleOverride.anchor.yFactor + styleOverride.offsetY.coerceIn(-0.35f, 0.35f) * outH
+        val transform = WidgetRenderTransform.compute(
+            preset = preset,
+            targetWidthPx = targetW,
+            targetHeightPx = targetH,
+            styleOverride = styleOverride,
+            fillTargetBounds = true
+        )
+        val outW = transform.outWidth.toFloat()
+        val outH = transform.outHeight.toFloat()
 
         for (row in 0 until GRID_ROWS) {
             for (col in 0 until GRID_COLS) {
@@ -381,15 +372,11 @@ class RemoteViewsDispatcher(
                 val cellPxT = (row / GRID_ROWS.toFloat()) * outH
                 val cellPxB = ((row + 1) / GRID_ROWS.toFloat()) * outH
 
-                val rawL = (cellPxL - drawLeft) / boxScale
-                val rawR = (cellPxR - drawLeft) / boxScale
-                val rawT = (cellPxT - drawTop) / boxScale
-                val rawB = (cellPxB - drawTop) / boxScale
-
-                val vLeft = if (innerZoom > 1.001f) (rawL - virtualW * 0.5f) / innerZoom + virtualW * 0.5f else rawL
-                val vRight = if (innerZoom > 1.001f) (rawR - virtualW * 0.5f) / innerZoom + virtualW * 0.5f else rawR
-                val vTop = if (innerZoom > 1.001f) (rawT - virtualH * 0.5f) / innerZoom + virtualH * 0.5f else rawT
-                val vBottom = if (innerZoom > 1.001f) (rawB - virtualH * 0.5f) / innerZoom + virtualH * 0.5f else rawB
+                val vRect = transform.outputRectToVirtual(cellPxL, cellPxT, cellPxR, cellPxB)
+                val vLeft = vRect.left
+                val vRight = vRect.right
+                val vTop = vRect.top
+                val vBottom = vRect.bottom
                 val cellArea = ((vRight - vLeft) * (vBottom - vTop)).coerceAtLeast(1f)
 
                 val zone = pickBestTouchZoneForCell(
@@ -494,11 +481,22 @@ class RemoteViewsDispatcher(
         appWidgetId: Int,
         slot: WidgetSlot,
         cellIndex: Int
+    ): PendingIntent? = buildPendingIntentForAction(
+        action = zone.action,
+        appWidgetId = appWidgetId,
+        slot = slot,
+        requestCode = (appWidgetId * 37) + cellIndex
+    )
+
+    private fun buildPendingIntentForAction(
+        action: TouchAction,
+        appWidgetId: Int,
+        slot: WidgetSlot,
+        requestCode: Int
     ): PendingIntent? {
-        val requestCode = (appWidgetId * 37) + cellIndex
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
-        return when (val action = zone.action) {
+        return when (action) {
             is LaunchAppAction -> launchActivityIntent(
                 WidgetLaunchActivity.MODE_PACKAGE,
                 action.packageName,
@@ -506,12 +504,19 @@ class RemoteViewsDispatcher(
                 flags
             )
 
-            is OpenUriAction -> launchActivityIntent(
-                WidgetLaunchActivity.MODE_URI,
-                action.uri,
-                requestCode,
-                flags
-            )
+            is OpenUriAction -> {
+                val specialMode = resolveLaunchModeForUri(action.uri)
+                if (specialMode != null) {
+                    launchActivityIntent(specialMode, null, requestCode, flags)
+                } else {
+                    launchActivityIntent(
+                        WidgetLaunchActivity.MODE_URI,
+                        action.uri,
+                        requestCode,
+                        flags
+                    )
+                }
+            }
 
             is RefreshAction -> broadcastActionIntent(
                 WidgetActionReceiver.ACTION_REFRESH,
@@ -611,7 +616,44 @@ class RemoteViewsDispatcher(
         return PendingIntent.getBroadcast(appContext, requestCode, intent, flags)
     }
 
+    internal enum class EffectiveTapSource {
+        LEGACY_OVERRIDE,
+        PRESET_DEFAULT,
+        TOUCH_ZONES
+    }
+
     companion object {
+        internal fun resolveTapSource(
+            styleOverride: WidgetStyleOverride,
+            preset: WidgetPreset
+        ): EffectiveTapSource {
+            val hasActiveLegacy = styleOverride.tapOverride != WidgetTapOverride.PRESET && (
+                styleOverride.tapOverride != WidgetTapOverride.CUSTOM_APP ||
+                    !styleOverride.customTapPackage.isNullOrBlank()
+                )
+            val hasActiveDefaultTap = when (val act = preset.defaultTapAction) {
+                null -> false
+                is LaunchAppAction -> act.packageName.isNotBlank()
+                is OpenUriAction -> act.uri.isNotBlank()
+                is ToggleStateAction -> act.key.isNotBlank()
+                else -> true
+            }
+            return when {
+                hasActiveLegacy -> EffectiveTapSource.LEGACY_OVERRIDE
+                hasActiveDefaultTap -> EffectiveTapSource.PRESET_DEFAULT
+                else -> EffectiveTapSource.TOUCH_ZONES
+            }
+        }
+
+        internal fun resolveLaunchModeForUri(uri: String): String? =
+            when (uri.trim().lowercase(Locale.US)) {
+                "aether://clock" -> WidgetLaunchActivity.MODE_CLOCK
+                "aether://calendar" -> WidgetLaunchActivity.MODE_CALENDAR
+                "aether://aether" -> WidgetLaunchActivity.MODE_AETHER
+                "aether://media", "aether://music" -> WidgetLaunchActivity.MODE_MEDIA
+                else -> null
+            }
+
         private val lastSignatures = ConcurrentHashMap<Int, String>()
         private val widgetLocks = ConcurrentHashMap<Int, Any>()
         private val presetCache = ConcurrentHashMap<String, Pair<String, WidgetPreset>>()
@@ -621,6 +663,16 @@ class RemoteViewsDispatcher(
 
         /** Forces the next update of these widgets to be sent to the launcher. */
         fun invalidate(appWidgetIds: IntArray) = appWidgetIds.forEach { lastSignatures.remove(it) }
+
+        /** Forces the next update of all active widgets to be sent to the launcher. */
+        fun invalidateAllSignatures() = lastSignatures.clear()
+
+        /** Clears decoded preset, media-flag, and render signatures after preset.json writes/renames. */
+        fun invalidatePresetCache(presetFilePath: String) {
+            presetCache.remove(presetFilePath)
+            mediaFlagCache.remove(presetFilePath)
+            lastSignatures.clear()
+        }
 
         private const val MAX_IPC_BITMAP_BYTES = 750_000
         private const val GRID_ROWS = 4

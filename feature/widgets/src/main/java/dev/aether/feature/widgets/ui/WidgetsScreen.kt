@@ -85,7 +85,9 @@ import dev.aether.feature.widgets.data.WidgetRepository
 import dev.aether.feature.widgets.media.MediaStateStore
 import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.model.WidgetEngineConfig
+import dev.aether.feature.widgets.model.WidgetSlot
 import dev.aether.feature.widgets.model.WidgetStyleOverride
+import kotlin.math.roundToInt
 import dev.aether.feature.widgets.provider.WidgetUpdateScheduler
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -639,10 +641,18 @@ private fun WidgetLivePreviewCard(
     onLongClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val presetMod = remember(bundle.id, bundle.name, bundle.canvasWidth, bundle.canvasHeight, renderTick) {
-        runCatching { File(bundle.bundleDirPath, "preset.json").lastModified() }.getOrDefault(0L)
+    val recommendedSlot = remember(bundle.canvasWidth, bundle.canvasHeight) {
+        WidgetSlot.recommendForCanvas(bundle.canvasWidth, bundle.canvasHeight)
     }
-    val cacheKey = "${bundle.id}|$presetMod|${styleOverride.hashCode()}"
+    val ratio = (recommendedSlot.defaultWidthDp.toFloat() / recommendedSlot.defaultHeightDp.toFloat())
+        .coerceIn(0.45f, 4.2f)
+    val presetStamp = remember(bundle.id, bundle.name, bundle.canvasWidth, bundle.canvasHeight, renderTick) {
+        runCatching {
+            val f = File(bundle.bundleDirPath, "preset.json")
+            "${f.lastModified()}:${f.length()}"
+        }.getOrDefault("0:0")
+    }
+    val cacheKey = "${bundle.id}|$presetStamp|${recommendedSlot.name}|${styleOverride.hashCode()}|${toggleStates.hashCode()}"
     val initialCached = remember(cacheKey) { WidgetCardPreviewCache.get(cacheKey) }
     var renderedBitmap by remember(bundle.id) { mutableStateOf(initialCached) }
     LaunchedEffect(cacheKey) {
@@ -656,17 +666,19 @@ private fun WidgetLivePreviewCard(
         label = "widgetCardAlpha"
     )
 
-    LaunchedEffect(bundle.id, cacheKey, toggleStates, styleOverride, renderTick) {
+    LaunchedEffect(bundle.id, cacheKey, toggleStates, styleOverride, renderTick, ratio) {
         val next = withContext(Dispatchers.Default) {
             val preset = repository.loadPreset(bundle) ?: return@withContext null
+            val targetW = 720
+            val targetH = (targetW / ratio).roundToInt().coerceIn(170, 720)
             repository.renderer.render(
                 preset = preset,
                 bundleDir = File(bundle.bundleDirPath),
-                targetWidthPx = 720,
-                targetHeightPx = (720f * (preset.canvas.height / preset.canvas.width.coerceAtLeast(1f))).toInt()
-                    .coerceIn(180, 720),
+                targetWidthPx = targetW,
+                targetHeightPx = targetH,
                 toggleStates = toggleStates,
                 styleOverride = styleOverride,
+                fillTargetBounds = true,
                 useCachedSnapshot = true
             )
         }
@@ -677,7 +689,6 @@ private fun WidgetLivePreviewCard(
     }
 
     val shape = RoundedCornerShape(26.dp)
-    val ratio = (bundle.canvasWidth / bundle.canvasHeight.coerceAtLeast(1f)).coerceIn(0.85f, 3.6f)
 
     Box(
         modifier = modifier

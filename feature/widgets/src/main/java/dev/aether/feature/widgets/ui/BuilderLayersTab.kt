@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -21,6 +22,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.KeyboardArrowRight
 import androidx.compose.material.icons.rounded.ArrowDownward
 import androidx.compose.material.icons.rounded.ArrowUpward
 import androidx.compose.material.icons.rounded.AutoAwesome
@@ -31,6 +33,7 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DonutLarge
 import androidx.compose.material.icons.rounded.Image
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.LinearScale
 import androidx.compose.material.icons.rounded.Lock
@@ -42,6 +45,7 @@ import androidx.compose.material.icons.rounded.Visibility
 import androidx.compose.material.icons.rounded.VisibilityOff
 import androidx.compose.material.icons.rounded.Workspaces
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -58,6 +62,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherIcon
+import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -80,43 +85,54 @@ internal fun BuilderLayersTab(
 ) {
     val haptics = rememberAetherHaptics()
     val layers = state.preset.layers
+    val selectedPath = state.selectedPath
     val selectedIdx = state.selectedLayerIndex
-    val selectedChildIdx = state.selectedChildIndex
     val canvas = state.preset.canvas
-    var isMultiSelectMode by remember { mutableStateOf(false) }
+    val isMultiSelectMode = state.isMultiSelectMode
+
+    // Groups start collapsed by default; expand strict ancestors only when selecting inside a group.
+    var expandedGroupPaths by remember { mutableStateOf<Set<List<Int>>>(emptySet()) }
+    var pendingUngroupWarning by remember { mutableStateOf<UngroupTransformWarning?>(null) }
+
+    LaunchedEffect(selectedPath) {
+        if (selectedPath != null && selectedPath.size >= 2) {
+            val ancestors = (1 until selectedPath.size).map { depth ->
+                selectedPath.subList(0, depth).toList()
+            }
+            if (ancestors.any { it !in expandedGroupPaths }) {
+                expandedGroupPaths = expandedGroupPaths + ancestors
+            }
+        }
+    }
 
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        // Quick action strip for the currently selected layer
+        // Quick action strip for the currently selected layer (root or nested)
         AnimatedVisibility(
-            visible = selectedIdx != null && selectedIdx in layers.indices && !isMultiSelectMode,
+            visible = selectedPath != null && !isMultiSelectMode &&
+                LayerTransformEngine.getLayerAtPath(state.preset, selectedPath) != null,
             enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
                 expandVertically(AetherMotion.expressiveSpatialSpring()),
             exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
                 shrinkVertically(AetherMotion.expressiveSpatialSpring())
         ) {
-            val activeIdx = selectedIdx?.takeIf { it in layers.indices } ?: return@AnimatedVisibility
-            val activeRoot = layers[activeIdx]
-            val isEditingChild = selectedChildIdx != null && activeRoot is GroupLayer
-            val activeChildIdx = if (isEditingChild) selectedChildIdx else null
-            val childList = (activeRoot as? GroupLayer)?.children
-            val isHidden = if (activeChildIdx != null && childList != null) {
-                childList.getOrNull(activeChildIdx)?.let { state.layerAlpha(it) <= 0.005f } ?: false
+            val path = selectedPath ?: return@AnimatedVisibility
+            val activeLayer = LayerTransformEngine.getLayerAtPath(state.preset, path)
+                ?: return@AnimatedVisibility
+            val isEditingChild = path.size >= 2
+            val parentPath = if (isEditingChild) path.dropLast(1) else null
+            val parentGroup = parentPath?.let { LayerTransformEngine.getLayerAtPath(state.preset, it) as? GroupLayer }
+            val indexInParent = path.last()
+            val siblingCount = parentGroup?.children?.size ?: layers.size
+            val isHidden = if (isEditingChild) {
+                state.layerAlpha(activeLayer) <= 0.005f
             } else {
-                state.isLayerHidden(activeIdx)
+                state.isLayerHidden(path[0])
             }
-            val canMoveUp = if (activeChildIdx != null && childList != null) {
-                activeChildIdx < childList.lastIndex
-            } else {
-                activeIdx < layers.lastIndex
-            }
-            val canMoveDown = if (activeChildIdx != null) {
-                activeChildIdx > 0
-            } else {
-                activeIdx > 0
-            }
+            val canMoveUp = indexInParent < siblingCount - 1
+            val canMoveDown = indexInParent > 0
 
             Column(
                 modifier = Modifier
@@ -127,7 +143,7 @@ internal fun BuilderLayersTab(
                     .padding(6.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp)
             ) {
-                if (isEditingChild) {
+                if (isEditingChild && parentPath != null) {
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -136,11 +152,72 @@ internal fun BuilderLayersTab(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         BasicText(
-                            text = "Inside ${(activeRoot as GroupLayer).name}",
+                            text = "Inside ${parentGroup?.name?.ifBlank { "Group" } ?: "Group"}",
                             style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f)
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
+                        )
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(AetherColors.SurfaceSecondary)
+                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                    .tactileClick(pressedScale = 0.94f) {
+                                        haptics.tick()
+                                        state.selectPath(parentPath)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                BasicText(
+                                    text = "Parent",
+                                    style = AetherTypography.Caption.copy(
+                                        color = AetherColors.Accent,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    )
+                                )
+                            }
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(AetherColors.SurfaceSecondary)
+                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                    .tactileClick(pressedScale = 0.94f) {
+                                        haptics.tick()
+                                        state.selectLayer(null)
+                                    }
+                                    .padding(horizontal = 10.dp, vertical = 5.dp)
+                            ) {
+                                BasicText(
+                                    text = "Widget",
+                                    style = AetherTypography.Caption.copy(
+                                        color = AetherColors.LabelPrimary,
+                                        fontWeight = FontWeight.SemiBold,
+                                        fontSize = 11.sp
+                                    )
+                                )
+                            }
+                        }
+                    }
+                } else {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 6.dp, vertical = 2.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        BasicText(
+                            text = state.layerDisplayName(activeLayer, path.last()),
+                            style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f).padding(end = 8.dp)
                         )
                         Box(
                             modifier = Modifier
@@ -149,12 +226,12 @@ internal fun BuilderLayersTab(
                                 .border(0.5.dp, AetherColors.Hairline, CircleShape)
                                 .tactileClick(pressedScale = 0.94f) {
                                     haptics.tick()
-                                    state.selectLayer(activeIdx)
+                                    state.selectLayer(null)
                                 }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .padding(horizontal = 10.dp, vertical = 5.dp)
                         ) {
                             BasicText(
-                                text = "Select Group",
+                                text = "Widget",
                                 style = AetherTypography.Caption.copy(
                                     color = AetherColors.Accent,
                                     fontWeight = FontWeight.SemiBold,
@@ -210,7 +287,7 @@ internal fun BuilderLayersTab(
                         modifier = Modifier.weight(1f),
                         onClick = {
                             haptics.toggle(isHidden)
-                            state.toggleLayerVisibility(activeIdx)
+                            state.toggleLayerVisibility(path[0])
                         }
                     )
                     LayerActionPill(
@@ -258,7 +335,7 @@ internal fun BuilderLayersTab(
                             }
                         }
                     )
-                    if (activeRoot is GroupLayer) {
+                    if (activeLayer is GroupLayer) {
                         LayerActionPill(
                             icon = Icons.Rounded.Layers,
                             label = "Ungroup",
@@ -266,9 +343,16 @@ internal fun BuilderLayersTab(
                             tint = AetherColors.Accent,
                             modifier = Modifier.weight(1f),
                             onClick = {
-                                if (state.ungroupSelectedLayer()) {
-                                    haptics.confirm()
-                                    onBanner("Group ungrouped", AetherBannerTone.INFO)
+                                val res = state.ungroupSelectedLayerWithResult(allowDropLossyTransform = false)
+                                when {
+                                    res.success -> {
+                                        haptics.confirm()
+                                        onBanner("Group ungrouped", AetherBannerTone.INFO)
+                                    }
+                                    res.warning?.hasLossyTransform == true -> {
+                                        haptics.tick()
+                                        pendingUngroupWarning = res.warning
+                                    }
                                 }
                             }
                         )
@@ -295,7 +379,7 @@ internal fun BuilderLayersTab(
                         style = AetherTypography.SectionTitle
                     )
                     BasicText(
-                        text = if (layers.size == 1) "1 layer" else "${layers.size} layers",
+                        text = if (layers.size == 1) "1" else "${layers.size}",
                         style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary)
                     )
                 }
@@ -304,24 +388,34 @@ internal fun BuilderLayersTab(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
-                    if (isMultiSelectMode && state.multiSelectedIndices.size >= 2) {
+                    if (isMultiSelectMode) {
+                        val contentIndices = state.allContentIndices()
+                        val allSelected = contentIndices.isNotEmpty() &&
+                            contentIndices.all { it in state.multiSelectedIndices }
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 32.dp)
                                 .clip(CircleShape)
-                                .background(AetherColors.Accent)
-                                .tactileClick(pressedScale = 0.94f) {
-                                    if (state.groupSelectedLayers()) {
-                                        haptics.confirm()
-                                        isMultiSelectMode = false
-                                        onBanner("Layers grouped", AetherBannerTone.SUCCESS)
+                                .background(AetherColors.SurfaceSecondary)
+                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                .alpha(if (contentIndices.isNotEmpty()) 1f else 0.4f)
+                                .tactileClick(enabled = contentIndices.isNotEmpty(), pressedScale = 0.94f) {
+                                    haptics.tick()
+                                    if (allSelected) {
+                                        state.clearMultiSelect()
+                                    } else {
+                                        state.selectAllContent()
                                     }
                                 }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             BasicText(
-                                text = "Group (${state.multiSelectedIndices.size})",
+                                text = if (allSelected) "Clear" else "Select All",
+                                maxLines = 1,
+                                softWrap = false,
                                 style = AetherTypography.Caption.copy(
-                                    color = AetherColors.OnAccent,
+                                    color = AetherColors.LabelPrimary,
                                     fontWeight = FontWeight.SemiBold,
                                     fontSize = 11.sp
                                 )
@@ -329,23 +423,28 @@ internal fun BuilderLayersTab(
                         }
                     }
 
-                    if (layers.size >= 2 || isMultiSelectMode) {
+                    if (layers.isNotEmpty() || isMultiSelectMode) {
                         Box(
                             modifier = Modifier
+                                .heightIn(min = 32.dp)
                                 .clip(CircleShape)
                                 .background(if (isMultiSelectMode) AetherColors.SurfaceTertiary else AetherColors.SurfaceSecondary)
-                                .border(0.5.dp, if (isMultiSelectMode) AetherColors.Accent else AetherColors.Hairline, CircleShape)
+                                .border(
+                                    0.5.dp,
+                                    if (isMultiSelectMode) AetherColors.Accent else AetherColors.Hairline,
+                                    CircleShape
+                                )
                                 .tactileClick(pressedScale = 0.94f) {
                                     haptics.tick()
-                                    isMultiSelectMode = !isMultiSelectMode
-                                    if (!isMultiSelectMode) {
-                                        state.clearMultiSelect()
-                                    }
+                                    state.updateMultiSelectMode(!isMultiSelectMode)
                                 }
-                                .padding(horizontal = 10.dp, vertical = 4.dp)
+                                .padding(horizontal = 12.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
                         ) {
                             BasicText(
                                 text = if (isMultiSelectMode) "Done" else "Select",
+                                maxLines = 1,
+                                softWrap = false,
                                 style = AetherTypography.Caption.copy(
                                     color = if (isMultiSelectMode) AetherColors.Accent else AetherColors.LabelSecondary,
                                     fontWeight = FontWeight.SemiBold,
@@ -357,7 +456,7 @@ internal fun BuilderLayersTab(
                 }
             }
 
-            // Multi-select Align & Distribute bar
+            // Multi-select Align, Distribute & Batch Action bar
             AnimatedVisibility(
                 visible = isMultiSelectMode && state.multiSelectedIndices.size >= 2,
                 enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
@@ -366,12 +465,13 @@ internal fun BuilderLayersTab(
                     shrinkVertically(AetherMotion.expressiveSpatialSpring())
             ) {
                 val canDistribute = state.multiSelectedIndices.size >= 3
+                val allHidden = state.areAllMultiSelectedHidden()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(14.dp))
+                        .clip(RoundedCornerShape(16.dp))
                         .background(AetherColors.SurfaceElevated)
-                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
+                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
                         .padding(8.dp),
                     verticalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
@@ -390,13 +490,13 @@ internal fun BuilderLayersTab(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .height(38.dp)
                                     .clip(RoundedCornerShape(9.dp))
                                     .background(AetherColors.SurfaceSecondary)
                                     .tactileClick(pressedScale = 0.92f) {
                                         haptics.tick()
                                         state.alignMultiSelected(mode)
-                                    }
-                                    .padding(vertical = 7.dp),
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 BasicText(
@@ -418,14 +518,14 @@ internal fun BuilderLayersTab(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
+                                    .height(38.dp)
                                     .clip(RoundedCornerShape(9.dp))
                                     .background(AetherColors.SurfaceSecondary)
                                     .alpha(if (canDistribute) 1f else 0.35f)
                                     .tactileClick(enabled = canDistribute, pressedScale = 0.94f) {
                                         haptics.tick()
                                         state.distributeMultiSelected(horiz)
-                                    }
-                                    .padding(vertical = 6.dp),
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
                                 BasicText(
@@ -438,6 +538,62 @@ internal fun BuilderLayersTab(
                                 )
                             }
                         }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                    ) {
+                        LayerActionPill(
+                            icon = Icons.Rounded.Layers,
+                            label = "Group (${state.multiSelectedIndices.size})",
+                            enabled = true,
+                            tint = AetherColors.Accent,
+                            modifier = Modifier.weight(1.15f),
+                            onClick = {
+                                if (state.groupSelectedLayers()) {
+                                    haptics.confirm()
+                                    onBanner("Layers grouped", AetherBannerTone.SUCCESS)
+                                }
+                            }
+                        )
+                        LayerActionPill(
+                            icon = Icons.Rounded.ContentCopy,
+                            label = "Duplicate",
+                            enabled = true,
+                            tint = AetherColors.LabelPrimary,
+                            modifier = Modifier.weight(1f),
+                            onClick = {
+                                if (state.duplicateMultiSelected()) {
+                                    haptics.confirm()
+                                    onBanner("Layers duplicated", AetherBannerTone.INFO)
+                                }
+                            }
+                        )
+                        LayerActionPill(
+                            icon = if (allHidden) Icons.Rounded.Visibility else Icons.Rounded.VisibilityOff,
+                            label = if (allHidden) "Show" else "Hide",
+                            enabled = true,
+                            tint = AetherColors.LabelPrimary,
+                            modifier = Modifier.weight(0.9f),
+                            onClick = {
+                                if (state.toggleHideMultiSelected()) {
+                                    haptics.toggle(allHidden)
+                                }
+                            }
+                        )
+                        LayerActionPill(
+                            icon = Icons.Rounded.DeleteOutline,
+                            label = "Delete",
+                            enabled = true,
+                            tint = AetherColors.Red,
+                            modifier = Modifier.weight(0.9f),
+                            onClick = {
+                                if (state.deleteMultiSelected()) {
+                                    haptics.confirm()
+                                    onBanner("Deleted selected layers", AetherBannerTone.INFO)
+                                }
+                            }
+                        )
                     }
                 }
             }
@@ -466,81 +622,34 @@ internal fun BuilderLayersTab(
                 } else {
                     for (idx in layers.lastIndex downTo 0) {
                         val layer = layers[idx]
-                        val isSelected = selectedIdx == idx && selectedChildIdx == null
-                        val isHidden = state.isLayerHidden(idx)
-                        val isTouchLinked = state.isLayerLinkedToTouchZone(idx)
-                        val isMultiChecked = idx in state.multiSelectedIndices
-
-                        LayerStackRow(
-                            icon = layer.iconVector(),
-                            title = state.layerDisplayName(layer, idx),
-                            subtitle = layer.typeSubtitle(),
-                            dimensions = "${layer.width.roundToInt()}×${layer.height.roundToInt()}",
-                            isSelected = isSelected || (isMultiSelectMode && isMultiChecked),
-                            isHidden = isHidden,
-                            isTouchLinked = isTouchLinked,
-                            isLocked = layer.locked,
-                            multiSelectMode = isMultiSelectMode,
-                            multiSelected = isMultiChecked,
-                            onToggleLock = if (isMultiSelectMode) null else {
-                                {
-                                    haptics.toggle(!layer.locked)
-                                    state.toggleLayerLock(idx)
+                        val rootPath = listOf(idx)
+                        LayerTreeNode(
+                            state = state,
+                            layer = layer,
+                            path = rootPath,
+                            depth = 0,
+                            isMultiSelectMode = isMultiSelectMode,
+                            expandedGroupPaths = expandedGroupPaths,
+                            onToggleExpand = { groupPath ->
+                                expandedGroupPaths = if (groupPath in expandedGroupPaths) {
+                                    expandedGroupPaths.minusElement(groupPath)
+                                } else {
+                                    expandedGroupPaths.plusElement(groupPath)
                                 }
                             },
-                            onClick = {
+                            onToggleLock = { targetPath, currentlyLocked ->
+                                haptics.toggle(!currentlyLocked)
+                                state.toggleLockAtPath(targetPath)
+                            },
+                            onSelectPath = { targetPath ->
                                 haptics.tick()
-                                if (isMultiSelectMode) {
-                                    state.toggleMultiSelect(idx)
+                                if (isMultiSelectMode && targetPath.size == 1) {
+                                    state.toggleMultiSelect(targetPath[0])
                                 } else {
-                                    state.selectLayer(idx)
+                                    state.selectPath(targetPath)
                                 }
                             }
                         )
-
-                        if (layer is GroupLayer && layer.children.isNotEmpty() && !isMultiSelectMode) {
-                            Column(
-                                modifier = Modifier
-                                    .fillMaxWidth()
-                                    .padding(start = 18.dp, top = 2.dp, bottom = 2.dp),
-                                verticalArrangement = Arrangement.spacedBy(3.dp)
-                            ) {
-                                layer.children.forEachIndexed { childIdx, child ->
-                                    val isChildSelected = selectedIdx == idx && selectedChildIdx == childIdx
-                                    Row(
-                                        modifier = Modifier.fillMaxWidth(),
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                    ) {
-                                        Box(
-                                            modifier = Modifier
-                                                .width(2.dp)
-                                                .height(34.dp)
-                                                .clip(CircleShape)
-                                                .background(
-                                                    if (isChildSelected) AetherColors.Accent
-                                                    else AetherColors.Hairline
-                                                )
-                                        )
-                                        LayerStackRow(
-                                            icon = child.iconVector(),
-                                            title = state.layerDisplayName(child, childIdx),
-                                            subtitle = child.typeSubtitle(),
-                                            dimensions = "${child.width.roundToInt()}×${child.height.roundToInt()}",
-                                            isSelected = isChildSelected,
-                                            isHidden = state.layerAlpha(child) <= 0.005f,
-                                            isTouchLinked = false,
-                                            isLocked = child.locked,
-                                            onClick = {
-                                                haptics.tick()
-                                                state.selectGroupChild(idx, childIdx)
-                                            },
-                                            modifier = Modifier.weight(1f)
-                                        )
-                                    }
-                                }
-                            }
-                        }
                     }
                 }
 
@@ -553,19 +662,150 @@ internal fun BuilderLayersTab(
                         .background(AetherColors.Hairline)
                 )
 
-                // Root Canvas (Background) row pinned at the bottom
+                // Root Widget (All Layers) row pinned at the bottom
                 LayerStackRow(
                     icon = Icons.Rounded.Layers,
-                    title = "Canvas (Background)",
-                    subtitle = "Root surface",
+                    title = "Widget (All Layers)",
+                    subtitle = "Move, scale & style whole widget",
                     dimensions = "${canvas.width.roundToInt()}×${canvas.height.roundToInt()}",
-                    isSelected = selectedIdx == null,
+                    isSelected = selectedIdx == null && !isMultiSelectMode,
                     isHidden = false,
                     isTouchLinked = false,
                     onClick = {
                         haptics.tick()
+                        state.updateMultiSelectMode(false)
                         state.selectLayer(null)
                     }
+                )
+            }
+        }
+    }
+
+    val warning = pendingUngroupWarning
+    if (warning != null) {
+        val droppedParts = buildList {
+            if (warning.hasRotation) add("rotation")
+            if (warning.hasFlipX) add("horizontal flip")
+            if (warning.hasFlipY) add("vertical flip")
+        }
+        val droppedSummary = when (droppedParts.size) {
+            0 -> "group transforms"
+            1 -> droppedParts[0]
+            2 -> "${droppedParts[0]} and ${droppedParts[1]}"
+            else -> droppedParts.dropLast(1).joinToString(", ") + ", and " + droppedParts.last()
+        }
+        ConfirmDestructiveSheet(
+            visible = true,
+            title = "Drop group transforms?",
+            message = "This group has $droppedSummary that can't be transferred directly to ungrouped layers. Ungroup anyway?",
+            confirmLabel = "Ungroup Anyway",
+            cancelLabel = "Keep Group",
+            onCancel = { pendingUngroupWarning = null },
+            onConfirm = {
+                pendingUngroupWarning = null
+                val res = state.ungroupSelectedLayerWithResult(allowDropLossyTransform = true)
+                if (res.success) {
+                    haptics.confirm()
+                    onBanner("Group ungrouped", AetherBannerTone.INFO)
+                }
+            }
+        )
+    }
+}
+
+@Composable
+private fun LayerTreeNode(
+    state: WidgetBuilderState,
+    layer: WidgetLayer,
+    path: List<Int>,
+    depth: Int,
+    isMultiSelectMode: Boolean,
+    expandedGroupPaths: Set<List<Int>>,
+    onToggleExpand: (List<Int>) -> Unit,
+    onToggleLock: (List<Int>, Boolean) -> Unit,
+    onSelectPath: (List<Int>) -> Unit
+) {
+    val isRoot = path.size == 1
+    val isSelected = if (isMultiSelectMode && isRoot) {
+        path[0] in state.multiSelectedIndices
+    } else {
+        state.selectedPath == path
+    }
+    val isMultiChecked = isRoot && path[0] in state.multiSelectedIndices
+    val isSelectableInMulti = !isMultiSelectMode || (
+        isRoot && !layer.locked && !state.isOuterFrameBorderLayer(layer, state.preset.canvas)
+    )
+    val isHidden = if (isRoot) state.isLayerHidden(path[0]) else state.layerAlpha(layer) <= 0.005f
+    val isTouchLinked = state.isPathLinkedToTouchZone(path)
+    val isGroupWithChildren = layer is GroupLayer && layer.children.isNotEmpty()
+    val isExpanded = isGroupWithChildren && !isMultiSelectMode && path in expandedGroupPaths
+    val indentDp = (depth.coerceAtMost(3) * 14).dp
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = indentDp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(if (depth > 0) 6.dp else 0.dp)
+    ) {
+        if (depth > 0) {
+            Box(
+                modifier = Modifier
+                    .width(2.dp)
+                    .height(34.dp)
+                    .clip(CircleShape)
+                    .background(if (isSelected) AetherColors.Accent else AetherColors.Hairline)
+            )
+        }
+        LayerStackRow(
+            icon = layer.iconVector(),
+            title = state.layerDisplayName(layer, path.last()),
+            subtitle = layer.typeSubtitle(),
+            dimensions = "${layer.width.roundToInt()}×${layer.height.roundToInt()}",
+            isSelected = isSelected,
+            isHidden = isHidden,
+            isTouchLinked = isTouchLinked,
+            isLocked = layer.locked,
+            multiSelectMode = isMultiSelectMode && isRoot,
+            multiSelected = isMultiChecked,
+            multiEnabled = isSelectableInMulti,
+            showExpandToggle = isGroupWithChildren && !isMultiSelectMode,
+            isExpanded = isExpanded,
+            onToggleExpand = if (isGroupWithChildren && !isMultiSelectMode) {
+                { onToggleExpand(path) }
+            } else {
+                null
+            },
+            onToggleLock = if (isMultiSelectMode) null else {
+                { onToggleLock(path, layer.locked) }
+            },
+            onClick = {
+                if (!isMultiSelectMode || isSelectableInMulti) {
+                    onSelectPath(path)
+                }
+            },
+            modifier = Modifier.weight(1f)
+        )
+    }
+
+    if (layer is GroupLayer && isExpanded) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(top = 3.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
+        ) {
+            layer.children.forEachIndexed { childIdx, child ->
+                LayerTreeNode(
+                    state = state,
+                    layer = child,
+                    path = path + childIdx,
+                    depth = depth + 1,
+                    isMultiSelectMode = false,
+                    expandedGroupPaths = expandedGroupPaths,
+                    onToggleExpand = onToggleExpand,
+                    onToggleLock = onToggleLock,
+                    onSelectPath = onSelectPath
                 )
             }
         }
@@ -622,6 +862,10 @@ private fun LayerStackRow(
     isLocked: Boolean = false,
     multiSelectMode: Boolean = false,
     multiSelected: Boolean = false,
+    multiEnabled: Boolean = true,
+    showExpandToggle: Boolean = false,
+    isExpanded: Boolean = false,
+    onToggleExpand: (() -> Unit)? = null,
     onToggleLock: (() -> Unit)? = null,
     modifier: Modifier = Modifier,
     onClick: () -> Unit
@@ -636,6 +880,11 @@ private fun LayerStackRow(
         animationSpec = AetherMotion.expressiveEffectsSpring(),
         label = "layerRowBorder"
     )
+    val rowAlpha = when {
+        !multiEnabled -> 0.42f
+        isHidden -> 0.54f
+        else -> 1f
+    }
 
     Row(
         modifier = modifier
@@ -643,11 +892,11 @@ private fun LayerStackRow(
             .clip(RoundedCornerShape(12.dp))
             .background(bgColor)
             .border(1.dp, borderColor, RoundedCornerShape(12.dp))
-            .tactileClick(pressedScale = 0.985f, onClick = onClick)
-            .padding(horizontal = 10.dp, vertical = 9.dp)
-            .alpha(if (isHidden) 0.54f else 1f),
+            .tactileClick(enabled = multiEnabled, pressedScale = 0.985f, onClick = onClick)
+            .padding(horizontal = 8.dp, vertical = 9.dp)
+            .alpha(rowAlpha),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
     ) {
         if (multiSelectMode) {
             AetherIcon(
@@ -655,6 +904,21 @@ private fun LayerStackRow(
                 tint = if (multiSelected) AetherColors.Accent else AetherColors.LabelTertiary,
                 modifier = Modifier.size(18.dp)
             )
+        } else if (showExpandToggle && onToggleExpand != null) {
+            Box(
+                modifier = Modifier
+                    .size(32.dp)
+                    .clip(RoundedCornerShape(8.dp))
+                    .tactileClick(pressedScale = 0.88f, onClick = onToggleExpand),
+                contentAlignment = Alignment.Center
+            ) {
+                AetherIcon(
+                    imageVector = if (isExpanded) Icons.Rounded.KeyboardArrowDown else Icons.AutoMirrored.Rounded.KeyboardArrowRight,
+                    tint = AetherColors.LabelSecondary,
+                    contentDescription = if (isExpanded) "Collapse group" else "Expand group",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -710,7 +974,7 @@ private fun LayerStackRow(
 
         Row(
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(6.dp)
+            horizontalArrangement = Arrangement.spacedBy(5.dp)
         ) {
             if (isHidden) {
                 AetherIcon(
@@ -723,7 +987,7 @@ private fun LayerStackRow(
                 text = dimensions,
                 style = AetherTypography.Mono.copy(
                     color = if (isSelected) AetherColors.Accent else AetherColors.LabelTertiary,
-                    fontSize = 11.sp
+                    fontSize = 10.5.sp
                 ),
                 maxLines = 1,
                 softWrap = false
@@ -731,7 +995,7 @@ private fun LayerStackRow(
             if (onToggleLock != null) {
                 Box(
                     modifier = Modifier
-                        .size(26.dp)
+                        .size(32.dp)
                         .clip(RoundedCornerShape(8.dp))
                         .background(
                             if (isLocked) AetherColors.Accent.copy(alpha = 0.16f)

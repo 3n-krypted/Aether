@@ -20,7 +20,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
-import androidx.compose.ui.geometry.Size
+import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.input.pointer.pointerInput
@@ -30,42 +30,56 @@ import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
+import dev.aether.feature.widgets.schema.GroupLayer
+import dev.aether.feature.widgets.schema.ImageLayer
+import dev.aether.feature.widgets.schema.PathLayer
 import dev.aether.feature.widgets.schema.ShapeLayer
+import dev.aether.feature.widgets.schema.TextLayer
+import dev.aether.feature.widgets.schema.WidgetLayer
+import kotlin.math.PI
 import kotlin.math.abs
+import kotlin.math.atan2
+import kotlin.math.cos
 import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.roundToInt
+import kotlin.math.sin
 
-private enum class ResizeCorner {
-    TOP_LEFT,
-    TOP_RIGHT,
-    BOTTOM_LEFT,
-    BOTTOM_RIGHT
+private enum class ResizeCorner(
+    val anchorRatioX: Float,
+    val anchorRatioY: Float
+) {
+    TOP_LEFT(1f, 1f),
+    TOP_RIGHT(0f, 1f),
+    BOTTOM_LEFT(1f, 0f),
+    BOTTOM_RIGHT(0f, 0f)
 }
 
 private sealed interface ActiveDragMode {
+    val baseline: TransformBaseline
+
     data class Move(
-        val layerIndex: Int,
-        val childIndex: Int? = null,
-        val offsetX: Float = 0f,
-        val offsetY: Float = 0f,
-        val startX: Float,
-        val startY: Float,
-        val width: Float,
-        val height: Float
+        override val baseline: TransformBaseline,
+        val excludeRoots: Set<Int>
     ) : ActiveDragMode
 
     data class Resize(
-        val layerIndex: Int,
-        val childIndex: Int? = null,
-        val offsetX: Float = 0f,
-        val offsetY: Float = 0f,
+        override val baseline: TransformBaseline,
         val corner: ResizeCorner,
-        val startX: Float,
-        val startY: Float,
-        val startW: Float,
-        val startH: Float,
-        val minH: Float
+        val baseRotDeg: Float,
+        val aspectLocked: Boolean,
+        val minW: Float,
+        val minH: Float,
+        val excludeRoots: Set<Int>
+    ) : ActiveDragMode
+
+    data class Rotate(
+        override val baseline: TransformBaseline,
+        val pivotX: Float,
+        val pivotY: Float,
+        val startAngleDeg: Float,
+        val baseRotDeg: Float,
+        val isSingle: Boolean
     ) : ActiveDragMode
 }
 
@@ -73,6 +87,20 @@ private data class SnapResult(
     val value: Float,
     val guide: Float?
 )
+
+private data class TargetOverlayGeometry(
+    val target: TransformTarget,
+    val bounds: LayerBounds,
+    val isLocked: Boolean,
+    val rotationDeg: Float,
+    val hasDynamicRotation: Boolean,
+    val pivotRatioX: Float,
+    val pivotRatioY: Float
+) {
+    val pivotX: Float get() = bounds.x + bounds.width * pivotRatioX
+    val pivotY: Float get() = bounds.y + bounds.height * pivotRatioY
+    val canRotate: Boolean get() = !isLocked && !hasDynamicRotation
+}
 
 @Composable
 internal fun BuilderCanvasOverlay(
@@ -98,32 +126,34 @@ internal fun BuilderCanvasOverlay(
                     val vh = s.preset.canvas.height.coerceAtLeast(1f)
                     val pxW = size.width.toFloat().coerceAtLeast(1f)
                     val pxH = size.height.toFloat().coerceAtLeast(1f)
-                    val scaleX = pxW / vw
-                    val scaleY = pxH / vh
 
-                    fun toCanvasX(px: Float): Float = px / scaleX
-                    fun toCanvasY(py: Float): Float = py / scaleY
+                    fun toVirt(px: Offset): Offset = Offset(px.x / (pxW / vw), px.y / (pxH / vh))
+                    fun toPx(vx: Float, vy: Float): Offset = Offset(vx * (pxW / vw), vy * (pxH / vh))
 
-                    val downCanvasX = toCanvasX(down.position.x)
-                    val downCanvasY = toCanvasY(down.position.y)
-
+                    val downVirt = toVirt(down.position)
                     val handleHitRadiusPx = 24.dp.toPx()
-                    val selectedIdx = s.selectedLayerIndex
-                    val selectedChildIdx = s.selectedChildIndex
-                    val (parentOx, parentOy) = s.selectedLayerParentOffset
-                    val selectedLayer = s.selectedLayer
+                    val knobHitRadiusPx = 22.dp.toPx()
+                    val knobOffsetPx = 28.dp.toPx()
 
-                    val hitCorner: ResizeCorner? = if (selectedLayer != null && !selectedLayer.locked) {
-                        val absX = selectedLayer.x + parentOx
-                        val absY = selectedLayer.y + parentOy
-                        val corners = listOf(
-                            ResizeCorner.TOP_LEFT to Offset(absX * scaleX, absY * scaleY),
-                            ResizeCorner.TOP_RIGHT to Offset((absX + selectedLayer.width) * scaleX, absY * scaleY),
-                            ResizeCorner.BOTTOM_LEFT to Offset(absX * scaleX, (absY + selectedLayer.height) * scaleY),
-                            ResizeCorner.BOTTOM_RIGHT to Offset((absX + selectedLayer.width) * scaleX, (absY + selectedLayer.height) * scaleY)
-                        )
+                    val targetGeom = resolveTargetGeometry(s)
+                    val target = targetGeom?.target ?: s.activeTransformTarget
+                    val isMultiActive = target is TransformTarget.Multi
+                    val isAllContentActive = target is TransformTarget.AllContent
+
+                    val hitRotateKnob: Boolean = if (targetGeom != null && targetGeom.canRotate) {
+                        val knobPx = computeRotationKnobPx(targetGeom, knobOffsetPx, ::toPx)
+                        hypot(down.position.x - knobPx.x, down.position.y - knobPx.y) <= knobHitRadiusPx
+                    } else {
+                        false
+                    }
+
+                    val hitCorner: ResizeCorner? = if (!hitRotateKnob && targetGeom != null && !targetGeom.isLocked) {
+                        val corners = computeRotatedCornersVirtual(targetGeom)
                         corners
-                            .map { (corner, pt) -> corner to hypot(down.position.x - pt.x, down.position.y - pt.y) }
+                            .map { (corner, vPt) ->
+                                val pt = toPx(vPt.x, vPt.y)
+                                corner to hypot(down.position.x - pt.x, down.position.y - pt.y)
+                            }
                             .filter { (_, dist) -> dist <= handleHitRadiusPx }
                             .minByOrNull { (_, dist) -> dist }
                             ?.first
@@ -131,38 +161,63 @@ internal fun BuilderCanvasOverlay(
                         null
                     }
 
-                    val hitSelectedChildBody: Boolean = if (selectedChildIdx != null && selectedLayer != null && !selectedLayer.locked) {
-                        val absX = selectedLayer.x + parentOx
-                        val absY = selectedLayer.y + parentOy
-                        downCanvasX >= absX - 4f &&
-                            downCanvasX <= absX + selectedLayer.width + 4f &&
-                            downCanvasY >= absY - 4f &&
-                            downCanvasY <= absY + selectedLayer.height + 4f
+                    val hitAllContentBox: Boolean = if (
+                        isAllContentActive &&
+                        s.canvasZoom <= 1.02f &&
+                        !hitRotateKnob &&
+                        hitCorner == null &&
+                        targetGeom != null &&
+                        !targetGeom.isLocked
+                    ) {
+                        pointInRotatedBounds(downVirt, targetGeom, 4f)
                     } else {
                         false
                     }
 
-                    val hitLayerIdx: Int? = if (hitCorner != null || hitSelectedChildBody) {
-                        selectedIdx
+                    val hitActiveBody: Boolean = if (
+                        !hitRotateKnob &&
+                        hitCorner == null &&
+                        targetGeom != null &&
+                        !targetGeom.isLocked &&
+                        !isAllContentActive
+                    ) {
+                        val pad = if (
+                            target is TransformTarget.Single &&
+                            (LayerTransformEngine.getLayerAtPath(s.preset, target.path) as? ShapeLayer)
+                                ?.shape?.equals("line", ignoreCase = true) == true
+                        ) {
+                            8f
+                        } else {
+                            4f
+                        }
+                        pointInRotatedBounds(downVirt, targetGeom, pad)
                     } else {
-                        hitTestTopmostLayer(s, downCanvasX, downCanvasY)
+                        false
+                    }
+
+                    val hitLayerIdx: Int? = if (hitRotateKnob || hitCorner != null || hitActiveBody) {
+                        null
+                    } else {
+                        hitTestTopmostLayer(s, downVirt.x, downVirt.y)
                     }
 
                     val touchSlop = viewConfiguration.touchSlop
                     var dragMode: ActiveDragMode? = null
+                    var abortedForMultiTouch = false
                     var lastSnapX: Float? = null
                     var lastSnapY: Float? = null
+                    var lastSnapAngle: Float? = null
 
                     val snapTargetsX = mutableListOf<Float>()
                     val snapTargetsY = mutableListOf<Float>()
 
-                    fun buildSnapTargets(excludeIndex: Int) {
+                    fun buildSnapTargets(excludeRoots: Set<Int>) {
                         snapTargetsX.clear()
                         snapTargetsY.clear()
                         snapTargetsX += listOf(0f, 16f, vw * 0.5f, (vw - 16f).coerceAtLeast(0f), vw)
                         snapTargetsY += listOf(0f, 16f, vh * 0.5f, (vh - 16f).coerceAtLeast(0f), vh)
                         s.preset.layers.forEachIndexed { idx, other ->
-                            if (idx == excludeIndex) return@forEachIndexed
+                            if (idx in excludeRoots) return@forEachIndexed
                             if (s.layerAlpha(other) <= 0.01f) return@forEachIndexed
                             if (s.isOuterFrameBorderLayer(other)) return@forEachIndexed
                             snapTargetsX += other.x
@@ -184,23 +239,76 @@ internal fun BuilderCanvasOverlay(
                         lastSnapY = nextY
                     }
 
+                    fun rootsForPaths(paths: List<List<Int>>): Set<Int> =
+                        paths.mapNotNull { it.firstOrNull() }.toSet()
+
+                    fun computeMinDims(baseline: TransformBaseline): Pair<Float, Float> {
+                        if (baseline.paths.size == 1) {
+                            val path = baseline.paths[0]
+                            val layer = LayerTransformEngine.getLayerAtPath(baseline.preset, path)
+                            if (layer != null) {
+                                val isChild = path.size >= 2
+                                return LayerTransformEngine.minDimensionFor(layer, isWidth = true, isChild = isChild) to
+                                    LayerTransformEngine.minDimensionFor(layer, isWidth = false, isChild = isChild)
+                            }
+                        }
+                        val minW = when {
+                            baseline.bounds.width <= 0f -> 0f
+                            baseline.bounds.width < 12f -> 0.5f
+                            else -> 12f
+                        }
+                        val minH = when {
+                            baseline.bounds.height <= 0f -> 0f
+                            baseline.bounds.height < 12f -> 0.5f
+                            else -> 12f
+                        }
+                        return minW to minH
+                    }
+
                     try {
                         while (true) {
                             val event = awaitPointerEvent()
+                            val pressedCount = event.changes.count { it.pressed }
+
+                            // Block and abort single-finger drags whenever a second finger touches down (pinch-to-zoom).
+                            if (pressedCount > 1) {
+                                if (!abortedForMultiTouch) {
+                                    abortedForMultiTouch = true
+                                    if (dragMode != null) {
+                                        s.cancelGestureTransaction()
+                                        dragMode = null
+                                        activeGuideX = null
+                                        activeGuideY = null
+                                        hudText = null
+                                    }
+                                }
+                                if (event.changes.none { it.pressed }) break
+                                continue
+                            }
+
+                            if (abortedForMultiTouch) {
+                                if (pressedCount == 0) break
+                                continue
+                            }
+
                             val change = event.changes.firstOrNull { it.id == down.id } ?: break
                             val totalDxPx = change.position.x - down.position.x
                             val totalDyPx = change.position.y - down.position.y
 
                             if (!change.pressed) {
                                 if (dragMode == null) {
-                                    // Tap selection
-                                    val currentSel = s.selectedLayerIndex
-                                    if (!hitSelectedChildBody) {
-                                        if (hitLayerIdx != currentSel || (hitLayerIdx == currentSel && selectedChildIdx != null)) {
-                                            s.selectLayer(hitLayerIdx)
-                                            haptics.tick()
-                                        } else if (hitLayerIdx == null && currentSel != null) {
+                                    // Tap selection (only when not in Multi mode or tapping empty canvas)
+                                    val currentSelPath = s.selectedPath
+                                    if (isMultiActive) {
+                                        if (!hitActiveBody && hitLayerIdx == null) {
+                                            s.clearMultiSelect()
                                             s.selectLayer(null)
+                                            haptics.tick()
+                                        }
+                                    } else if (!hitActiveBody && !hitRotateKnob && hitCorner == null) {
+                                        val nextPath = hitLayerIdx?.let(::listOf)
+                                        if (nextPath != currentSelPath) {
+                                            s.selectPath(nextPath)
                                             haptics.tick()
                                         }
                                     }
@@ -212,53 +320,77 @@ internal fun BuilderCanvasOverlay(
                             }
 
                             if (dragMode == null && hypot(totalDxPx, totalDyPx) >= touchSlop) {
-                                if (hitCorner != null && selectedIdx != null && selectedLayer != null) {
-                                    val isLine = selectedLayer is ShapeLayer &&
-                                        selectedLayer.shape.equals("line", ignoreCase = true)
-                                    dragMode = ActiveDragMode.Resize(
-                                        layerIndex = selectedIdx,
-                                        childIndex = selectedChildIdx,
-                                        offsetX = parentOx,
-                                        offsetY = parentOy,
-                                        corner = hitCorner,
-                                        startX = selectedLayer.x + parentOx,
-                                        startY = selectedLayer.y + parentOy,
-                                        startW = selectedLayer.width,
-                                        startH = selectedLayer.height,
-                                        minH = if (isLine) 2f else 12f
-                                    )
-                                    buildSnapTargets(selectedIdx)
-                                    s.beginGestureTransaction()
-                                    change.consume()
-                                } else if (hitSelectedChildBody && selectedIdx != null && selectedLayer != null) {
-                                    dragMode = ActiveDragMode.Move(
-                                        layerIndex = selectedIdx,
-                                        childIndex = selectedChildIdx,
-                                        offsetX = parentOx,
-                                        offsetY = parentOy,
-                                        startX = selectedLayer.x + parentOx,
-                                        startY = selectedLayer.y + parentOy,
-                                        width = selectedLayer.width,
-                                        height = selectedLayer.height
-                                    )
-                                    buildSnapTargets(selectedIdx)
-                                    s.beginGestureTransaction()
-                                    change.consume()
-                                } else if (hitLayerIdx != null) {
-                                    val targetLayer = s.preset.layers.getOrNull(hitLayerIdx)
-                                    if (targetLayer != null) {
-                                        if (s.selectedLayerIndex != hitLayerIdx || s.selectedChildIndex != null) {
-                                            s.selectLayer(hitLayerIdx)
-                                            haptics.tick()
-                                        }
-                                        dragMode = ActiveDragMode.Move(
-                                            layerIndex = hitLayerIdx,
-                                            startX = targetLayer.x,
-                                            startY = targetLayer.y,
-                                            width = targetLayer.width,
-                                            height = targetLayer.height
+                                if (hitRotateKnob && targetGeom != null && targetGeom.canRotate) {
+                                    val baseline = s.captureTransformBaseline(targetGeom.target)
+                                    if (baseline != null) {
+                                        val startAngle = Math.toDegrees(
+                                            atan2(
+                                                (downVirt.y - targetGeom.pivotY).toDouble(),
+                                                (downVirt.x - targetGeom.pivotX).toDouble()
+                                            )
+                                        ).toFloat()
+                                        val isSingle = baseline.paths.size == 1
+                                        dragMode = ActiveDragMode.Rotate(
+                                            baseline = baseline,
+                                            pivotX = targetGeom.pivotX,
+                                            pivotY = targetGeom.pivotY,
+                                            startAngleDeg = startAngle,
+                                            baseRotDeg = targetGeom.rotationDeg,
+                                            isSingle = isSingle
                                         )
-                                        buildSnapTargets(hitLayerIdx)
+                                        lastSnapAngle = null
+                                        s.beginGestureTransaction()
+                                        change.consume()
+                                    }
+                                } else if (hitCorner != null && targetGeom != null && !targetGeom.isLocked) {
+                                    val baseline = s.captureTransformBaseline(targetGeom.target)
+                                    if (baseline != null) {
+                                        val (minW, minH) = computeMinDims(baseline)
+                                        val excl = rootsForPaths(baseline.paths)
+                                        dragMode = ActiveDragMode.Resize(
+                                            baseline = baseline,
+                                            corner = hitCorner,
+                                            baseRotDeg = targetGeom.rotationDeg,
+                                            aspectLocked = s.isCornerAspectLocked(targetGeom.target),
+                                            minW = minW,
+                                            minH = minH,
+                                            excludeRoots = excl
+                                        )
+                                        buildSnapTargets(excl)
+                                        s.beginGestureTransaction()
+                                        change.consume()
+                                    }
+                                } else if (hitActiveBody && targetGeom != null && !targetGeom.isLocked) {
+                                    val baseline = s.captureTransformBaseline(targetGeom.target)
+                                    if (baseline != null) {
+                                        val excl = rootsForPaths(baseline.paths)
+                                        dragMode = ActiveDragMode.Move(baseline = baseline, excludeRoots = excl)
+                                        buildSnapTargets(excl)
+                                        s.beginGestureTransaction()
+                                        change.consume()
+                                    }
+                                } else if (hitAllContentBox && targetGeom != null && !targetGeom.isLocked) {
+                                    // Dragging anywhere inside Widget (All Layers) box moves ALL layers together.
+                                    // Quick tap (no drag) still falls through to select the tapped layer underneath.
+                                    val baseline = s.captureTransformBaseline(TransformTarget.AllContent)
+                                    if (baseline != null) {
+                                        val excl = rootsForPaths(baseline.paths)
+                                        dragMode = ActiveDragMode.Move(baseline = baseline, excludeRoots = excl)
+                                        buildSnapTargets(excl)
+                                        s.beginGestureTransaction()
+                                        change.consume()
+                                    }
+                                } else if (!isMultiActive && hitLayerIdx != null) {
+                                    val layerTarget = TransformTarget.Single(listOf(hitLayerIdx))
+                                    if (s.selectedPath != listOf(hitLayerIdx)) {
+                                        s.selectLayer(hitLayerIdx)
+                                        haptics.tick()
+                                    }
+                                    val baseline = s.captureTransformBaseline(layerTarget)
+                                    if (baseline != null) {
+                                        val excl = setOf(hitLayerIdx)
+                                        dragMode = ActiveDragMode.Move(baseline = baseline, excludeRoots = excl)
+                                        buildSnapTargets(excl)
                                         s.beginGestureTransaction()
                                         change.consume()
                                     }
@@ -267,66 +399,69 @@ internal fun BuilderCanvasOverlay(
 
                             val active = dragMode ?: continue
                             change.consume()
-                            val dCanvasX = totalDxPx / scaleX
-                            val dCanvasY = totalDyPx / scaleY
+                            val curVirt = toVirt(change.position)
+                            val dCanvasX = curVirt.x - downVirt.x
+                            val dCanvasY = curVirt.y - downVirt.y
                             val doSnap = s.snapEnabled
                             val threshold = 6f
 
                             when (active) {
                                 is ActiveDragMode.Move -> {
-                                    val rawX = active.startX + dCanvasX
-                                    val rawY = active.startY + dCanvasY
+                                    val b = active.baseline.bounds
+                                    val rawX = b.x + dCanvasX
+                                    val rawY = b.y + dCanvasY
                                     val snapX = if (doSnap) {
-                                        findBestBoxSnap(
-                                            start = rawX,
-                                            size = active.width,
-                                            targets = snapTargetsX,
-                                            threshold = threshold
-                                        )
+                                        findBestBoxSnap(rawX, b.width, snapTargetsX, threshold)
                                     } else {
                                         SnapResult(rawX, null)
                                     }
                                     val snapY = if (doSnap) {
-                                        findBestBoxSnap(
-                                            start = rawY,
-                                            size = active.height,
-                                            targets = snapTargetsY,
-                                            threshold = threshold
-                                        )
+                                        findBestBoxSnap(rawY, b.height, snapTargetsY, threshold)
                                     } else {
                                         SnapResult(rawY, null)
                                     }
                                     maybeHapticSnap(snapX.guide, snapY.guide)
                                     activeGuideX = snapX.guide
                                     activeGuideY = snapY.guide
-                                    s.updateLayerBounds(
-                                        index = active.layerIndex,
-                                        x = snapX.value - active.offsetX,
-                                        y = snapY.value - active.offsetY,
-                                        width = active.width,
-                                        height = active.height,
-                                        inGesture = true,
-                                        childIndex = active.childIndex
+                                    val dx = snapX.value - b.x
+                                    val dy = snapY.value - b.y
+                                    s.translateTargetFromBaseline(
+                                        baseline = active.baseline,
+                                        dx = dx,
+                                        dy = dy,
+                                        inGesture = true
                                     )
-                                    hudText = "X ${(snapX.value - active.offsetX).roundToInt()} · Y ${(snapY.value - active.offsetY).roundToInt()} · ${active.width.roundToInt()}×${active.height.roundToInt()}"
+                                    val count = active.baseline.paths.size
+                                    hudText = if (count > 1) {
+                                        "$count layers · X ${snapX.value.roundToInt()} · Y ${snapY.value.roundToInt()}"
+                                    } else {
+                                        "X ${snapX.value.roundToInt()} · Y ${snapY.value.roundToInt()} · ${b.width.roundToInt()}×${b.height.roundToInt()}"
+                                    }
                                 }
 
                                 is ActiveDragMode.Resize -> {
-                                    val minW = 12f
+                                    val b = active.baseline.bounds
+                                    val (localDx, localDy) = if (abs(active.baseRotDeg) > 0.01f) {
+                                        rotateVec(dCanvasX, dCanvasY, -active.baseRotDeg)
+                                    } else {
+                                        dCanvasX to dCanvasY
+                                    }
+                                    val allowEdgeSnap = doSnap && abs(active.baseRotDeg) < 0.01f
+                                    val minW = active.minW
                                     val minH = active.minH
-                                    var left = active.startX
-                                    var top = active.startY
-                                    var right = active.startX + active.startW
-                                    var bottom = active.startY + active.startH
+                                    var left = b.x
+                                    var top = b.y
+                                    var right = b.right
+                                    var bottom = b.bottom
                                     var gX: Float? = null
                                     var gY: Float? = null
 
                                     when (active.corner) {
                                         ResizeCorner.TOP_LEFT -> {
-                                            val rawL = (active.startX + dCanvasX).coerceAtMost(right - minW)
-                                            val rawT = (active.startY + dCanvasY).coerceAtMost(bottom - minH)
-                                            val sl = if (doSnap) findBestEdgeSnap(rawL, snapTargetsX, threshold) else SnapResult(rawL, null)
-                                            val st = if (doSnap) findBestEdgeSnap(rawT, snapTargetsY, threshold) else SnapResult(rawT, null)
+                                            val rawL = (b.x + localDx).coerceAtMost(right - minW)
+                                            val rawT = (b.y + localDy).coerceAtMost(bottom - minH)
+                                            val sl = if (allowEdgeSnap) findBestEdgeSnap(rawL, snapTargetsX, threshold) else SnapResult(rawL, null)
+                                            val st = if (allowEdgeSnap) findBestEdgeSnap(rawT, snapTargetsY, threshold) else SnapResult(rawT, null)
                                             left = sl.value.coerceAtMost(right - minW)
                                             top = st.value.coerceAtMost(bottom - minH)
                                             gX = sl.guide
@@ -334,10 +469,10 @@ internal fun BuilderCanvasOverlay(
                                         }
 
                                         ResizeCorner.TOP_RIGHT -> {
-                                            val rawR = max(left + minW, active.startX + active.startW + dCanvasX)
-                                            val rawT = (active.startY + dCanvasY).coerceAtMost(bottom - minH)
-                                            val sr = if (doSnap) findBestEdgeSnap(rawR, snapTargetsX, threshold) else SnapResult(rawR, null)
-                                            val st = if (doSnap) findBestEdgeSnap(rawT, snapTargetsY, threshold) else SnapResult(rawT, null)
+                                            val rawR = max(left + minW, b.right + localDx)
+                                            val rawT = (b.y + localDy).coerceAtMost(bottom - minH)
+                                            val sr = if (allowEdgeSnap) findBestEdgeSnap(rawR, snapTargetsX, threshold) else SnapResult(rawR, null)
+                                            val st = if (allowEdgeSnap) findBestEdgeSnap(rawT, snapTargetsY, threshold) else SnapResult(rawT, null)
                                             right = max(left + minW, sr.value)
                                             top = st.value.coerceAtMost(bottom - minH)
                                             gX = sr.guide
@@ -345,10 +480,10 @@ internal fun BuilderCanvasOverlay(
                                         }
 
                                         ResizeCorner.BOTTOM_LEFT -> {
-                                            val rawL = (active.startX + dCanvasX).coerceAtMost(right - minW)
-                                            val rawB = max(top + minH, active.startY + active.startH + dCanvasY)
-                                            val sl = if (doSnap) findBestEdgeSnap(rawL, snapTargetsX, threshold) else SnapResult(rawL, null)
-                                            val sb = if (doSnap) findBestEdgeSnap(rawB, snapTargetsY, threshold) else SnapResult(rawB, null)
+                                            val rawL = (b.x + localDx).coerceAtMost(right - minW)
+                                            val rawB = max(top + minH, b.bottom + localDy)
+                                            val sl = if (allowEdgeSnap) findBestEdgeSnap(rawL, snapTargetsX, threshold) else SnapResult(rawL, null)
+                                            val sb = if (allowEdgeSnap) findBestEdgeSnap(rawB, snapTargetsY, threshold) else SnapResult(rawB, null)
                                             left = sl.value.coerceAtMost(right - minW)
                                             bottom = max(top + minH, sb.value)
                                             gX = sl.guide
@@ -356,10 +491,10 @@ internal fun BuilderCanvasOverlay(
                                         }
 
                                         ResizeCorner.BOTTOM_RIGHT -> {
-                                            val rawR = max(left + minW, active.startX + active.startW + dCanvasX)
-                                            val rawB = max(top + minH, active.startY + active.startH + dCanvasY)
-                                            val sr = if (doSnap) findBestEdgeSnap(rawR, snapTargetsX, threshold) else SnapResult(rawR, null)
-                                            val sb = if (doSnap) findBestEdgeSnap(rawB, snapTargetsY, threshold) else SnapResult(rawB, null)
+                                            val rawR = max(left + minW, b.right + localDx)
+                                            val rawB = max(top + minH, b.bottom + localDy)
+                                            val sr = if (allowEdgeSnap) findBestEdgeSnap(rawR, snapTargetsX, threshold) else SnapResult(rawR, null)
+                                            val sb = if (allowEdgeSnap) findBestEdgeSnap(rawB, snapTargetsY, threshold) else SnapResult(rawB, null)
                                             right = max(left + minW, sr.value)
                                             bottom = max(top + minH, sb.value)
                                             gX = sr.guide
@@ -372,16 +507,52 @@ internal fun BuilderCanvasOverlay(
                                     maybeHapticSnap(gX, gY)
                                     activeGuideX = gX
                                     activeGuideY = gY
-                                    s.updateLayerBounds(
-                                        index = active.layerIndex,
-                                        x = left - active.offsetX,
-                                        y = top - active.offsetY,
-                                        width = finalW,
-                                        height = finalH,
+                                    s.resizeTargetFromBaseline(
+                                        baseline = active.baseline,
+                                        newBounds = LayerBounds(left, top, finalW, finalH),
+                                        aspectLocked = active.aspectLocked,
                                         inGesture = true,
-                                        childIndex = active.childIndex
+                                        anchorRatioX = active.corner.anchorRatioX,
+                                        anchorRatioY = active.corner.anchorRatioY
                                     )
-                                    hudText = "X ${(left - active.offsetX).roundToInt()} · Y ${(top - active.offsetY).roundToInt()} · ${finalW.roundToInt()}×${finalH.roundToInt()}"
+                                    val displayBounds = s.targetBounds(active.baseline.target)
+                                        ?: LayerBounds(left, top, finalW, finalH)
+                                    val lockSuffix = if (active.aspectLocked) " · Locked" else ""
+                                    hudText = "${displayBounds.width.roundToInt()}×${displayBounds.height.roundToInt()}$lockSuffix"
+                                }
+
+                                is ActiveDragMode.Rotate -> {
+                                    val curAngle = Math.toDegrees(
+                                        atan2(
+                                            (curVirt.y - active.pivotY).toDouble(),
+                                            (curVirt.x - active.pivotX).toDouble()
+                                        )
+                                    ).toFloat()
+                                    val rawDelta = wrapDegrees(curAngle - active.startAngleDeg)
+                                    val snapStep = if (doSnap) 15f else null
+                                    val displayedAngle = if (active.isSingle) {
+                                        val nextAbs = active.baseRotDeg + rawDelta
+                                        if (snapStep != null) (nextAbs / snapStep).roundToInt() * snapStep else nextAbs
+                                    } else {
+                                        if (snapStep != null) (rawDelta / snapStep).roundToInt() * snapStep else rawDelta
+                                    }
+                                    val wrappedDisplay = wrapDegrees(displayedAngle)
+                                    if (snapStep != null && lastSnapAngle != wrappedDisplay) {
+                                        if (lastSnapAngle != null) haptics.tick()
+                                        lastSnapAngle = wrappedDisplay
+                                    }
+                                    s.rotateTargetFromBaseline(
+                                        baseline = active.baseline,
+                                        deltaDegrees = rawDelta,
+                                        snapDegrees = snapStep,
+                                        inGesture = true
+                                    )
+                                    hudText = if (active.isSingle) {
+                                        "${wrappedDisplay.roundToInt()}°"
+                                    } else {
+                                        val signed = wrappedDisplay.roundToInt()
+                                        if (signed >= 0) "Rotate +$signed°" else "Rotate $signed°"
+                                    }
                                 }
                             }
                         }
@@ -398,15 +569,16 @@ internal fun BuilderCanvasOverlay(
     ) {
         val vw = state.preset.canvas.width.coerceAtLeast(1f)
         val vh = state.preset.canvas.height.coerceAtLeast(1f)
-        val selectedLayer = state.selectedLayer
+        val targetGeom = resolveTargetGeometry(state)
         val showZones = state.showTouchZones
         val zones = state.preset.touchZones
         val guideX = activeGuideX
         val guideY = activeGuideY
 
         Canvas(modifier = Modifier.fillMaxSize()) {
-            val scaleX = size.width / vw
-            val scaleY = size.height / vh
+            val pxW = size.width
+            val pxH = size.height
+            fun toPx(vx: Float, vy: Float): Offset = Offset(vx * (pxW / vw), vy * (pxH / vh))
 
             // Optional Illustrator alignment grid (20-unit spacing + center crosshair)
             if (state.showGrid) {
@@ -415,19 +587,17 @@ internal fun BuilderCanvasOverlay(
                 val step = 20f
                 var gx = step
                 while (gx < vw) {
-                    val px = gx * scaleX
-                    drawLine(gridColor, Offset(px, 0f), Offset(px, size.height), strokeWidth = gridStroke)
+                    drawLine(gridColor, toPx(gx, 0f), toPx(gx, vh), strokeWidth = gridStroke)
                     gx += step
                 }
                 var gy = step
                 while (gy < vh) {
-                    val py = gy * scaleY
-                    drawLine(gridColor, Offset(0f, py), Offset(size.width, py), strokeWidth = gridStroke)
+                    drawLine(gridColor, toPx(0f, gy), toPx(vw, gy), strokeWidth = gridStroke)
                     gy += step
                 }
                 val midColor = AetherColors.Accent.copy(alpha = 0.24f)
-                drawLine(midColor, Offset(size.width * 0.5f, 0f), Offset(size.width * 0.5f, size.height), strokeWidth = 0.8.dp.toPx())
-                drawLine(midColor, Offset(0f, size.height * 0.5f), Offset(size.width, size.height * 0.5f), strokeWidth = 0.8.dp.toPx())
+                drawLine(midColor, toPx(vw * 0.5f, 0f), toPx(vw * 0.5f, vh), strokeWidth = 0.8.dp.toPx())
+                drawLine(midColor, toPx(0f, vh * 0.5f), toPx(vw, vh * 0.5f), strokeWidth = 0.8.dp.toPx())
             }
 
             // Optional dashed green Touch Zones overlay
@@ -435,16 +605,20 @@ internal fun BuilderCanvasOverlay(
                 val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                 val strokeW = 1.2.dp.toPx()
                 zones.forEach { zone ->
-                    val topLeft = Offset(zone.x * scaleX, zone.y * scaleY)
-                    val zSize = Size(zone.width * scaleX, zone.height * scaleY)
+                    val tl = toPx(zone.x, zone.y)
+                    val br = toPx(zone.x + zone.width, zone.y + zone.height)
+                    val zSize = androidx.compose.ui.geometry.Size(
+                        width = (br.x - tl.x).coerceAtLeast(0f),
+                        height = (br.y - tl.y).coerceAtLeast(0f)
+                    )
                     drawRect(
                         color = AetherColors.Green.copy(alpha = 0.12f),
-                        topLeft = topLeft,
+                        topLeft = tl,
                         size = zSize
                     )
                     drawRect(
                         color = AetherColors.Green.copy(alpha = 0.90f),
-                        topLeft = topLeft,
+                        topLeft = tl,
                         size = zSize,
                         style = Stroke(width = strokeW, pathEffect = dashEffect)
                     )
@@ -453,77 +627,120 @@ internal fun BuilderCanvasOverlay(
 
             // Active magnetic snap guides
             if (guideX != null) {
-                val gx = guideX * scaleX
                 drawLine(
                     color = AetherColors.Accent.copy(alpha = 0.85f),
-                    start = Offset(gx, 0f),
-                    end = Offset(gx, size.height),
+                    start = toPx(guideX, 0f),
+                    end = toPx(guideX, vh),
                     strokeWidth = 1.dp.toPx()
                 )
             }
             if (guideY != null) {
-                val gy = guideY * scaleY
                 drawLine(
                     color = AetherColors.Accent.copy(alpha = 0.85f),
-                    start = Offset(0f, gy),
-                    end = Offset(size.width, gy),
+                    start = toPx(0f, guideY),
+                    end = toPx(vw, guideY),
                     strokeWidth = 1.dp.toPx()
                 )
             }
 
-            // Selected layer bounding box & 4 corner resize handles
-            if (selectedLayer != null) {
-                val (selOx, selOy) = state.selectedLayerParentOffset
-                val left = (selectedLayer.x + selOx) * scaleX
-                val top = (selectedLayer.y + selOy) * scaleY
-                val w = selectedLayer.width * scaleX
-                val h = selectedLayer.height * scaleY
-                val right = left + w
-                val bottom = top + h
+            // Unified selection frame, 4 corner resize handles, and top rotation knob
+            if (targetGeom != null) {
+                val cornersVirt = computeRotatedCornersVirtual(targetGeom)
+                val tl = toPx(cornersVirt[0].second.x, cornersVirt[0].second.y)
+                val tr = toPx(cornersVirt[1].second.x, cornersVirt[1].second.y)
+                val bl = toPx(cornersVirt[2].second.x, cornersVirt[2].second.y)
+                val br = toPx(cornersVirt[3].second.x, cornersVirt[3].second.y)
 
-                if (selectedLayer.locked) {
-                    val lockDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
-                    drawRect(
-                        color = AetherColors.LabelTertiary.copy(alpha = 0.85f),
-                        topLeft = Offset(left, top),
-                        size = Size(w, h),
-                        style = Stroke(width = 1.2.dp.toPx(), pathEffect = lockDash)
-                    )
-                } else {
-                    drawRect(
-                        color = AetherColors.Accent,
-                        topLeft = Offset(left, top),
-                        size = Size(w, h),
-                        style = Stroke(width = 1.2.dp.toPx())
-                    )
+                val boxPath = Path().apply {
+                    moveTo(tl.x, tl.y)
+                    lineTo(tr.x, tr.y)
+                    lineTo(br.x, br.y)
+                    lineTo(bl.x, bl.y)
+                    close()
+                }
 
-                    val handleRadius = 4.5.dp.toPx()
-                    val handleStroke = 1.6.dp.toPx()
-                    val corners = listOf(
-                        Offset(left, top),
-                        Offset(right, top),
-                        Offset(left, bottom),
-                        Offset(right, bottom)
-                    )
-                    corners.forEach { pt ->
-                        drawCircle(
-                            color = AetherColors.OnAccent,
-                            radius = handleRadius,
-                            center = pt
+                when {
+                    targetGeom.isLocked -> {
+                        val lockDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
+                        drawPath(
+                            path = boxPath,
+                            color = AetherColors.LabelTertiary.copy(alpha = 0.85f),
+                            style = Stroke(width = 1.2.dp.toPx(), pathEffect = lockDash)
                         )
-                        drawCircle(
-                            color = AetherColors.Accent,
-                            radius = handleRadius,
-                            center = pt,
-                            style = Stroke(width = handleStroke)
+                    }
+
+                    else -> {
+                        val isAllContent = targetGeom.target is TransformTarget.AllContent
+                        val isMulti = targetGeom.target is TransformTarget.Multi
+                        val strokeColor = if (isAllContent) {
+                            AetherColors.Accent.copy(alpha = 0.62f)
+                        } else {
+                            AetherColors.Accent
+                        }
+                        val frameEffect = if (isAllContent || isMulti) {
+                            PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
+                        } else {
+                            null
+                        }
+                        drawPath(
+                            path = boxPath,
+                            color = strokeColor,
+                            style = Stroke(width = 1.2.dp.toPx(), pathEffect = frameEffect)
                         )
+
+                        if (targetGeom.canRotate) {
+                            val topCenterPx = Offset((tl.x + tr.x) * 0.5f, (tl.y + tr.y) * 0.5f)
+                            val knobPx = computeRotationKnobPx(targetGeom, 28.dp.toPx(), ::toPx)
+                            drawLine(
+                                color = strokeColor.copy(alpha = 0.85f),
+                                start = topCenterPx,
+                                end = knobPx,
+                                strokeWidth = 1.1.dp.toPx()
+                            )
+                            val knobRadius = if (isAllContent) 4.8.dp.toPx() else 5.5.dp.toPx()
+                            drawCircle(
+                                color = AetherColors.OnAccent,
+                                radius = knobRadius,
+                                center = knobPx
+                            )
+                            drawCircle(
+                                color = strokeColor,
+                                radius = knobRadius,
+                                center = knobPx,
+                                style = Stroke(width = 1.6.dp.toPx())
+                            )
+                            drawCircle(
+                                color = strokeColor,
+                                radius = 1.6.dp.toPx(),
+                                center = knobPx
+                            )
+                        }
+
+                        val handleRadius = if (isAllContent) 4.0.dp.toPx() else 4.5.dp.toPx()
+                        val handleStroke = 1.6.dp.toPx()
+                        listOf(tl, tr, bl, br).forEach { pt ->
+                            drawCircle(
+                                color = AetherColors.OnAccent,
+                                radius = handleRadius,
+                                center = pt
+                            )
+                            drawCircle(
+                                color = strokeColor,
+                                radius = handleRadius,
+                                center = pt,
+                                style = Stroke(width = handleStroke)
+                            )
+                        }
                     }
                 }
             }
         }
 
-        val hud = hudText
-        if (hud != null) {
+        val badgeText = hudText ?: when (val t = targetGeom?.target) {
+            is TransformTarget.Multi -> "${t.paths.size} layers selected"
+            else -> null
+        }
+        if (badgeText != null) {
             Box(
                 modifier = Modifier
                     .align(Alignment.TopCenter)
@@ -534,12 +751,117 @@ internal fun BuilderCanvasOverlay(
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
                 BasicText(
-                    text = hud,
+                    text = badgeText,
                     style = AetherTypography.Mono.copy(color = AetherColors.Accent)
                 )
             }
         }
     }
+}
+
+private fun resolveTargetGeometry(state: WidgetBuilderState): TargetOverlayGeometry? {
+    val target = state.activeTransformTarget
+    val bounds = state.targetBounds(target) ?: return null
+    return when (target) {
+        is TransformTarget.Single -> {
+            val layer = LayerTransformEngine.getLayerAtPath(state.preset, target.path) ?: return null
+            val rawRot = layer.overlayRotationString()?.trim()
+            val hasDynamicRot = !rawRot.isNullOrEmpty() && rawRot.toFloatOrNull() == null
+            val rotDeg = if (hasDynamicRot) 0f else rawRot?.toFloatOrNull() ?: 0f
+            val (px, py) = layer.overlayPivotCoords()
+            TargetOverlayGeometry(
+                target = target,
+                bounds = bounds,
+                isLocked = LayerTransformEngine.isPathLocked(state.preset, target.path),
+                rotationDeg = rotDeg,
+                hasDynamicRotation = hasDynamicRot,
+                pivotRatioX = px,
+                pivotRatioY = py
+            )
+        }
+
+        is TransformTarget.Multi,
+        TransformTarget.AllContent -> TargetOverlayGeometry(
+            target = target,
+            bounds = bounds,
+            isLocked = false,
+            rotationDeg = 0f,
+            hasDynamicRotation = false,
+            pivotRatioX = 0.5f,
+            pivotRatioY = 0.5f
+        )
+    }
+}
+
+private fun computeRotatedCornersVirtual(geom: TargetOverlayGeometry): List<Pair<ResizeCorner, Offset>> {
+    val b = geom.bounds
+    val pivX = geom.pivotX
+    val pivY = geom.pivotY
+    val deg = geom.rotationDeg
+    return listOf(
+        ResizeCorner.TOP_LEFT to rotatePoint(b.x, b.y, pivX, pivY, deg),
+        ResizeCorner.TOP_RIGHT to rotatePoint(b.right, b.y, pivX, pivY, deg),
+        ResizeCorner.BOTTOM_LEFT to rotatePoint(b.x, b.bottom, pivX, pivY, deg),
+        ResizeCorner.BOTTOM_RIGHT to rotatePoint(b.right, b.bottom, pivX, pivY, deg)
+    )
+}
+
+private fun computeRotationKnobPx(
+    geom: TargetOverlayGeometry,
+    knobOffsetPx: Float,
+    toPx: (Float, Float) -> Offset
+): Offset {
+    val b = geom.bounds
+    val topCenterV = rotatePoint(b.centerX, b.y, geom.pivotX, geom.pivotY, geom.rotationDeg)
+    val botCenterV = rotatePoint(b.centerX, b.bottom, geom.pivotX, geom.pivotY, geom.rotationDeg)
+    val topPx = toPx(topCenterV.x, topCenterV.y)
+    val botPx = toPx(botCenterV.x, botCenterV.y)
+    val vx = topPx.x - botPx.x
+    val vy = topPx.y - botPx.y
+    val len = hypot(vx, vy)
+    return if (len > 0.001f) {
+        Offset(topPx.x + (vx / len) * knobOffsetPx, topPx.y + (vy / len) * knobOffsetPx)
+    } else {
+        Offset(topPx.x, topPx.y - knobOffsetPx)
+    }
+}
+
+private fun pointInRotatedBounds(pt: Offset, geom: TargetOverlayGeometry, pad: Float): Boolean {
+    val local = if (abs(geom.rotationDeg) > 0.01f) {
+        rotatePoint(pt.x, pt.y, geom.pivotX, geom.pivotY, -geom.rotationDeg)
+    } else {
+        pt
+    }
+    val b = geom.bounds
+    return local.x >= b.x - pad &&
+        local.x <= b.right + pad &&
+        local.y >= b.y - pad &&
+        local.y <= b.bottom + pad
+}
+
+private fun rotatePoint(x: Float, y: Float, pivX: Float, pivY: Float, degrees: Float): Offset {
+    if (abs(degrees) < 0.001f) return Offset(x, y)
+    val rad = degrees * (PI / 180.0)
+    val cosA = cos(rad).toFloat()
+    val sinA = sin(rad).toFloat()
+    val dx = x - pivX
+    val dy = y - pivY
+    return Offset(pivX + dx * cosA - dy * sinA, pivY + dx * sinA + dy * cosA)
+}
+
+private fun rotateVec(dx: Float, dy: Float, degrees: Float): Pair<Float, Float> {
+    if (abs(degrees) < 0.001f) return dx to dy
+    val rad = degrees * (PI / 180.0)
+    val cosA = cos(rad).toFloat()
+    val sinA = sin(rad).toFloat()
+    return (dx * cosA - dy * sinA) to (dx * sinA + dy * cosA)
+}
+
+private fun wrapDegrees(deg: Float): Float {
+    var norm = deg % 360f
+    if (norm > 180f) norm -= 360f
+    if (norm <= -180f) norm += 360f
+    return norm
 }
 
 private fun hitTestTopmostLayer(
@@ -554,10 +876,24 @@ private fun hitTestTopmostLayer(
         if (layer.locked) continue
         if (state.isOuterFrameBorderLayer(layer) && state.selectedLayerIndex != idx) continue
         val pad = if (layer is ShapeLayer && layer.shape.equals("line", ignoreCase = true)) 8f else 4f
-        val hit = canvasX >= layer.x - pad &&
-            canvasX <= layer.x + layer.width + pad &&
-            canvasY >= layer.y - pad &&
-            canvasY <= layer.y + layer.height + pad
+        val rawRot = layer.overlayRotationString()?.trim()
+        val rotDeg = rawRot?.toFloatOrNull() ?: 0f
+        val (pivRX, pivRY) = layer.overlayPivotCoords()
+        val local = if (abs(rotDeg) > 0.01f) {
+            rotatePoint(
+                canvasX,
+                canvasY,
+                layer.x + layer.width * pivRX,
+                layer.y + layer.height * pivRY,
+                -rotDeg
+            )
+        } else {
+            Offset(canvasX, canvasY)
+        }
+        val hit = local.x >= layer.x - pad &&
+            local.x <= layer.x + layer.width + pad &&
+            local.y >= layer.y - pad &&
+            local.y <= layer.y + layer.height + pad
         if (hit) return idx
     }
     return null
@@ -606,4 +942,20 @@ private fun findBestEdgeSnap(
         }
     }
     return SnapResult(bestValue, bestGuide)
+}
+
+private fun WidgetLayer.overlayRotationString(): String? = when (this) {
+    is ShapeLayer -> rotation
+    is PathLayer -> rotation
+    is TextLayer -> rotation
+    is ImageLayer -> rotation
+    is GroupLayer -> rotation
+}
+
+private fun WidgetLayer.overlayPivotCoords(): Pair<Float, Float> = when (this) {
+    is ShapeLayer -> pivotX to pivotY
+    is PathLayer -> pivotX to pivotY
+    is TextLayer -> pivotX to pivotY
+    is ImageLayer -> pivotX to pivotY
+    is GroupLayer -> pivotX to pivotY
 }

@@ -202,7 +202,8 @@ internal fun MtzAppPickerSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 200.dp, max = 380.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(min = 120.dp, max = 380.dp)
                     .clip(RoundedCornerShape(22.dp))
                     .background(AetherColors.SurfaceSecondary)
                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))

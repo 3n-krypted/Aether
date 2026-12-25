@@ -310,11 +310,12 @@ fun AetherFilePickerSheet(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 176.dp, max = 320.dp)
+                    .weight(1f, fill = false)
+                    .heightIn(min = 120.dp, max = 320.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(AetherColors.SurfaceLowest)
                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(20.dp)),
-                contentAlignment = Alignment.Center
+                contentAlignment = if (isScanning || filteredItems.isEmpty()) Alignment.Center else Alignment.TopStart
             ) {
                 when {
                     isScanning -> {
