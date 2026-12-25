@@ -178,6 +178,7 @@ data class TextLayer(
     override val flipY: Boolean = false,
     override val visibleWhen: String? = null,
     val curveRadius: Float = 0f,
+    val blendMode: String = "normal",
     val maskMode: String = "none" // "none" | "clip_next" | "clip_all" | "invert_next" | "invert_all"
 ) : WidgetLayer
 
@@ -200,6 +201,7 @@ data class ImageLayer(
     val blurRadius: Float = 0f,
     val dimAmount: Float = 0f,
     val grayscale: Boolean = false,
+    val blendMode: String = "normal",
     override val locked: Boolean = false,
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,

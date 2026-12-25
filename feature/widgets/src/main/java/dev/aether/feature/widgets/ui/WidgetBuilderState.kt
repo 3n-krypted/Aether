@@ -718,6 +718,11 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             is TextLayer -> moved.copy(
                 alpha = combinedAlpha,
+                blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
+                    groupBlend
+                } else {
+                    moved.blendMode
+                },
                 color = if (groupTint != null && WidgetStyleApplier.hasVisibleColor(moved.color)) {
                     groupTint
                 } else {
@@ -730,6 +735,11 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             )
             is ImageLayer -> moved.copy(
                 alpha = combinedAlpha,
+                blendMode = if (groupBlend != null && moved.blendMode.equals("normal", ignoreCase = true)) {
+                    groupBlend
+                } else {
+                    moved.blendMode
+                },
                 tint = if (groupTint != null && !WidgetStyleApplier.isMediaArtSrc(moved.src)) {
                     groupTint
                 } else {
@@ -2850,11 +2860,13 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 strokeColor = layer.strokeColor,
                 strokeWidth = layer.strokeWidth,
                 alpha = layer.alpha,
-                shadow = layer.shadow
+                shadow = layer.shadow,
+                blendMode = layer.blendMode
             )
             is ImageLayer -> LayerStyleClipboard(
                 cornerRadius = layer.cornerRadius,
-                alpha = layer.alpha
+                alpha = layer.alpha,
+                blendMode = layer.blendMode
             )
             is GroupLayer -> LayerStyleClipboard(
                 alpha = layer.alpha,
@@ -2905,11 +2917,13 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     strokeColor = clip.strokeColor,
                     strokeWidth = clip.strokeWidth,
                     alpha = clip.alpha,
-                    shadow = clip.shadow
+                    shadow = clip.shadow,
+                    blendMode = clip.blendMode
                 )
                 is ImageLayer -> layer.copy(
                     cornerRadius = clip.cornerRadius,
-                    alpha = clip.alpha
+                    alpha = clip.alpha,
+                    blendMode = clip.blendMode
                 )
                 is GroupLayer -> layer.copy(
                     alpha = clip.alpha,

@@ -1,29 +1,42 @@
 package dev.aether.feature.widgets.ui
 
+import android.view.WindowManager
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.animateColorAsState
+import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.spring
 import androidx.compose.animation.expandVertically
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.Orientation
+import androidx.compose.foundation.gestures.draggable
+import androidx.compose.foundation.gestures.rememberDraggableState
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.statusBarsPadding
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -32,21 +45,29 @@ import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PhotoLibrary
 import androidx.compose.material.icons.rounded.TextFields
+import androidx.compose.material3.Surface
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -61,6 +82,9 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.withTransform
+import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -69,9 +93,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.Dialog
+import androidx.compose.ui.window.DialogProperties
+import androidx.compose.ui.window.DialogWindowProvider
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
+import dev.aether.core.designsystem.components.HairlineDivider
+import dev.aether.core.designsystem.components.IosGroupedSection
 import dev.aether.core.designsystem.components.IosSwitch
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -88,6 +117,7 @@ import dev.aether.feature.widgets.schema.PathLayer
 import dev.aether.feature.widgets.schema.ShadowSpec
 import dev.aether.feature.widgets.schema.ShapeLayer
 import dev.aether.feature.widgets.schema.TextLayer
+import kotlinx.coroutines.launch
 import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.min
@@ -172,12 +202,74 @@ private val SHAPE_KINDS = listOf(
     "line" to "Line"
 )
 
-private val BLEND_MODES = listOf(
-    "normal" to "Normal",
-    "clear" to "Cutout",
-    "multiply" to "Multiply",
-    "lighten" to "Lighten"
+private data class BlendModeGroup(
+    val title: String,
+    val modes: List<Pair<String, String>>
 )
+
+private val BLEND_MODE_GROUPS = listOf(
+    BlendModeGroup(
+        title = "Basic",
+        modes = listOf(
+            "normal" to "Normal",
+            "clear" to "Cutout"
+        )
+    ),
+    BlendModeGroup(
+        title = "Darken",
+        modes = listOf(
+            "darken" to "Darken",
+            "multiply" to "Multiply",
+            "color_burn" to "Color Burn"
+        )
+    ),
+    BlendModeGroup(
+        title = "Lighten",
+        modes = listOf(
+            "lighten" to "Lighten",
+            "screen" to "Screen",
+            "color_dodge" to "Color Dodge",
+            "plus" to "Plus (Add)"
+        )
+    ),
+    BlendModeGroup(
+        title = "Contrast",
+        modes = listOf(
+            "overlay" to "Overlay",
+            "soft_light" to "Soft Light",
+            "hard_light" to "Hard Light"
+        )
+    ),
+    BlendModeGroup(
+        title = "Comparative",
+        modes = listOf(
+            "difference" to "Difference",
+            "exclusion" to "Exclusion"
+        )
+    ),
+    BlendModeGroup(
+        title = "Color (HSL)",
+        modes = listOf(
+            "hue" to "Hue",
+            "saturation" to "Saturation",
+            "color" to "Color",
+            "luminosity" to "Luminosity"
+        )
+    )
+)
+
+private val BLEND_MODE_LABELS: Map<String, String> =
+    BLEND_MODE_GROUPS.flatMap { it.modes }.toMap()
+
+private fun blendModeLabel(id: String): String {
+    val key = id.trim().lowercase(Locale.US).ifEmpty { "normal" }
+    val normalized = when (key) {
+        "cutout" -> "clear"
+        "add", "linear_dodge" -> "plus"
+        else -> key
+    }
+    return BLEND_MODE_LABELS[normalized] ?: "Normal"
+}
 
 private val GRADIENT_TYPES = listOf(
     "linear" to "Linear",
@@ -1157,24 +1249,9 @@ private fun ShapeEditSection(
             }
         }
 
-        BuilderSection(title = "Blend Mode") {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                BLEND_MODES.forEach { (id, label) ->
-                    BuilderChip(
-                        label = label,
-                        selected = layer.blendMode.equals(id, ignoreCase = true),
-                        onClick = {
-                            state.updateSelectedLayer { current ->
-                                if (current is ShapeLayer) current.copy(blendMode = id) else current
-                            }
-                        }
-                    )
-                }
+        BlendModeSection(layer.blendMode) { mode ->
+            state.updateSelectedLayer { current ->
+                if (current is ShapeLayer) current.copy(blendMode = mode) else current
             }
         }
 
@@ -1753,7 +1830,7 @@ private fun TextEditSection(
     var textAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = textAdvancedExpanded,
-        summary = "Lines, spacing, case, curve, mask & rules",
+        summary = "Lines, spacing, case, curve, blend & mask",
         onToggle = { textAdvancedExpanded = !textAdvancedExpanded }
     ) {
         BuilderSection(title = "Max Lines") {
@@ -1839,6 +1916,12 @@ private fun TextEditSection(
             },
             onValueChangeFinished = { state.commitGestureTransaction() }
         )
+
+        BlendModeSection(layer.blendMode) { mode ->
+            state.updateSelectedLayer { current ->
+                if (current is TextLayer) current.copy(blendMode = mode) else current
+            }
+        }
 
         BuilderSection(title = "Mask Mode") {
             Row(
@@ -2031,7 +2114,7 @@ private fun ImageEditSection(
     var imageAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = imageAdvancedExpanded,
-        summary = "Blur, dim, black & white & rules",
+        summary = "Blur, dim, B&W, blend & rules",
         onToggle = { imageAdvancedExpanded = !imageAdvancedExpanded }
     ) {
         BuilderSliderRow(
@@ -2075,6 +2158,12 @@ private fun ImageEditSection(
                 }
             }
         )
+
+        BlendModeSection(layer.blendMode) { mode ->
+            state.updateSelectedLayer { current ->
+                if (current is ImageLayer) current.copy(blendMode = mode) else current
+            }
+        }
 
         VisibilityFormulaSection(
             visibleWhen = layer.visibleWhen,
@@ -3599,19 +3688,259 @@ private fun VisibilityFormulaSection(
 
 @Composable
 private fun BlendModeSection(selected: String, onSelect: (String) -> Unit) {
-    BuilderSection(title = "Blend Mode") {
+    var sheetOpen by remember { mutableStateOf(false) }
+    val normalizedSelected = remember(selected) {
+        val k = selected.trim().lowercase(Locale.US).ifEmpty { "normal" }
+        when (k) {
+            "cutout" -> "clear"
+            "add", "linear_dodge" -> "plus"
+            else -> k
+        }
+    }
+    val isNormal = normalizedSelected == "normal"
+    val currentLabel = blendModeLabel(normalizedSelected)
+
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(14.dp))
+            .background(AetherColors.SurfaceElevated)
+            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
+            .tactileClick(pressedScale = 0.985f) { sheetOpen = true }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.SpaceBetween
+    ) {
+        BasicText(
+            text = "Blend Mode",
+            style = AetherTypography.BodyMedium.copy(color = AetherColors.LabelPrimary)
+        )
         Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(8.dp)
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
         ) {
-            BLEND_MODES.forEach { (id, label) ->
-                BuilderChip(
-                    label = label,
-                    selected = selected.equals(id, ignoreCase = true),
-                    onClick = { onSelect(id) }
+            BasicText(
+                text = currentLabel,
+                style = AetherTypography.Caption.copy(
+                    color = if (isNormal) AetherColors.LabelSecondary else AetherColors.Accent,
+                    fontWeight = if (isNormal) FontWeight.Normal else FontWeight.SemiBold
                 )
+            )
+            AetherIcon(
+                imageVector = Icons.Rounded.ChevronRight,
+                tint = AetherColors.LabelTertiary,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+    }
+
+    if (sheetOpen) {
+        BlendModeLivePickerSheet(
+            selected = normalizedSelected,
+            onSelect = onSelect,
+            onDismiss = { sheetOpen = false }
+        )
+    }
+}
+
+/** Scrimless bottom-docked sheet so the widget canvas above stays fully visible while live-testing modes. */
+@Composable
+private fun BlendModeLivePickerSheet(
+    selected: String,
+    onSelect: (String) -> Unit,
+    onDismiss: () -> Unit
+) {
+    val haptics = rememberAetherHaptics()
+    val scope = rememberCoroutineScope()
+    val dragOffsetY = remember { Animatable(0f) }
+    var sheetHeightPx by remember { mutableFloatStateOf(1f) }
+    val enterOffset = remember { Animatable(1f) }
+
+    LaunchedEffect(Unit) {
+        enterOffset.animateTo(
+            targetValue = 0f,
+            animationSpec = spring(dampingRatio = 0.86f, stiffness = Spring.StiffnessMediumLow)
+        )
+    }
+
+    val animateDismiss: () -> Unit = {
+        scope.launch {
+            enterOffset.animateTo(
+                targetValue = 1f,
+                animationSpec = spring(dampingRatio = 1f, stiffness = Spring.StiffnessMedium)
+            )
+            onDismiss()
+        }
+    }
+
+    Dialog(
+        onDismissRequest = animateDismiss,
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
+    ) {
+        val dialogWindow = (LocalView.current.parent as? DialogWindowProvider)?.window
+        SideEffect {
+            dialogWindow?.let { w ->
+                w.clearFlags(WindowManager.LayoutParams.FLAG_DIM_BEHIND)
+                w.setDimAmount(0f)
+                w.setWindowAnimations(0)
+            }
+        }
+
+        BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+            val maxSheetHeight = (maxHeight * 0.48f).coerceIn(280.dp, 420.dp)
+
+            // Transparent tap-outside area keeps the canvas completely crisp & bright
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = animateDismiss
+                    )
+            )
+
+            Surface(
+                modifier = Modifier
+                    .align(Alignment.BottomCenter)
+                    .fillMaxWidth()
+                    .heightIn(max = maxSheetHeight)
+                    .onSizeChanged { sheetHeightPx = it.height.toFloat().coerceAtLeast(1f) }
+                    .graphicsLayer {
+                        translationY = enterOffset.value * sheetHeightPx + dragOffsetY.value
+                    }
+                    .draggable(
+                        orientation = Orientation.Vertical,
+                        state = rememberDraggableState { delta ->
+                            scope.launch {
+                                dragOffsetY.snapTo((dragOffsetY.value + delta).coerceAtLeast(0f))
+                            }
+                        },
+                        onDragStopped = { velocity ->
+                            if (dragOffsetY.value > sheetHeightPx * 0.28f || velocity > 900f) {
+                                animateDismiss()
+                            } else {
+                                scope.launch {
+                                    dragOffsetY.animateTo(0f, spring(stiffness = Spring.StiffnessMedium))
+                                }
+                            }
+                        }
+                    ),
+                shape = RoundedCornerShape(topStart = 28.dp, topEnd = 28.dp),
+                color = AetherColors.SurfaceElevated,
+                border = BorderStroke(0.5.dp, AetherColors.Hairline),
+                shadowElevation = 20.dp
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .navigationBarsPadding()
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(top = 10.dp, bottom = 6.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .width(36.dp)
+                                .height(4.dp)
+                                .clip(CircleShape)
+                                .background(AetherColors.LabelTertiary.copy(alpha = 0.45f))
+                        )
+                    }
+
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        BasicText(
+                            text = "Blend Mode",
+                            style = AetherTypography.NavTitle.copy(
+                                fontSize = 20.sp,
+                                lineHeight = 25.sp,
+                                color = AetherColors.LabelPrimary
+                            )
+                        )
+                        Box(
+                            modifier = Modifier
+                                .clip(CircleShape)
+                                .background(AetherColors.SurfaceSecondary)
+                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                .tactileClick(pressedScale = 0.94f, onClick = animateDismiss)
+                                .padding(horizontal = 14.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = "Done",
+                                style = AetherTypography.Caption.copy(
+                                    color = AetherColors.Accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+
+                    HairlineDivider()
+
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .verticalScroll(rememberScrollState())
+                            .padding(horizontal = 16.dp, vertical = 12.dp),
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
+                    ) {
+                        BLEND_MODE_GROUPS.forEach { group ->
+                            IosGroupedSection(title = group.title) {
+                                group.modes.forEachIndexed { idx, (id, label) ->
+                                    val isSelected = selected == id
+                                    Row(
+                                        modifier = Modifier
+                                            .fillMaxWidth()
+                                            .clickable(
+                                                interactionSource = remember { MutableInteractionSource() },
+                                                indication = ripple(color = AetherColors.Accent.copy(alpha = 0.14f))
+                                            ) {
+                                                if (!isSelected) {
+                                                    haptics.tick()
+                                                    onSelect(id)
+                                                }
+                                            }
+                                            .padding(horizontal = 16.dp, vertical = 11.dp),
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.SpaceBetween
+                                    ) {
+                                        BasicText(
+                                            text = label,
+                                            style = AetherTypography.BodyMedium.copy(
+                                                color = if (isSelected) AetherColors.Accent else AetherColors.LabelPrimary,
+                                                fontWeight = if (isSelected) FontWeight.SemiBold else FontWeight.Normal
+                                            )
+                                        )
+                                        if (isSelected) {
+                                            AetherIcon(
+                                                imageVector = Icons.Rounded.Check,
+                                                tint = AetherColors.Accent,
+                                                modifier = Modifier.size(18.dp)
+                                            )
+                                        }
+                                    }
+                                    if (idx < group.modes.lastIndex) {
+                                        HairlineDivider(startIndent = true)
+                                    }
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                    }
+                }
             }
         }
     }

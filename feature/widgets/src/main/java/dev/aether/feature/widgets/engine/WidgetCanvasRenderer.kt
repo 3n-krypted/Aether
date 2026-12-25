@@ -220,37 +220,45 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             }
 
             when (layer) {
-                is ShapeLayer -> drawShape(
-                    canvas = canvas,
-                    layer = layer,
-                    bundleDir = bundleDir,
-                    snapshot = snapshot,
-                    globals = globals,
-                    virtualW = virtualW,
-                    virtualH = virtualH,
-                    effectiveCornerRadius = effectiveCornerRadius,
-                    isTransparentCanvas = isTransparentCanvas,
-                    isBackdropCandidate = isBackdropCandidate,
-                    styleOverride = styleOverride,
-                    accentOverride = accentOverride,
-                    surfaceTint = surfaceTintOverride,
-                    effectiveUse12HourClock = effectiveUse12HourClock
-                )
-                is PathLayer -> drawPath(canvas, layer, snapshot, globals, virtualW, virtualH, accentOverride)
-                is TextLayer -> drawText(
-                    canvas = canvas,
-                    layer = layer,
-                    bundleDir = bundleDir,
-                    snapshot = snapshot,
-                    globals = globals,
-                    virtualW = virtualW,
-                    virtualH = virtualH,
-                    styleOverride = styleOverride,
-                    accentOverride = accentOverride,
-                    textColorOverride = textColorOverride,
-                    effectiveUse12HourClock = effectiveUse12HourClock
-                )
-                is ImageLayer -> drawImage(canvas, layer, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride, textColorOverride, effectiveUse12HourClock)
+                is ShapeLayer -> withLayerBlend(canvas, layer.blendMode) {
+                    drawShape(
+                        canvas = canvas,
+                        layer = layer,
+                        bundleDir = bundleDir,
+                        snapshot = snapshot,
+                        globals = globals,
+                        virtualW = virtualW,
+                        virtualH = virtualH,
+                        effectiveCornerRadius = effectiveCornerRadius,
+                        isTransparentCanvas = isTransparentCanvas,
+                        isBackdropCandidate = isBackdropCandidate,
+                        styleOverride = styleOverride,
+                        accentOverride = accentOverride,
+                        surfaceTint = surfaceTintOverride,
+                        effectiveUse12HourClock = effectiveUse12HourClock
+                    )
+                }
+                is PathLayer -> withLayerBlend(canvas, layer.blendMode) {
+                    drawPath(canvas, layer, snapshot, globals, virtualW, virtualH, accentOverride)
+                }
+                is TextLayer -> withLayerBlend(canvas, layer.blendMode) {
+                    drawText(
+                        canvas = canvas,
+                        layer = layer,
+                        bundleDir = bundleDir,
+                        snapshot = snapshot,
+                        globals = globals,
+                        virtualW = virtualW,
+                        virtualH = virtualH,
+                        styleOverride = styleOverride,
+                        accentOverride = accentOverride,
+                        textColorOverride = textColorOverride,
+                        effectiveUse12HourClock = effectiveUse12HourClock
+                    )
+                }
+                is ImageLayer -> withLayerBlend(canvas, layer.blendMode) {
+                    drawImage(canvas, layer, bundleDir, snapshot, globals, virtualW, virtualH, styleOverride, textColorOverride, effectiveUse12HourClock)
+                }
                 is GroupLayer -> drawGroup(
                     canvas = canvas,
                     layer = layer,
@@ -436,48 +444,56 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             }
 
             when (child) {
-                is ShapeLayer -> drawShape(
-                    canvas = canvas,
-                    layer = child,
-                    bundleDir = bundleDir,
-                    snapshot = snapshot,
-                    globals = globals,
-                    virtualW = virtualW,
-                    virtualH = virtualH,
-                    effectiveCornerRadius = effectiveCornerRadius,
-                    isTransparentCanvas = isTransparentCanvas,
-                    isBackdropCandidate = false,
-                    styleOverride = styleOverride,
-                    accentOverride = accentOverride,
-                    surfaceTint = surfaceTint,
-                    effectiveUse12HourClock = effectiveUse12HourClock
-                )
-                is PathLayer -> drawPath(canvas, child, snapshot, globals, virtualW, virtualH, accentOverride)
-                is TextLayer -> drawText(
-                    canvas = canvas,
-                    layer = child,
-                    bundleDir = bundleDir,
-                    snapshot = snapshot,
-                    globals = globals,
-                    virtualW = virtualW,
-                    virtualH = virtualH,
-                    styleOverride = styleOverride,
-                    accentOverride = accentOverride,
-                    textColorOverride = textColorOverride ?: sharedTintInt,
-                    effectiveUse12HourClock = effectiveUse12HourClock
-                )
-                is ImageLayer -> drawImage(
-                    canvas = canvas,
-                    layer = child,
-                    bundleDir = bundleDir,
-                    snapshot = snapshot,
-                    globals = globals,
-                    virtualW = virtualW,
-                    virtualH = virtualH,
-                    styleOverride = styleOverride,
-                    textColorOverride = textColorOverride ?: sharedTintInt,
-                    effectiveUse12HourClock = effectiveUse12HourClock
-                )
+                is ShapeLayer -> withLayerBlend(canvas, child.blendMode) {
+                    drawShape(
+                        canvas = canvas,
+                        layer = child,
+                        bundleDir = bundleDir,
+                        snapshot = snapshot,
+                        globals = globals,
+                        virtualW = virtualW,
+                        virtualH = virtualH,
+                        effectiveCornerRadius = effectiveCornerRadius,
+                        isTransparentCanvas = isTransparentCanvas,
+                        isBackdropCandidate = false,
+                        styleOverride = styleOverride,
+                        accentOverride = accentOverride,
+                        surfaceTint = surfaceTint,
+                        effectiveUse12HourClock = effectiveUse12HourClock
+                    )
+                }
+                is PathLayer -> withLayerBlend(canvas, child.blendMode) {
+                    drawPath(canvas, child, snapshot, globals, virtualW, virtualH, accentOverride)
+                }
+                is TextLayer -> withLayerBlend(canvas, child.blendMode) {
+                    drawText(
+                        canvas = canvas,
+                        layer = child,
+                        bundleDir = bundleDir,
+                        snapshot = snapshot,
+                        globals = globals,
+                        virtualW = virtualW,
+                        virtualH = virtualH,
+                        styleOverride = styleOverride,
+                        accentOverride = accentOverride,
+                        textColorOverride = textColorOverride ?: sharedTintInt,
+                        effectiveUse12HourClock = effectiveUse12HourClock
+                    )
+                }
+                is ImageLayer -> withLayerBlend(canvas, child.blendMode) {
+                    drawImage(
+                        canvas = canvas,
+                        layer = child,
+                        bundleDir = bundleDir,
+                        snapshot = snapshot,
+                        globals = globals,
+                        virtualW = virtualW,
+                        virtualH = virtualH,
+                        styleOverride = styleOverride,
+                        textColorOverride = textColorOverride ?: sharedTintInt,
+                        effectiveUse12HourClock = effectiveUse12HourClock
+                    )
+                }
                 is GroupLayer -> drawGroup(
                     canvas = canvas,
                     layer = child,
@@ -866,7 +882,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         strokeWidth = layer.strokeWidth.coerceAtLeast(1f)
                         color = applyAlpha(parseColor(dynTrackColor, Color.DKGRAY), effectiveAlpha)
                     }
-                    trackPaint.applyLayerBlend(layer.blendMode)
+                    trackPaint.applyLayerBlend("")
                     if (segmentCount > 0) {
                         drawArcSegments(canvas, arcRect, layer, segmentCount, segmentCount, trackPaint)
                     } else if (layer.sweepAngle >= 360f) {
@@ -897,7 +913,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 }
                 applyShadow(arcPaint, layer.shadow)
                 arcPaint.applyDash(layer.strokeDash, layer.strokeDashGap)
-                arcPaint.applyLayerBlend(layer.blendMode)
+                arcPaint.applyLayerBlend("")
                 if (segmentCount > 0) {
                     val filled = (segmentCount * progress).roundToInt()
                     drawArcSegments(canvas, arcRect, layer, segmentCount, filled, arcPaint)
@@ -915,7 +931,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         style = Paint.Style.FILL
                         color = applyAlpha(parseColor(dynTrackColor, Color.DKGRAY), effectiveAlpha)
                     }
-                    trackPaint.applyLayerBlend(layer.blendMode)
+                    trackPaint.applyLayerBlend("")
                     if (segmentCount > 0) {
                         drawBarSegments(canvas, rect, layer, segmentCount, segmentCount, trackPaint)
                     } else {
@@ -943,7 +959,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         }
                     }
                     applyShadow(fillPaint, layer.shadow)
-                    fillPaint.applyLayerBlend(layer.blendMode)
+                    fillPaint.applyLayerBlend("")
                     if (segmentCount > 0) {
                         val filled = (segmentCount * progress).roundToInt()
                         drawBarSegments(canvas, rect, layer, segmentCount, filled, fillPaint)
@@ -974,7 +990,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 }
                 applyShadow(strokePaint, layer.shadow)
                 strokePaint.applyDash(layer.strokeDash, layer.strokeDashGap)
-                strokePaint.applyLayerBlend(layer.blendMode)
+                strokePaint.applyLayerBlend("")
                 canvas.drawLine(rect.left, rect.top, rect.right, rect.bottom, strokePaint)
             }
 
@@ -1028,7 +1044,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                             style = Paint.Style.FILL
                             color = applyAlpha(parseColor(dynTrackColor, Color.DKGRAY), effectiveAlpha)
                         }
-                        trackPaint.applyLayerBlend(layer.blendMode)
+                        trackPaint.applyLayerBlend("")
                         canvas.drawPath(shapePath, trackPaint)
                     }
                 }
@@ -1078,7 +1094,6 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                             }
                             val bmpPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
                                 alpha = alphaInt
-                                applyLayerBlend(layer.blendMode)
                             }
                             canvas.save()
                             canvas.clipPath(clipPath)
@@ -1103,7 +1118,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         }
                     }
                     applyShadow(fillPaint, layer.shadow)
-                    fillPaint.applyLayerBlend(layer.blendMode)
+                    fillPaint.applyLayerBlend("")
                     if (fillPath != null) {
                         canvas.drawPath(fillPath, fillPaint)
                     } else if (kind == "circle") {
@@ -1130,7 +1145,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         }
                     }
                     strokePaint.applyDash(layer.strokeDash, layer.strokeDashGap)
-                    strokePaint.applyLayerBlend(layer.blendMode)
+                    strokePaint.applyLayerBlend("")
                     if (fillPath != null) {
                         canvas.drawPath(shapePath ?: fillPath, strokePaint)
                     } else if (kind == "circle") {
@@ -1162,15 +1177,51 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }
     }
 
-    /** CLEAR punches a transparent hole through everything already drawn, canvas fill included. */
+    private fun isCustomBlendMode(mode: String): Boolean {
+        val m = mode.trim()
+        return m.isNotEmpty() && !m.equals("normal", ignoreCase = true)
+    }
+
+    /** Composites an entire layer offscreen so fill, stroke, shadow, text, and images blend as one unit. */
+    private inline fun withLayerBlend(canvas: Canvas, mode: String, block: () -> Unit) {
+        if (!isCustomBlendMode(mode)) {
+            block()
+            return
+        }
+        val blendPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+            applyLayerBlend(mode)
+        }
+        val saveCount = canvas.saveLayer(null, blendPaint)
+        try {
+            block()
+        } finally {
+            canvas.restoreToCount(saveCount)
+        }
+    }
+
+    /** Maps Photoshop-compatible blend mode IDs to native Android BlendMode (API 29+).
+     *  `"clear"` uses DST_OUT inside saveLayer so only the layer's alpha silhouette punches a hole. */
     private fun Paint.applyLayerBlend(mode: String) {
-        blendMode = when (mode.lowercase(Locale.US)) {
-            "clear" -> BlendMode.CLEAR
+        blendMode = when (mode.trim().lowercase(Locale.US)) {
+            "clear", "cutout" -> BlendMode.DST_OUT
+            "darken" -> BlendMode.DARKEN
             "multiply" -> BlendMode.MULTIPLY
+            "color_burn" -> BlendMode.COLOR_BURN
             "lighten" -> BlendMode.LIGHTEN
+            "screen" -> BlendMode.SCREEN
+            "color_dodge" -> BlendMode.COLOR_DODGE
+            "plus", "add", "linear_dodge" -> BlendMode.PLUS
+            "overlay" -> BlendMode.OVERLAY
+            "soft_light" -> BlendMode.SOFT_LIGHT
+            "hard_light" -> BlendMode.HARD_LIGHT
+            "difference" -> BlendMode.DIFFERENCE
+            "exclusion" -> BlendMode.EXCLUSION
+            "hue" -> BlendMode.HUE
+            "saturation" -> BlendMode.SATURATION
+            "color" -> BlendMode.COLOR
+            "luminosity" -> BlendMode.LUMINOSITY
             else -> null
         }
-        if (blendMode == BlendMode.CLEAR) clearShadowLayer()
     }
 
     private fun segmentCountOf(layer: ShapeLayer): Int =
@@ -1361,7 +1412,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                 }
             }
             applyShadow(fillPaint, layer.shadow)
-            fillPaint.applyLayerBlend(layer.blendMode)
+            fillPaint.applyLayerBlend("")
             canvas.drawPath(path, fillPaint)
         }
 
@@ -1382,7 +1433,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             }
             applyShadow(strokePaint, layer.shadow)
             strokePaint.applyDash(layer.strokeDash / avgScale, layer.strokeDashGap / avgScale)
-            strokePaint.applyLayerBlend(layer.blendMode)
+            strokePaint.applyLayerBlend("")
             canvas.drawPath(path, strokePaint)
         }
 
