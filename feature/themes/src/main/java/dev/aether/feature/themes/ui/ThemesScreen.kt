@@ -43,6 +43,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Brush
+import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.runtime.Composable
@@ -145,6 +146,36 @@ fun ThemesScreen(
     var isGuardToggling by remember { mutableStateOf(false) }
     var showConsoleSheet by remember { mutableStateOf(false) }
     var showMtzPickerSheet by remember { mutableStateOf(false) }
+    var showStoreThemesSheet by remember { mutableStateOf(false) }
+    var isScanningStore by remember { mutableStateOf(false) }
+    var storeThemeEntries by remember { mutableStateOf<List<dev.aether.feature.themes.engine.StoreThemeEntry>>(emptyList()) }
+    var storeScanError by remember { mutableStateOf<String?>(null) }
+    var extractingStoreLocalId by remember { mutableStateOf<String?>(null) }
+    var extractProgressText by remember { mutableStateOf("") }
+
+    val refreshStoreThemes: () -> Unit = {
+        scope.launch {
+            isScanningStore = true
+            storeScanError = null
+            val res = repository.scanStoreThemes(config)
+            isScanningStore = false
+            res.onSuccess { list ->
+                storeThemeEntries = list
+            }.onFailure { err ->
+                storeScanError = err.message ?: "Failed to scan Theme Store folder"
+            }
+        }
+    }
+
+    val openStoreThemes: () -> Unit = {
+        if (shizukuTone != ShizukuPillTone.Connected) {
+            onBanner("Shizuku is not connected. Tap Shizuku pill to connect.", AetherBannerTone.INFO)
+            onShizukuClick()
+        } else {
+            showStoreThemesSheet = true
+            refreshStoreThemes()
+        }
+    }
 
     val handleToggleGuard: (Boolean) -> Unit = { enable ->
         if (!isGuardToggling) {
@@ -472,6 +503,12 @@ fun ThemesScreen(
                         }
                     }
                     HeaderIconButton(
+                        icon = Icons.Rounded.CloudDownload,
+                        contentDescription = "Extract Store Theme",
+                        onClick = openStoreThemes
+                    )
+                    Spacer(modifier = Modifier.width(8.dp))
+                    HeaderIconButton(
                         icon = Icons.Rounded.Brush,
                         contentDescription = "New Icon Pack in MTZ Studio",
                         onClick = { onOpenMtzStudio(null) }
@@ -493,6 +530,45 @@ fun ThemesScreen(
                 onDelete = { showDeleteConfirm = true }
             )
         }
+
+        StoreThemesSheet(
+            visible = showStoreThemesSheet,
+            isScanning = isScanningStore,
+            entries = storeThemeEntries,
+            errorMessage = storeScanError,
+            extractingLocalId = extractingStoreLocalId,
+            extractProgress = extractProgressText,
+            onRefresh = refreshStoreThemes,
+            onImportTheme = { entry ->
+                if (extractingStoreLocalId == null) {
+                    scope.launch {
+                        extractingStoreLocalId = entry.localId
+                        extractProgressText = "Starting extraction…"
+                        val res = repository.extractAndImportStoreTheme(entry) { msg ->
+                            extractProgressText = msg
+                        }
+                        extractingStoreLocalId = null
+                        extractProgressText = ""
+                        res.onSuccess { (pkg, report) ->
+                            showStoreThemesSheet = false
+                            haptics.confirm()
+                            val skippedNote = if (report.skippedModules.isNotEmpty()) {
+                                " (${report.skippedModules.size} protected skipped)"
+                            } else {
+                                ""
+                            }
+                            onBanner(
+                                "Imported '${pkg.title}' · ${report.includedModules.size} modules$skippedNote",
+                                AetherBannerTone.SUCCESS
+                            )
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to extract theme", AetherBannerTone.ERROR)
+                        }
+                    }
+                }
+            },
+            onDismiss = { showStoreThemesSheet = false }
+        )
 
         ThemeDetailSheet(
             theme = selectedTheme,

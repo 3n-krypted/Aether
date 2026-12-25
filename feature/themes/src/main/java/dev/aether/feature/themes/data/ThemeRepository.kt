@@ -142,6 +142,64 @@ class ThemeRepository(
         }
     }
 
+    suspend fun scanStoreThemes(config: ThemeEngineConfig) =
+        dev.aether.feature.themes.engine.StoreThemeExtractor.scanStoreThemes(shizuku, config)
+
+    suspend fun extractAndImportStoreTheme(
+        entry: dev.aether.feature.themes.engine.StoreThemeEntry,
+        onProgress: (String) -> Unit = {}
+    ): Result<Pair<ThemePackage, dev.aether.feature.themes.engine.StoreExtractReport>> = withContext(Dispatchers.IO) {
+        val id = UUID.randomUUID().toString()
+        val destFile = File(directories.themes, "$id.mtz")
+        val previewDir = File(directories.themePreviews, id)
+        val bridgeRoot = (appContext.getExternalFilesDir("mtz_stage") ?: directories.themesStaging).apply {
+            if (!exists()) mkdirs()
+        }
+        val tempWorkDir = File(bridgeRoot, "store_extract_$id")
+        try {
+            val report = dev.aether.feature.themes.engine.StoreThemeExtractor.extractToMtz(
+                shizuku = shizuku,
+                entry = entry,
+                destMtzFile = destFile,
+                tempWorkDir = tempWorkDir,
+                onProgress = onProgress
+            ).getOrThrow()
+
+            val safeName = entry.title.trim()
+                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+                .replace(Regex("\\s+"), "_")
+                .ifBlank { "Store_Theme" } + ".mtz"
+
+            val inspected = MtzInspector.inspect(destFile, safeName)
+            val previews = MtzInspector.extractPreviews(destFile, previewDir)
+            if (previews.isEmpty()) {
+                previewDir.mkdirs()
+                File(previewDir, NO_PREVIEW_MARKER).createNewFile()
+            }
+
+            val pkg = ThemePackage(
+                id = id,
+                fileName = safeName,
+                filePath = destFile.absolutePath,
+                title = inspected.title.ifBlank { entry.title },
+                author = inspected.author.ifBlank { entry.author },
+                version = inspected.version.ifBlank { entry.version },
+                uiVersion = inspected.uiVersion,
+                modules = inspected.modules,
+                previewPaths = previews,
+                fileSizeBytes = destFile.length(),
+                addedAtEpochMs = System.currentTimeMillis()
+            )
+            updateThemes { listOf(pkg) + it }
+            Result.success(pkg to report)
+        } catch (t: Throwable) {
+            tempWorkDir.deleteRecursively()
+            destFile.delete()
+            previewDir.deleteRecursively()
+            Result.failure(t)
+        }
+    }
+
     suspend fun backfillMissingPreviews() = withContext(Dispatchers.IO) {
         val current = themes.first()
         val extractedMap = mutableMapOf<String, List<String>>()

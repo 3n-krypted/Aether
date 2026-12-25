@@ -29,8 +29,11 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -57,6 +60,9 @@ import dev.aether.core.designsystem.components.IosValueRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
+import dev.aether.core.designsystem.theme.tactileClick
+import dev.aether.feature.themes.engine.StoreThemeEntry
+import dev.aether.feature.themes.engine.StoreThemeExtractor
 import dev.aether.feature.themes.guard.ThemeGuardSnapshot
 import dev.aether.feature.themes.model.ConsoleEntry
 import dev.aether.feature.themes.model.ConsoleLevel
@@ -519,6 +525,170 @@ fun ThemeConsoleSheet(
                             )
                         }
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun StoreThemesSheet(
+    visible: Boolean,
+    isScanning: Boolean,
+    entries: List<StoreThemeEntry>,
+    errorMessage: String?,
+    extractingLocalId: String?,
+    extractProgress: String,
+    onRefresh: () -> Unit,
+    onImportTheme: (StoreThemeEntry) -> Unit,
+    onDismiss: () -> Unit
+) {
+    IosModalSheet(
+        visible = visible,
+        title = "Store Themes",
+        onDismiss = {
+            if (extractingLocalId == null) onDismiss()
+        }
+    ) {
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
+            when {
+                extractingLocalId != null -> {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clip(RoundedCornerShape(18.dp))
+                            .background(AetherColors.SurfaceSecondary)
+                            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                        ) {
+                            BasicText(
+                                text = "Extracting Theme…",
+                                style = AetherTypography.BodyMedium.copy(
+                                    color = AetherColors.LabelPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                            BasicText(
+                                text = extractProgress.ifBlank { "Repacking unencrypted modules to .mtz…" },
+                                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+                            )
+                        }
+                    }
+                }
+
+                isScanning -> {
+                    BasicText(
+                        text = "Scanning Xiaomi Theme Store downloads…",
+                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                        modifier = Modifier.padding(vertical = 18.dp)
+                    )
+                }
+
+                !errorMessage.isNullOrBlank() -> {
+                    BasicText(
+                        text = errorMessage,
+                        style = AetherTypography.Caption.copy(color = AetherColors.Red),
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                    IosPillButton(
+                        label = "Retry Scan",
+                        containerColor = AetherColors.SurfaceTertiary,
+                        contentColor = AetherColors.LabelPrimary,
+                        onClick = onRefresh,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                entries.isEmpty() -> {
+                    BasicText(
+                        text = "No downloaded Xiaomi Theme Store themes found. Download one from the Themes app first, then refresh.",
+                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                        modifier = Modifier.padding(vertical = 12.dp)
+                    )
+                    IosPillButton(
+                        label = "Refresh",
+                        containerColor = AetherColors.SurfaceTertiary,
+                        contentColor = AetherColors.LabelPrimary,
+                        onClick = onRefresh,
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+
+                else -> {
+                    BasicText(
+                        text = "Tap a theme to extract unencrypted modules into your Aether Library.",
+                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+                    )
+                    IosGroupedSection {
+                        LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
+                            items(items = entries, key = { it.localId }) { entry ->
+                                val idx = entries.indexOf(entry)
+                                Row(
+                                    modifier = Modifier
+                                        .fillMaxWidth()
+                                        .tactileClick(pressedScale = 0.98f) { onImportTheme(entry) }
+                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    Column(
+                                        modifier = Modifier.weight(1f),
+                                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                                    ) {
+                                        BasicText(
+                                            text = entry.title,
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = AetherTypography.BodyMedium.copy(
+                                                color = AetherColors.LabelPrimary,
+                                                fontWeight = FontWeight.SemiBold
+                                            )
+                                        )
+                                        val sizeText = StoreThemeExtractor.formatSize(entry.totalSizeBytes)
+                                        BasicText(
+                                            text = "${entry.author} · ${entry.modules.size} modules · $sizeText",
+                                            maxLines = 1,
+                                            overflow = TextOverflow.Ellipsis,
+                                            style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
+                                        )
+                                    }
+                                    Box(
+                                        modifier = Modifier
+                                            .clip(CircleShape)
+                                            .background(AetherColors.Accent)
+                                            .padding(horizontal = 12.dp, vertical = 6.dp),
+                                        contentAlignment = Alignment.Center
+                                    ) {
+                                        BasicText(
+                                            text = "Import",
+                                            style = AetherTypography.Caption.copy(
+                                                color = AetherColors.OnAccent,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
+                                }
+                                if (idx < entries.lastIndex) {
+                                    HairlineDivider(startIndent = true)
+                                }
+                            }
+                        }
+                    }
+                    IosPillButton(
+                        label = "Refresh List",
+                        containerColor = AetherColors.SurfaceTertiary,
+                        contentColor = AetherColors.LabelPrimary,
+                        onClick = onRefresh,
+                        modifier = Modifier.fillMaxWidth()
+                    )
                 }
             }
         }
