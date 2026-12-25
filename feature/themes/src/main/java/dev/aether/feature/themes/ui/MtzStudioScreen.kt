@@ -104,6 +104,7 @@ import dev.aether.core.designsystem.components.IosActionRow
 import dev.aether.core.designsystem.components.IosGroupedSection
 import dev.aether.core.designsystem.components.IosModalSheet
 import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.SelectionCheckBadge
 import dev.aether.core.designsystem.components.IosSwitch
 import dev.aether.core.designsystem.components.IosToggleRow
 import dev.aether.core.designsystem.theme.AetherColors
@@ -114,6 +115,7 @@ import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.themes.data.ThemeRepository
 import dev.aether.feature.themes.model.ThemeEngineConfig
 import dev.aether.feature.themes.model.ThemePackage
+import dev.aether.feature.themes.studio.AttachableWidgetOption
 import dev.aether.feature.themes.studio.MtzIconEntry
 import dev.aether.feature.themes.studio.MtzIconThumbCache
 import dev.aether.feature.themes.studio.MtzModuleItem
@@ -160,7 +162,9 @@ fun MtzStudioScreen(
     onClose: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     onDirtyChange: (Boolean) -> Unit = {},
-    onBusyChange: (Boolean) -> Unit = {}
+    onBusyChange: (Boolean) -> Unit = {},
+    availableWidgets: List<AttachableWidgetOption> = emptyList(),
+    onExportWidgetsForAttach: (suspend (List<String>, File) -> Result<List<Pair<String, String>>>)? = null
 ) {
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
@@ -201,6 +205,9 @@ fun MtzStudioScreen(
     var showAppPicker by remember { mutableStateOf(false) }
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showMixThemePicker by remember { mutableStateOf(false) }
+    var showWidgetAttachPicker by remember { mutableStateOf(false) }
+    var selectedAttachWidgetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isAttachingWidgets by remember { mutableStateOf(false) }
     var mixTargetTheme by remember { mutableStateOf<ThemePackage?>(null) }
     var mixTargetModules by remember { mutableStateOf<List<MtzModuleItem>>(emptyList()) }
     var isLoadingMixModules by remember { mutableStateOf(false) }
@@ -668,6 +675,7 @@ fun MtzStudioScreen(
                                 MtzStudioTab.MODULES -> MtzModulesTab(
                                     workspace = ws,
                                     canMixFromLibrary = allThemes.any { it.id != ws.sourceTheme?.id },
+                                    canAttachWidgets = availableWidgets.isNotEmpty() && onExportWidgetsForAttach != null,
                                     onToggleModule = { modKey, included ->
                                         workspace = ws.copy(
                                             modules = ws.modules.map {
@@ -676,7 +684,11 @@ fun MtzStudioScreen(
                                         )
                                         hasChanges = true
                                     },
-                                    onOpenMixPicker = { showMixThemePicker = true }
+                                    onOpenMixPicker = { showMixThemePicker = true },
+                                    onOpenWidgetAttachPicker = {
+                                        selectedAttachWidgetIds = emptySet()
+                                        showWidgetAttachPicker = true
+                                    }
                                 )
 
                                 MtzStudioTab.INFO -> MtzInfoTab(
@@ -958,6 +970,144 @@ fun MtzStudioScreen(
                         }
                     }
                 }
+            }
+        }
+
+        IosModalSheet(
+            visible = showWidgetAttachPicker,
+            title = "Attach Widgets",
+            onDismiss = {
+                if (!isAttachingWidgets) showWidgetAttachPicker = false
+            }
+        ) {
+            if (availableWidgets.isEmpty()) {
+                BasicText(
+                    text = "No widgets in your Aether library yet.",
+                    style = AetherTypography.Caption,
+                    modifier = Modifier.padding(vertical = 18.dp)
+                )
+            } else {
+                BasicText(
+                    text = "Selected widgets merge into aether_widgets/ without affecting Xiaomi theme modules.",
+                    style = AetherTypography.Caption,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Spacer(modifier = Modifier.height(12.dp))
+                IosGroupedSection {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        items(items = availableWidgets, key = { it.id }) { opt ->
+                            val isSelected = opt.id in selectedAttachWidgetIds
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .tactileClick {
+                                        if (!isAttachingWidgets) {
+                                            selectedAttachWidgetIds = if (isSelected) {
+                                                selectedAttachWidgetIds - opt.id
+                                            } else {
+                                                selectedAttachWidgetIds + opt.id
+                                            }
+                                        }
+                                    }
+                                    .padding(horizontal = 18.dp, vertical = 12.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    BasicText(
+                                        text = opt.name,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = AetherTypography.BodyMedium
+                                    )
+                                    BasicText(
+                                        text = opt.subtitle,
+                                        maxLines = 1,
+                                        overflow = TextOverflow.Ellipsis,
+                                        style = AetherTypography.Caption
+                                    )
+                                }
+                                SelectionCheckBadge(selected = isSelected)
+                            }
+                            HairlineDivider(startIndent = true)
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                val count = selectedAttachWidgetIds.size
+                IosPillButton(
+                    label = when {
+                        isAttachingWidgets -> "Bundling…"
+                        count == 0 -> "Select Widgets"
+                        count == 1 -> "Attach 1 Widget"
+                        else -> "Attach $count Widgets"
+                    },
+                    containerColor = AetherColors.Accent,
+                    contentColor = AetherColors.OnAccent,
+                    enabled = count > 0 && !isAttachingWidgets && onExportWidgetsForAttach != null,
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                    onClick = {
+                        val curWs = workspace ?: return@IosPillButton
+                        val exportFn = onExportWidgetsForAttach ?: return@IosPillButton
+                        val chosenIds = selectedAttachWidgetIds.toList()
+                        scope.launch {
+                            isAttachingWidgets = true
+                            val stageDir = File(curWs.workDir, "attached_widgets_${System.currentTimeMillis()}")
+                            val res = exportFn(chosenIds, stageDir)
+                            isAttachingWidgets = false
+                            res.onSuccess { exported ->
+                                if (exported.isEmpty()) {
+                                    onBanner("No widgets attached", AetherBannerTone.INFO)
+                                    return@onSuccess
+                                }
+                                val mergedArchives = curWs.attachedWidgetArchives + exported
+                                val addedBytes = exported.sumOf { (_, p) -> File(p).length().coerceAtLeast(0L) }
+                                val existingMod = curWs.modules.firstOrNull { it.key.equals("aether_widgets", ignoreCase = true) }
+                                val totalBytes = (existingMod?.sizeBytes ?: 0L) + addedBytes
+                                val existingCountHint = existingMod?.subtitleOverride
+                                    ?.let { Regex("^(\\d+)\\s+widget").find(it)?.groupValues?.get(1)?.toIntOrNull() }
+                                    ?: 0
+                                val combinedLabelCount = existingCountHint + exported.size
+                                val wLabel = if (combinedLabelCount == 1) "1 widget" else "$combinedLabelCount widgets"
+                                val sizeLabel = MtzStudioEngine.formatBytes(totalBytes)
+                                val updatedMod = (existingMod ?: MtzModuleItem(
+                                    key = "aether_widgets",
+                                    displayName = "Aether Widgets",
+                                    isNestedZip = false,
+                                    isFolderPrefix = true,
+                                    sizeBytes = 0L,
+                                    included = true,
+                                    badgeLabel = "AETHER"
+                                )).copy(
+                                    sizeBytes = totalBytes,
+                                    included = true,
+                                    badgeLabel = "AETHER",
+                                    subtitleOverride = "$wLabel · $sizeLabel · Aether only"
+                                )
+                                val updatedModules = curWs.modules.filterNot {
+                                    it.key.equals("aether_widgets", ignoreCase = true)
+                                } + updatedMod
+                                workspace = curWs.copy(
+                                    modules = updatedModules,
+                                    attachedWidgetArchives = mergedArchives
+                                )
+                                hasChanges = true
+                                showWidgetAttachPicker = false
+                                selectedAttachWidgetIds = emptySet()
+                                haptics.confirm()
+                                val msgLabel = if (exported.size == 1) "1 widget" else "${exported.size} widgets"
+                                onBanner("Attached $msgLabel to aether_widgets/", AetherBannerTone.SUCCESS)
+                            }.onFailure { err ->
+                                onBanner(err.message ?: "Failed to attach widgets", AetherBannerTone.ERROR)
+                            }
+                        }
+                    }
+                )
             }
         }
 
@@ -1893,8 +2043,10 @@ private fun MtzSpecialAssetSheet(
 private fun MtzModulesTab(
     workspace: MtzStudioWorkspace,
     canMixFromLibrary: Boolean,
+    canAttachWidgets: Boolean,
     onToggleModule: (String, Boolean) -> Unit,
-    onOpenMixPicker: () -> Unit
+    onOpenMixPicker: () -> Unit,
+    onOpenWidgetAttachPicker: () -> Unit
 ) {
     Column(
         modifier = Modifier
@@ -1935,19 +2087,22 @@ private fun MtzModulesTab(
                                 Box(
                                     modifier = Modifier
                                         .clip(CircleShape)
-                                        .background(AetherColors.SurfaceTertiary)
+                                        .background(
+                                            if (mod.badgeLabel != null) AetherColors.Accent.copy(alpha = 0.16f)
+                                            else AetherColors.SurfaceTertiary
+                                        )
                                         .padding(horizontal = 7.dp, vertical = 2.dp)
                                 ) {
                                     BasicText(
-                                        text = if (mod.isNestedZip) "ZIP" else "DIR",
+                                        text = mod.badgeLabel ?: if (mod.isNestedZip) "ZIP" else "DIR",
                                         style = AetherTypography.TabLabel.copy(
-                                            color = AetherColors.LabelSecondary,
+                                            color = if (mod.badgeLabel != null) AetherColors.Accent else AetherColors.LabelSecondary,
                                             fontSize = 9.5.sp
                                         )
                                     )
                                 }
                             }
-                            val sub = buildString {
+                            val sub = mod.subtitleOverride ?: buildString {
                                 append(mod.key)
                                 append(" · ")
                                 append(MtzStudioEngine.formatBytes(mod.sizeBytes))
@@ -1982,6 +2137,15 @@ private fun MtzModulesTab(
                 showChevron = canMixFromLibrary,
                 enabled = canMixFromLibrary,
                 onClick = onOpenMixPicker
+            )
+            HairlineDivider(startIndent = true)
+            IosActionRow(
+                label = "Attach Widgets from Library",
+                labelColor = if (canAttachWidgets) AetherColors.Accent else AetherColors.LabelTertiary,
+                trailingText = "aether_widgets",
+                showChevron = canAttachWidgets,
+                enabled = canAttachWidgets,
+                onClick = onOpenWidgetAttachPicker
             )
         }
 

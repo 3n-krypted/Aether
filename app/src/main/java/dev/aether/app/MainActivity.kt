@@ -20,6 +20,7 @@ import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.lifecycleScope
 import dev.aether.app.ui.AetherRoot
+import dev.aether.app.ui.importBundledThemeWidgetsBanner
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.theme.AetherTheme
 import kotlinx.coroutines.Dispatchers
@@ -178,7 +179,12 @@ class MainActivity : ComponentActivity() {
             }
             val result = container.themes.importMtz(uri)
             result.onSuccess { pkg ->
-                showExternalBanner("Imported '${pkg.title}'", AetherBannerTone.SUCCESS)
+                val (msg, tone) = importBundledThemeWidgetsBanner(
+                    container = container,
+                    themeTitle = pkg.title,
+                    mtzFile = java.io.File(pkg.filePath)
+                )
+                showExternalBanner(msg, tone)
             }.onFailure { err ->
                 showExternalBanner(err.message ?: "Failed to import MTZ file", AetherBannerTone.ERROR)
             }

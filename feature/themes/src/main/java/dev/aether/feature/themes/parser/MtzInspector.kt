@@ -223,6 +223,7 @@ object MtzInspector {
         topLevel == "com.android.settings" -> "Settings"
         topLevel == "com.android.contacts" -> "Dialer"
         topLevel == "com.android.mms" -> "Messages"
+        topLevel == "aether_widgets" -> "Widgets"
         else -> null
     }
 

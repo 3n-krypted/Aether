@@ -59,6 +59,7 @@ import dev.aether.core.designsystem.components.ShizukuPillTone
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.shizuku.ShizukuState
 import dev.aether.feature.themes.model.ThemePackage
+import dev.aether.feature.themes.studio.AttachableWidgetOption
 import dev.aether.feature.themes.ui.MtzStudioScreen
 import dev.aether.feature.themes.ui.ThemesScreen
 import dev.aether.feature.wallpapers.model.WallpaperConfig
@@ -335,6 +336,17 @@ fun AetherRoot(
                             }
                         },
                         onBanner = showBanner,
+                        onThemeImported = { theme ->
+                            importBundledThemeWidgetsBanner(container, theme.title, File(theme.filePath))
+                        },
+                        onRestoreThemeWidgets = { theme ->
+                            importBundledThemeWidgetsBanner(
+                                container = container,
+                                themeTitle = theme.title,
+                                mtzFile = File(theme.filePath),
+                                isRestore = true
+                            )
+                        },
                         importEvents = themeImportEvents,
                         filePickerBackend = filePickerBackend,
                         onSelectionModeChange = { isSelectionModeActive = it }
@@ -473,6 +485,16 @@ fun AetherRoot(
             )
         ) {
             lastMtzStudioTarget?.let { target ->
+                val studioBundles by container.widgets.bundles.collectAsStateWithLifecycle(
+                    initialValue = container.widgets.lastBundles
+                )
+                val attachableWidgets = remember(studioBundles) {
+                    studioBundles.map { b ->
+                        val sizePart = "${b.canvasWidth.toInt()}×${b.canvasHeight.toInt()}"
+                        val sub = if (!b.groupName.isNullOrBlank()) "${b.groupName} · $sizePart" else sizePart
+                        AttachableWidgetOption(id = b.id, name = b.name, subtitle = sub)
+                    }
+                }
                 MtzStudioScreen(
                     sourceTheme = (target as? MtzStudioTarget.Edit)?.theme,
                     repository = container.themes,
@@ -480,7 +502,11 @@ fun AetherRoot(
                     onClose = { mtzStudioTarget = null },
                     onBanner = showBanner,
                     onDirtyChange = { studioDirty = it },
-                    onBusyChange = { studioBusy = it }
+                    onBusyChange = { studioBusy = it },
+                    availableWidgets = attachableWidgets,
+                    onExportWidgetsForAttach = { ids, stageDir ->
+                        container.widgets.exportBundlesForMtzAttach(ids, stageDir)
+                    }
                 )
             }
         }
@@ -527,4 +553,67 @@ fun AetherRoot(
             onLater = { container.updater.dismissSheet(rememberDismissal = true) }
         )
     }
+}
+
+internal suspend fun importBundledThemeWidgetsBanner(
+    container: AppContainer,
+    themeTitle: String,
+    mtzFile: File,
+    isRestore: Boolean = false
+): Pair<String, AetherBannerTone> {
+    val result = container.widgets.importBundledWidgetsFromMtz(mtzFile, groupName = themeTitle)
+    val summary = result.getOrElse { err ->
+        val detail = err.message?.take(60)?.takeIf { it.isNotBlank() }
+            ?: if (isRestore) "restore failed" else "widget import failed"
+        return (if (isRestore) detail else "Imported '$themeTitle' · $detail") to AetherBannerTone.ERROR
+    }
+
+    if (isRestore) {
+        val parts = mutableListOf<String>()
+        if (summary.importedCount > 0) {
+            val wLabel = if (summary.importedCount == 1) "1 widget" else "${summary.importedCount} widgets"
+            parts.add("Restored $wLabel from '$themeTitle'")
+        }
+        if (summary.duplicateCount > 0) {
+            if (summary.importedCount == 0) {
+                val wLabel = if (summary.duplicateCount == 1) "1 widget" else "${summary.duplicateCount} widgets"
+                parts.add("All $wLabel from '$themeTitle' already in library")
+            } else {
+                parts.add("${summary.duplicateCount} already in library")
+            }
+        }
+        if (summary.skippedCount > 0) {
+            parts.add("${summary.skippedCount} skipped")
+        }
+        if (parts.isEmpty()) {
+            return "No bundled widgets found in '$themeTitle'" to AetherBannerTone.INFO
+        }
+        val tone = if (summary.importedCount > 0) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
+        return parts.joinToString(" · ") to tone
+    }
+
+    val parts = mutableListOf<String>()
+    if (summary.importedCount > 0) {
+        val wLabel = if (summary.importedCount == 1) "1 widget" else "${summary.importedCount} widgets"
+        parts.add("+ $wLabel")
+    }
+    if (summary.duplicateCount > 0) {
+        parts.add("${summary.duplicateCount} already in library")
+    }
+    if (summary.skippedCount > 0) {
+        parts.add("${summary.skippedCount} skipped")
+    }
+
+    if (parts.isEmpty()) {
+        return "Imported '$themeTitle'" to AetherBannerTone.SUCCESS
+    }
+    val message = if (summary.importedCount > 0 && parts.size == 1) {
+        "Imported '$themeTitle' ${parts.first()}"
+    } else if (summary.importedCount > 0) {
+        "Imported '$themeTitle' ${parts.first()} · ${parts.drop(1).joinToString(" · ")}"
+    } else {
+        "Imported '$themeTitle' · ${parts.joinToString(" · ")}"
+    }
+    val tone = if (summary.importedCount > 0) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
+    return message to tone
 }

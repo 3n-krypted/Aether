@@ -112,6 +112,8 @@ fun ThemesScreen(
     isCheckingUpdates: Boolean = false,
     onCheckForUpdates: () -> Unit = {},
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
+    onThemeImported: suspend (ThemePackage) -> Pair<String, AetherBannerTone>? = { null },
+    onRestoreThemeWidgets: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
     importEvents: SharedFlow<Unit>? = null,
     filePickerBackend: AetherFilePickerBackend? = null,
     onSelectionModeChange: (Boolean) -> Unit = {}
@@ -243,7 +245,12 @@ fun ThemesScreen(
         scope.launch {
             val res = repository.importMtz(uri)
             res.onSuccess { theme ->
-                onBanner("Imported '${theme.title}'", AetherBannerTone.SUCCESS)
+                val bannerOverride = runCatching { onThemeImported(theme) }.getOrNull()
+                if (bannerOverride != null) {
+                    onBanner(bannerOverride.first, bannerOverride.second)
+                } else {
+                    onBanner("Imported '${theme.title}'", AetherBannerTone.SUCCESS)
+                }
             }.onFailure {
                 onBanner("Failed to import MTZ file", AetherBannerTone.ERROR)
             }
@@ -582,6 +589,20 @@ fun ThemesScreen(
                 val target = selectedTheme ?: return@ThemeDetailSheet
                 selectedTheme = null
                 onOpenMtzStudio(target)
+            },
+            onRestoreWidgets = onRestoreThemeWidgets?.let { restoreFn ->
+                {
+                    val target = selectedTheme ?: return@let
+                    selectedTheme = null
+                    scope.launch {
+                        val banner = runCatching { restoreFn(target) }.getOrNull()
+                        if (banner != null) {
+                            onBanner(banner.first, banner.second)
+                        } else {
+                            onBanner("Failed to restore bundled widgets", AetherBannerTone.ERROR)
+                        }
+                    }
+                }
             },
             onDownloadMtz = {
                 val target = selectedTheme ?: return@ThemeDetailSheet

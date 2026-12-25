@@ -71,7 +71,9 @@ import dev.aether.feature.themes.model.ThemePackage
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.Locale
 import java.util.zip.CRC32
+import java.util.zip.ZipFile
 
 internal object ThemePreviewBitmapCache {
     private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
@@ -207,6 +209,7 @@ fun ThemeDetailSheet(
     isBusy: Boolean,
     onStage: () -> Unit,
     onEditInStudio: () -> Unit,
+    onRestoreWidgets: (() -> Unit)? = null,
     onDownloadMtz: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
@@ -216,6 +219,20 @@ fun ThemeDetailSheet(
         cachedTheme = theme
     }
     val displayTheme = theme ?: cachedTheme
+
+    var hasBundledWidgets by remember(displayTheme?.id, displayTheme?.filePath) {
+        mutableStateOf(
+            displayTheme?.modules?.any { it.equals("Widgets", ignoreCase = true) } == true
+        )
+    }
+    LaunchedEffect(displayTheme?.filePath, theme != null) {
+        val path = displayTheme?.filePath ?: return@LaunchedEffect
+        if (theme == null) return@LaunchedEffect
+        val detected = withContext(Dispatchers.IO) {
+            mtzContainsAetherWidgets(File(path))
+        }
+        hasBundledWidgets = detected
+    }
 
     IosModalSheet(
         visible = theme != null,
@@ -261,6 +278,16 @@ fun ThemeDetailSheet(
                     enabled = !isBusy,
                     onClick = onEditInStudio
                 )
+                if (hasBundledWidgets && onRestoreWidgets != null) {
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = "Restore Bundled Widgets",
+                        labelColor = AetherColors.Accent,
+                        trailingText = "Missing only",
+                        enabled = !isBusy,
+                        onClick = onRestoreWidgets
+                    )
+                }
                 HairlineDivider(startIndent = true)
                 IosActionRow(
                     label = "Download .mtz",
@@ -283,6 +310,27 @@ fun ThemeDetailSheet(
             }
         }
     }
+}
+
+private fun mtzContainsAetherWidgets(mtzFile: File): Boolean {
+    if (!mtzFile.isFile) return false
+    return runCatching {
+        ZipFile(mtzFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val norm = entry.name.replace('\\', '/').trimStart('/').lowercase(Locale.US)
+                if (norm.startsWith("aether_widgets/")) {
+                    val rel = norm.substring("aether_widgets/".length).trimStart('/')
+                    if (rel.isNotEmpty() && !rel.startsWith("._") && rel != ".ds_store") {
+                        return@use true
+                    }
+                }
+            }
+            false
+        }
+    }.getOrDefault(false)
 }
 
 @Composable

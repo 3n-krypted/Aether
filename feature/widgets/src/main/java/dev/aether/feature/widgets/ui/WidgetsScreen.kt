@@ -33,6 +33,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -40,9 +41,19 @@ import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -53,6 +64,7 @@ import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -70,7 +82,12 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.core.designsystem.components.CompactFrostedTopBar
 import dev.aether.core.designsystem.components.ConfirmBatchDeleteSheet
+import dev.aether.core.designsystem.components.HairlineDivider
 import dev.aether.core.designsystem.components.HeaderIconButton
+import dev.aether.core.designsystem.components.IosActionRow
+import dev.aether.core.designsystem.components.IosGroupedSection
+import dev.aether.core.designsystem.components.IosModalSheet
+import dev.aether.core.designsystem.components.IosPillButton
 import dev.aether.core.designsystem.components.LargeHeaderTitle
 import dev.aether.core.designsystem.components.QuietEmptyState
 import dev.aether.core.designsystem.components.SelectionCheckBadge
@@ -156,6 +173,29 @@ fun WidgetsScreen(
     var selectionMode by remember { mutableStateOf(false) }
     var selectedIds by remember { mutableStateOf(emptySet<String>()) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
+    var expandedGroupsOverlay by remember { mutableStateOf<Map<String, Boolean>>(emptyMap()) }
+    var groupMenuTarget by remember { mutableStateOf<Pair<String, List<WidgetBundleRecord>>?>(null) }
+    var renameGroupTarget by remember { mutableStateOf<String?>(null) }
+    var renameGroupDraft by remember { mutableStateOf("") }
+
+    LaunchedEffect(config.expandedGroups) {
+        if (expandedGroupsOverlay.isNotEmpty()) {
+            expandedGroupsOverlay = emptyMap()
+        }
+    }
+
+    val groupedSections = remember(bundles) {
+        val grouped = linkedMapOf<String, MutableList<WidgetBundleRecord>>()
+        for (bundle in bundles) {
+            val g = bundle.groupName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
+            grouped.getOrPut(g) { mutableListOf() }.add(bundle)
+        }
+        grouped.entries.map { it.key to it.value.toList() }
+    }
+    val ungroupedBundles = remember(bundles) {
+        bundles.filter { it.groupName.isNullOrBlank() }
+    }
+    val defaultGroupExpanded = groupedSections.size == 1
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
@@ -465,10 +505,7 @@ fun WidgetsScreen(
                     }
                 }
             } else {
-                items(
-                    items = bundles,
-                    key = { it.id }
-                ) { bundle ->
+                val renderWidgetCard: @Composable (WidgetBundleRecord, Modifier) -> Unit = { bundle, itemModifier ->
                     val pinnedCount = config.instanceBindings.values.count { it == bundle.id }
                     val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()
                     val badgeLabel = when {
@@ -511,12 +548,96 @@ fun WidgetsScreen(
                                 toggleSelection(bundle.id)
                             }
                         },
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = AetherMotion.standardSpring(),
-                            placementSpec = AetherMotion.offsetSpring(),
-                            fadeOutSpec = AetherMotion.standardSpring()
-                        )
+                        modifier = itemModifier
                     )
+                }
+
+                for ((groupName, groupItems) in groupedSections) {
+                    val isExpanded = expandedGroupsOverlay[groupName]
+                        ?: config.expandedGroups[groupName]
+                        ?: defaultGroupExpanded
+                    val groupIds = groupItems.mapTo(mutableSetOf()) { it.id }
+                    val selectedInGroup = groupIds.count { it in selectedIds }
+                    val allInGroupSelected = groupIds.isNotEmpty() && selectedInGroup == groupIds.size
+                    val pinnedInGroup = groupItems.count { b -> config.instanceBindings.values.any { it == b.id } }
+
+                    item(key = "group_header::$groupName") {
+                        WidgetGroupHeaderRow(
+                            title = groupName,
+                            count = groupItems.size,
+                            pinnedCount = pinnedInGroup,
+                            isExpanded = isExpanded,
+                            selectionMode = selectionMode,
+                            selectedCount = selectedInGroup,
+                            allSelected = allInGroupSelected,
+                            onToggleExpand = {
+                                val next = !isExpanded
+                                expandedGroupsOverlay = expandedGroupsOverlay + (groupName to next)
+                                scope.launch { repository.setGroupExpanded(groupName, next) }
+                            },
+                            onToggleSelectGroup = {
+                                selectedIds = if (allInGroupSelected) {
+                                    selectedIds - groupIds
+                                } else {
+                                    selectedIds + groupIds
+                                }
+                            },
+                            onOpenGroupMenu = {
+                                groupMenuTarget = groupName to groupItems
+                            },
+                            onLongPressHeader = {
+                                if (!selectionMode) {
+                                    selectionMode = true
+                                    selectedIds = groupIds
+                                } else {
+                                    selectedIds = if (allInGroupSelected) {
+                                        selectedIds - groupIds
+                                    } else {
+                                        selectedIds + groupIds
+                                    }
+                                }
+                            },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = AetherMotion.standardSpring(),
+                                placementSpec = AetherMotion.offsetSpring(),
+                                fadeOutSpec = AetherMotion.standardSpring()
+                            )
+                        )
+                    }
+
+                    if (isExpanded) {
+                        items(
+                            items = groupItems,
+                            key = { it.id }
+                        ) { bundle ->
+                            renderWidgetCard(
+                                bundle,
+                                Modifier
+                                    .padding(start = 10.dp)
+                                    .animateItem(
+                                        fadeInSpec = AetherMotion.standardSpring(),
+                                        placementSpec = AetherMotion.offsetSpring(),
+                                        fadeOutSpec = AetherMotion.standardSpring()
+                                    )
+                            )
+                        }
+                    }
+                }
+
+                if (ungroupedBundles.isNotEmpty()) {
+                    items(
+                        items = ungroupedBundles,
+                        key = { it.id }
+                    ) { bundle ->
+                        renderWidgetCard(
+                            bundle,
+                            Modifier.animateItem(
+                                fadeInSpec = AetherMotion.standardSpring(),
+                                placementSpec = AetherMotion.offsetSpring(),
+                                fadeOutSpec = AetherMotion.standardSpring()
+                            )
+                        )
+                    }
                 }
             }
         }
@@ -615,6 +736,118 @@ fun WidgetsScreen(
             onOpenNotificationAccess = { MediaStateStore.openListenerSettings(context) },
             onDismiss = { showNotificationAccessSheet = false }
         )
+
+        val menuTarget = groupMenuTarget
+        var lastMenuTitle by remember { mutableStateOf("") }
+        menuTarget?.first?.let { lastMenuTitle = it }
+        IosModalSheet(
+            visible = menuTarget != null,
+            title = lastMenuTitle,
+            onDismiss = { groupMenuTarget = null }
+        ) {
+            if (menuTarget != null) {
+                val (gName, gItems) = menuTarget
+                val countLabel = if (gItems.size == 1) "1 widget" else "${gItems.size} widgets"
+                BasicText(
+                    text = countLabel,
+                    style = AetherTypography.Caption,
+                    modifier = Modifier.padding(horizontal = 4.dp)
+                )
+                Spacer(modifier = Modifier.height(14.dp))
+                IosGroupedSection {
+                    IosActionRow(
+                        label = "Export Group as .zip",
+                        labelColor = AetherColors.Accent,
+                        trailingText = "Downloads",
+                        onClick = {
+                            groupMenuTarget = null
+                            scope.launch {
+                                val res = repository.exportWidgetGroupPackToDownloads(gName)
+                                res.onSuccess { savedPath ->
+                                    onBanner("Saved to $savedPath", AetherBannerTone.SUCCESS)
+                                }.onFailure { err ->
+                                    onBanner(err.message ?: "Export failed", AetherBannerTone.ERROR)
+                                }
+                            }
+                        }
+                    )
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = "Rename Group",
+                        labelColor = AetherColors.LabelPrimary,
+                        onClick = {
+                            groupMenuTarget = null
+                            renameGroupDraft = gName
+                            renameGroupTarget = gName
+                        }
+                    )
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = "Select All in Group",
+                        labelColor = AetherColors.LabelPrimary,
+                        onClick = {
+                            groupMenuTarget = null
+                            selectionMode = true
+                            selectedIds = gItems.mapTo(mutableSetOf()) { it.id }
+                        }
+                    )
+                }
+            }
+        }
+
+        val activeRenameGroup = renameGroupTarget
+        IosModalSheet(
+            visible = activeRenameGroup != null,
+            title = "Rename Group",
+            onDismiss = { renameGroupTarget = null }
+        ) {
+            if (activeRenameGroup != null) {
+                val submitRename: () -> Unit = {
+                    val trimmed = renameGroupDraft.trim()
+                    if (trimmed.isNotEmpty()) {
+                        renameGroupTarget = null
+                        scope.launch {
+                            val res = repository.renameWidgetGroup(activeRenameGroup, trimmed)
+                            res.onSuccess {
+                                onBanner("Renamed group to '$trimmed'", AetherBannerTone.SUCCESS)
+                            }.onFailure { err ->
+                                onBanner(err.message ?: "Rename failed", AetherBannerTone.ERROR)
+                            }
+                        }
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(16.dp))
+                        .background(AetherColors.SurfaceElevated)
+                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
+                        .padding(horizontal = 14.dp, vertical = 12.dp)
+                ) {
+                    BasicTextField(
+                        value = renameGroupDraft,
+                        onValueChange = { renameGroupDraft = it.take(48) },
+                        singleLine = true,
+                        cursorBrush = SolidColor(AetherColors.Accent),
+                        textStyle = AetherTypography.BodyMedium.copy(color = AetherColors.LabelPrimary),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                        keyboardActions = KeyboardActions(onDone = { submitRename() }),
+                        modifier = Modifier.fillMaxWidth()
+                    )
+                }
+                Spacer(modifier = Modifier.height(14.dp))
+                IosPillButton(
+                    label = "Save Name",
+                    containerColor = AetherColors.Accent,
+                    contentColor = AetherColors.OnAccent,
+                    enabled = renameGroupDraft.trim().isNotEmpty(),
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(46.dp),
+                    onClick = submitRename
+                )
+            }
+        }
 
         val pinnedDeleteCount = remember(selectedIds, config.instanceBindings) {
             config.instanceBindings.values.count { it in selectedIds }
@@ -848,6 +1081,133 @@ private fun WidgetLivePreviewCard(
                 modifier = Modifier
                     .align(Alignment.TopEnd)
                     .padding(12.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun WidgetGroupHeaderRow(
+    title: String,
+    count: Int,
+    pinnedCount: Int,
+    isExpanded: Boolean,
+    selectionMode: Boolean,
+    selectedCount: Int,
+    allSelected: Boolean,
+    onToggleExpand: () -> Unit,
+    onToggleSelectGroup: () -> Unit,
+    onOpenGroupMenu: () -> Unit,
+    onLongPressHeader: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val chevronRotation by animateFloatAsState(
+        targetValue = if (isExpanded) 180f else 0f,
+        animationSpec = AetherMotion.standardSpring(),
+        label = "groupChevronRotation"
+    )
+    val countLabel = if (count == 1) "1 widget" else "$count widgets"
+    val subtitle = buildString {
+        append(countLabel)
+        if (selectionMode && selectedCount > 0) {
+            append(" · $selectedCount selected")
+        } else if (pinnedCount > 0) {
+            append(" · $pinnedCount pinned")
+        }
+    }
+
+    Row(
+        modifier = modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(22.dp))
+            .background(AetherColors.SurfaceSecondary)
+            .border(
+                width = 0.5.dp,
+                color = if (selectionMode && allSelected) AetherColors.Accent.copy(alpha = 0.55f) else AetherColors.Hairline,
+                shape = RoundedCornerShape(22.dp)
+            )
+            .tactileCombinedClick(
+                onClick = onToggleExpand,
+                onLongClick = onLongPressHeader
+            )
+            .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            BasicText(
+                text = title,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.BodyMedium.copy(
+                    color = AetherColors.LabelPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+            BasicText(
+                text = subtitle,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.Caption.copy(
+                    color = if (selectionMode && selectedCount > 0) AetherColors.Accent else AetherColors.LabelSecondary
+                )
+            )
+        }
+
+        if (selectionMode) {
+            Box(
+                modifier = Modifier
+                    .clip(CircleShape)
+                    .background(
+                        if (allSelected) AetherColors.Accent else AetherColors.SurfaceElevated
+                    )
+                    .border(
+                        width = 0.5.dp,
+                        color = if (allSelected) AetherColors.Accent else AetherColors.Hairline,
+                        shape = CircleShape
+                    )
+                    .tactileClick(onClick = onToggleSelectGroup)
+                    .padding(horizontal = 12.dp, vertical = 6.dp)
+            ) {
+                BasicText(
+                    text = if (allSelected) "Clear" else "Select All",
+                    style = AetherTypography.Caption.copy(
+                        color = if (allSelected) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+        } else {
+            Box(
+                modifier = Modifier
+                    .size(34.dp)
+                    .clip(CircleShape)
+                    .tactileClick(onClick = onOpenGroupMenu),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = Icons.Rounded.MoreHoriz,
+                    contentDescription = "Group options",
+                    tint = AetherColors.LabelSecondary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+        }
+
+        Box(
+            modifier = Modifier.size(30.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            Icon(
+                imageVector = Icons.Rounded.KeyboardArrowDown,
+                contentDescription = if (isExpanded) "Collapse group" else "Expand group",
+                tint = AetherColors.LabelSecondary,
+                modifier = Modifier
+                    .size(22.dp)
+                    .graphicsLayer { rotationZ = chevronRotation }
             )
         }
     }

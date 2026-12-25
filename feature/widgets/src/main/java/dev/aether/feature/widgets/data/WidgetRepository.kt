@@ -50,11 +50,15 @@ import kotlinx.serialization.json.Json
 import java.io.ByteArrayInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.io.InputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
 import java.util.concurrent.ConcurrentHashMap
 import java.util.zip.ZipEntry
+import java.util.zip.ZipFile
 import java.util.zip.ZipOutputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
@@ -66,8 +70,19 @@ sealed interface PinWidgetResult {
 
 data class WidgetImportOutcome(
     val record: WidgetBundleRecord,
-    val summaryMessage: String
+    val summaryMessage: String,
+    val records: List<WidgetBundleRecord> = listOf(record),
+    val skippedCount: Int = 0,
+    val duplicateCount: Int = 0
 )
+
+data class BundledWidgetsImportResult(
+    val importedRecords: List<WidgetBundleRecord> = emptyList(),
+    val skippedCount: Int = 0,
+    val duplicateCount: Int = 0
+) {
+    val importedCount: Int get() = importedRecords.size
+}
 
 data class ImportedImageAsset(
     val relativePath: String,
@@ -142,7 +157,7 @@ class WidgetRepository(
             } else {
                 val rawText = bytes.toString(Charsets.UTF_8)
                 val extracted = extractWidgetJson(rawText)
-                    ?: error("Unsupported file. Pick a .aether, .json, or .zip widget file.")
+                    ?: error("Unsupported file. Pick a .aether, .zip widget pack, or .json file.")
                 importJsonStringWithReport(extracted).getOrThrow()
             }
         }
@@ -543,6 +558,114 @@ class WidgetRepository(
         }
     }
 
+    suspend fun setGroupExpanded(groupName: String, expanded: Boolean) = withContext(Dispatchers.IO) {
+        val clean = groupName.trim()
+        if (clean.isEmpty()) return@withContext
+        updateConfig { cfg ->
+            cfg.copy(expandedGroups = cfg.expandedGroups + (clean to expanded))
+        }
+    }
+
+    suspend fun renameWidgetGroup(oldName: String, newName: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val from = oldName.trim()
+            val to = newName.trim().take(48)
+            require(from.isNotEmpty()) { "Current group name is empty" }
+            require(to.isNotEmpty()) { "Group name cannot be empty" }
+            if (from == to) return@runCatching 0
+
+            var renamedCount = 0
+            updateBundles { current ->
+                current.map { record ->
+                    if (record.groupName?.trim() == from) {
+                        renamedCount++
+                        record.copy(groupName = to)
+                    } else {
+                        record
+                    }
+                }
+            }
+            if (renamedCount > 0) {
+                updateConfig { cfg ->
+                    val oldState = cfg.expandedGroups[from]
+                    val nextMap = cfg.expandedGroups.toMutableMap()
+                    nextMap.remove(from)
+                    if (oldState != null && to !in nextMap) {
+                        nextMap[to] = oldState
+                    }
+                    cfg.copy(expandedGroups = nextMap)
+                }
+            }
+            renamedCount
+        }
+    }
+
+    suspend fun exportWidgetGroupPackToDownloads(groupName: String): Result<String> = withContext(Dispatchers.IO) {
+        runCatching {
+            val cleanGroup = groupName.trim()
+            val members = bundles.first().filter { it.groupName?.trim() == cleanGroup }
+            require(members.isNotEmpty()) { "No widgets found in '$cleanGroup'" }
+
+            val groupSlug = cleanGroup.lowercase(Locale.US)
+                .replace(Regex("[^a-z0-9]+"), "_")
+                .trim('_')
+                .ifBlank { "aether_group" }
+            val packFileName = "${groupSlug}_widgets.zip"
+            val packTemp = File(directories.widgetExports, packFileName)
+            if (packTemp.exists()) packTemp.delete()
+
+            val usedEntryNames = mutableSetOf<String>()
+            ZipOutputStream(FileOutputStream(packTemp).buffered()).use { zos ->
+                for (member in members) {
+                    val archive = exportBundleArchive(member.id).getOrThrow()
+                    val entryName = uniqueArchiveSlug(archive.name, usedEntryNames)
+                    zos.putNextEntry(ZipEntry(entryName))
+                    archive.inputStream().use { it.copyTo(zos) }
+                    zos.closeEntry()
+                }
+            }
+
+            val bytes = packTemp.readBytes()
+            runCatching { packTemp.delete() }
+            saveBytesToDownloads(
+                subFolder = "Aether/Widgets",
+                fileName = packFileName,
+                bytes = bytes
+            )
+        }
+    }
+
+    suspend fun exportBundlesForMtzAttach(
+        bundleIds: List<String>,
+        stageDir: File
+    ): Result<List<Pair<String, String>>> = withContext(Dispatchers.IO) {
+        runCatching {
+            if (!stageDir.exists()) stageDir.mkdirs()
+            val usedNames = mutableSetOf<String>()
+            val results = mutableListOf<Pair<String, String>>()
+            for (id in bundleIds.distinct()) {
+                val archive = exportBundleArchive(id).getOrThrow()
+                val uniqueName = uniqueArchiveSlug(archive.name, usedNames)
+                val dest = File(stageDir, uniqueName)
+                archive.copyTo(dest, overwrite = true)
+                results.add(uniqueName to dest.absolutePath)
+            }
+            results
+        }
+    }
+
+    private fun uniqueArchiveSlug(rawFileName: String, used: MutableSet<String>): String {
+        val base = rawFileName.substringBeforeLast('.').ifBlank { "widget" }
+        val ext = rawFileName.substringAfterLast('.', "aether")
+        var candidate = "$base.$ext"
+        var index = 2
+        while (!used.add(candidate.lowercase(Locale.US))) {
+            candidate = "${base}_$index.$ext"
+            index++
+        }
+        return candidate
+    }
+
     private fun saveBytesToDownloads(
         subFolder: String,
         fileName: String,
@@ -651,100 +774,708 @@ class WidgetRepository(
     suspend fun importZipStream(inputStream: InputStream): Result<WidgetBundleRecord> =
         importZipStreamWithReport(inputStream, null).map { it.record }
 
+    private data class PendingWidgetImport(
+        val record: WidgetBundleRecord,
+        val summaryMessage: String,
+        val styleOverride: WidgetStyleOverride? = null,
+        val copiedFontPaths: List<String> = emptyList()
+    )
+
+    private class PackImportAccumulator(
+        val seenPresetHashes: MutableSet<String>? = null
+    ) {
+        val items = mutableListOf<PendingWidgetImport>()
+        var skipped: Int = 0
+        var duplicates: Int = 0
+    }
+
     suspend fun importZipStreamWithReport(
         inputStream: InputStream,
         displayName: String? = null
     ): Result<WidgetImportOutcome> =
         withContext(Dispatchers.IO) {
-            val id = UUID.randomUUID().toString()
-            val extractDir = File(directories.widgets, id)
+            val stageDir = File(directories.widgets, ".import_stage_${UUID.randomUUID()}")
+            var accumulator = PackImportAccumulator()
             try {
                 SafeZipExtractor.extract(
                     inputStream = inputStream,
-                    destinationDir = extractDir,
-                    limits = WIDGET_ZIP_LIMITS
+                    destinationDir = stageDir,
+                    limits = WIDGET_PACK_ZIP_LIMITS
                 )
 
-                val presetFile = findPresetFile(extractDir)
-                    ?: error("No widget JSON found in archive (expected preset.json)")
-                val bundleRoot = presetFile.parentFile ?: extractDir
-                val rawPresetText = presetFile.readText(Charsets.UTF_8)
+                val isMultiWidgetPack = isMultiWidgetPackDirectory(stageDir)
+                val seenHashes = if (isMultiWidgetPack) loadExistingPresetHashes() else null
+                accumulator = PackImportAccumulator(seenPresetHashes = seenHashes)
 
-                val report = PresetJson.decodeWithRepair(rawPresetText)
-                val preset = report.preset
-                // Normalize imported archives so loadPreset/Studio always see preset.json at bundleRoot
-                val canonicalPresetFile = File(bundleRoot, "preset.json")
-                if (presetFile != canonicalPresetFile || report.rootWasWrapped) {
-                    val outText = if (report.rootWasWrapped) {
-                        PresetJson.prettySerializer.encodeToString(preset)
-                    } else {
-                        rawPresetText
+                collectWidgetsFromDirectory(
+                    rootDir = stageDir,
+                    depth = 0,
+                    accumulator = accumulator
+                )
+
+                if (accumulator.items.isEmpty()) {
+                    if (accumulator.duplicates > 0 && accumulator.skipped == 0) {
+                        val dupLabel = if (accumulator.duplicates == 1) "1 widget" else "${accumulator.duplicates} widgets"
+                        error("Already in library ($dupLabel skipped)")
                     }
-                    writeTextAtomic(canonicalPresetFile, outText)
+                    error("No widget bundles found in archive (expected .aether bundles or preset.json)")
                 }
 
-                val missingAssets = countMissingStaticAssets(preset, bundleRoot)
-                val recordName = preset.name.ifBlank { "Widget" }
-                val summaryMsg = buildImportSummary(
-                    name = recordName,
-                    report = report,
-                    missingAssets = missingAssets,
-                    suggestZipForAssets = false
-                )
-
-                val record = WidgetBundleRecord(
-                    id = id,
-                    name = recordName,
-                    author = preset.author,
-                    bundleDirPath = bundleRoot.absolutePath,
-                    canvasWidth = preset.canvas.width,
-                    canvasHeight = preset.canvas.height,
-                    addedAtEpochMs = System.currentTimeMillis()
-                )
-
-                val overrideFile = File(bundleRoot, "style_override.json")
-                if (overrideFile.exists()) {
-                    val decodedOverride = runCatching {
-                        json.decodeFromString<WidgetStyleOverride>(overrideFile.readText(Charsets.UTF_8))
-                    }.getOrNull()
-                    if (decodedOverride != null) {
-                        val relFont = decodedOverride.customFontPath
-                        val copiedFontPath = if (!relFont.isNullOrBlank()) {
-                            runCatching {
-                                val canonicalRoot = bundleRoot.canonicalFile
-                                val bundledFont = File(canonicalRoot, relFont).canonicalFile
-                                if (bundledFont.path.startsWith(canonicalRoot.path + File.separator) && bundledFont.exists()) {
-                                    val dstFont = File(
-                                        directories.widgetFonts,
-                                        "${UUID.randomUUID()}.${bundledFont.extension.ifBlank { "ttf" }}"
-                                    )
-                                    bundledFont.copyTo(dstFont, overwrite = true)
-                                    dstFont.absolutePath
-                                } else {
-                                    null
-                                }
-                            }.getOrNull()
-                        } else {
-                            null
-                        }
-                        val resolvedOverride: WidgetStyleOverride = if (copiedFontPath != null) {
-                            decodedOverride.copy(customFontPath = copiedFontPath)
-                        } else {
-                            decodedOverride
-                        }
-                        updateConfig { cfg ->
-                            cfg.copy(styleOverrides = cfg.styleOverrides + (id to resolvedOverride))
-                        }
-                    }
+                val packGroupName = if (isMultiWidgetPack) {
+                    displayName
+                        ?.substringAfterLast('/')
+                        ?.substringBeforeLast('.')
+                        ?.trim()
+                        ?.takeIf { it.isNotEmpty() }
+                } else {
+                    null
+                }
+                val finalItems = if (packGroupName != null) {
+                    accumulator.items.map { it.copy(record = it.record.copy(groupName = packGroupName)) }
+                } else {
+                    accumulator.items
                 }
 
-                updateBundles { listOf(record) + it }
-                Result.success(WidgetImportOutcome(record = record, summaryMessage = summaryMsg))
+                commitPendingImports(finalItems)
+
+                val records = finalItems.map { it.record }
+                val summaryMsg = if (finalItems.size == 1 && accumulator.skipped == 0 && accumulator.duplicates == 0) {
+                    finalItems.first().summaryMessage
+                } else {
+                    buildPackImportSummary(
+                        importedCount = records.size,
+                        skippedCount = accumulator.skipped,
+                        duplicateCount = accumulator.duplicates,
+                        displayName = displayName
+                    )
+                }
+
+                Result.success(
+                    WidgetImportOutcome(
+                        record = records.first(),
+                        summaryMessage = summaryMsg,
+                        records = records,
+                        skippedCount = accumulator.skipped,
+                        duplicateCount = accumulator.duplicates
+                    )
+                )
             } catch (t: Throwable) {
-                extractDir.deleteRecursively()
+                accumulator.items.forEach { cleanupPendingImport(it) }
                 Result.failure(t)
+            } finally {
+                runCatching { stageDir.deleteRecursively() }
             }
         }
+
+    /**
+     * Scans an imported .mtz archive strictly inside the canonical `aether_widgets/` folder
+     * (single source of truth) without touching MIUI/HyperOS theme modules.
+     * Inside `aether_widgets/`, supports .aether bundles, .zip packs, preset.json folders, or .json files.
+     * Skips exact duplicates already present in the library by normalized preset.json SHA-256 hash.
+     */
+    suspend fun importBundledWidgetsFromMtz(
+        mtzFile: File,
+        groupName: String? = null
+    ): Result<BundledWidgetsImportResult> =
+        withContext(Dispatchers.IO) {
+            if (!mtzFile.isFile) {
+                return@withContext Result.success(BundledWidgetsImportResult())
+            }
+            var stageDir: File? = null
+            var accumulator = PackImportAccumulator()
+            try {
+                val extractedCount = ZipFile(mtzFile).use { zip ->
+                    val matchingEntries = zip.entries().asSequence()
+                        .filter { entry ->
+                            if (entry.isDirectory) return@filter false
+                            val norm = normalizeArchiveEntryPath(entry.name) ?: return@filter false
+                            isMtzBundledWidgetEntry(norm)
+                        }
+                        .toList()
+
+                    if (matchingEntries.isEmpty()) {
+                        return@use 0
+                    }
+
+                    val dir = File(directories.widgets, ".mtz_widgets_stage_${UUID.randomUUID()}")
+                    if (!dir.exists()) dir.mkdirs()
+                    stageDir = dir
+                    val canonicalRoot = dir.canonicalFile
+                    val canonicalPrefix = canonicalRoot.path + File.separator
+                    val buffer = ByteArray(16 * 1024)
+                    var totalBytes = 0L
+                    var entryCount = 0
+
+                    for (entry in matchingEntries) {
+                        val norm = normalizeArchiveEntryPath(entry.name) ?: continue
+                        entryCount++
+                        if (entryCount > WIDGET_PACK_ZIP_LIMITS.maxEntries) {
+                            accumulator.skipped++
+                            break
+                        }
+
+                        val target = File(canonicalRoot, norm).canonicalFile
+                        if (!target.path.startsWith(canonicalPrefix)) continue
+                        target.parentFile?.mkdirs()
+
+                        var entryBytes = 0L
+                        var exceeded = false
+                        zip.getInputStream(entry).use { input ->
+                            FileOutputStream(target).use { output ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    entryBytes += read
+                                    totalBytes += read
+                                    if (entryBytes > WIDGET_PACK_ZIP_LIMITS.maxSingleEntryBytes ||
+                                        totalBytes > WIDGET_PACK_ZIP_LIMITS.maxTotalBytes
+                                    ) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    output.write(buffer, 0, read)
+                                }
+                            }
+                        }
+                        if (exceeded) {
+                            runCatching { target.delete() }
+                            accumulator.skipped++
+                        }
+                    }
+                    entryCount
+                }
+
+                val targetStage = stageDir
+                if (extractedCount == 0 || targetStage == null) {
+                    return@withContext Result.success(BundledWidgetsImportResult())
+                }
+
+                val preSkipped = accumulator.skipped
+                accumulator = PackImportAccumulator(seenPresetHashes = loadExistingPresetHashes()).apply {
+                    skipped = preSkipped
+                }
+
+                collectWidgetsFromDirectory(
+                    rootDir = targetStage,
+                    depth = 0,
+                    accumulator = accumulator
+                )
+
+                val normalizedGroup = groupName?.trim()?.takeIf { it.isNotEmpty() }
+                val finalItems = if (normalizedGroup != null) {
+                    accumulator.items.map { it.copy(record = it.record.copy(groupName = normalizedGroup)) }
+                } else {
+                    accumulator.items
+                }
+
+                if (finalItems.isNotEmpty()) {
+                    commitPendingImports(finalItems)
+                }
+
+                Result.success(
+                    BundledWidgetsImportResult(
+                        importedRecords = finalItems.map { it.record },
+                        skippedCount = accumulator.skipped,
+                        duplicateCount = accumulator.duplicates
+                    )
+                )
+            } catch (t: Throwable) {
+                accumulator.items.forEach { cleanupPendingImport(it) }
+                Result.failure(t)
+            } finally {
+                stageDir?.let { runCatching { it.deleteRecursively() } }
+            }
+        }
+
+    private suspend fun commitPendingImports(items: List<PendingWidgetImport>) {
+        if (items.isEmpty()) return
+        val overrideUpdates = items.mapNotNull { item ->
+            item.styleOverride?.let { item.record.id to it }
+        }
+        if (overrideUpdates.isNotEmpty()) {
+            updateConfig { cfg ->
+                cfg.copy(styleOverrides = cfg.styleOverrides + overrideUpdates)
+            }
+        }
+        val newRecords = items.map { it.record }
+        updateBundles { existing -> newRecords + existing }
+    }
+
+    private fun collectWidgetsFromDirectory(
+        rootDir: File,
+        depth: Int,
+        accumulator: PackImportAccumulator
+    ) {
+        if (!rootDir.isDirectory) return
+        val allFiles = rootDir.walkTopDown()
+            .maxDepth(4)
+            .filter { file -> file.isFile && !isIgnoredPackFile(file) }
+            .sortedBy { it.relativeTo(rootDir).path.lowercase(Locale.US) }
+            .toList()
+
+        // 1. Recursively unpack nested .aether or .zip widget archives
+        val nestedArchives = allFiles.filter { file ->
+            val ext = file.extension.lowercase(Locale.US)
+            (ext == "aether" || ext == "zip") && isZipFile(file)
+        }
+        if (depth < MAX_PACK_NESTING_DEPTH) {
+            for (archive in nestedArchives) {
+                val nestedStage = File(directories.widgets, ".import_nested_${UUID.randomUUID()}")
+                val beforeCount = accumulator.items.size
+                val beforeDupCount = accumulator.duplicates
+                try {
+                    FileInputStream(archive).use { fis ->
+                        SafeZipExtractor.extract(
+                            inputStream = fis,
+                            destinationDir = nestedStage,
+                            limits = WIDGET_PACK_ZIP_LIMITS
+                        )
+                    }
+                    collectWidgetsFromDirectory(
+                        rootDir = nestedStage,
+                        depth = depth + 1,
+                        accumulator = accumulator
+                    )
+                    if (accumulator.items.size == beforeCount &&
+                        accumulator.duplicates == beforeDupCount &&
+                        archive.extension.equals("aether", ignoreCase = true)
+                    ) {
+                        accumulator.skipped++
+                    }
+                } catch (_: Throwable) {
+                    accumulator.skipped++
+                } finally {
+                    runCatching { nestedStage.deleteRecursively() }
+                }
+            }
+        }
+
+        // 2. Import directories containing a canonical preset.json (including assets/fonts/style_override.json)
+        val consumedCanonicalDirs = mutableSetOf<File>()
+        val presetFiles = allFiles.filter { it.name.equals("preset.json", ignoreCase = true) }
+        for (presetFile in presetFiles) {
+            val bundleSrcDir = presetFile.parentFile ?: rootDir
+            val canonicalDir = runCatching { bundleSrcDir.canonicalFile }.getOrElse { bundleSrcDir }
+            if (canonicalDir in consumedCanonicalDirs) continue
+            val seenHashes = accumulator.seenPresetHashes
+            if (seenHashes != null) {
+                val presetHash = runCatching {
+                    normalizedPresetSha256(presetFile.readText(Charsets.UTF_8))
+                }.getOrNull()
+                if (presetHash != null && presetHash in seenHashes) {
+                    consumedCanonicalDirs.add(canonicalDir)
+                    accumulator.duplicates++
+                    continue
+                }
+            }
+            val pending = runCatching {
+                importExtractedBundleDir(bundleSrcDir = bundleSrcDir, presetSourceFile = presetFile)
+            }.getOrNull()
+            if (pending != null) {
+                consumedCanonicalDirs.add(canonicalDir)
+                val outPresetHash = runCatching {
+                    val canonicalPreset = File(pending.record.bundleDirPath, "preset.json")
+                    normalizedPresetSha256(canonicalPreset.readText(Charsets.UTF_8))
+                }.getOrNull()
+                if (seenHashes != null && outPresetHash != null && !seenHashes.add(outPresetHash)) {
+                    cleanupPendingImport(pending)
+                    accumulator.duplicates++
+                } else {
+                    accumulator.items.add(pending)
+                }
+            } else {
+                accumulator.skipped++
+            }
+        }
+
+        // 3. Import standalone *.json widget presets
+        val ignoredJsonNames = setOf(
+            "preset.json",
+            "style_override.json",
+            "manifest.json",
+            "pack.json",
+            "package.json",
+            "tsconfig.json"
+        )
+        val standaloneJsonCandidates = allFiles.filter { file ->
+            if (!file.extension.equals("json", ignoreCase = true)) return@filter false
+            if (file.name.lowercase(Locale.US) in ignoredJsonNames) return@filter false
+            if (file.length() <= 0L || file.length() > MAX_CANDIDATE_JSON_BYTES) return@filter false
+            val parentCanon = runCatching { (file.parentFile ?: rootDir).canonicalFile }.getOrNull()
+            if (parentCanon != null && consumedCanonicalDirs.any { consumed ->
+                    parentCanon == consumed || parentCanon.path.startsWith(consumed.path + File.separator)
+                }
+            ) {
+                return@filter false
+            }
+            val txt = runCatching { file.readText(Charsets.UTF_8) }.getOrNull().orEmpty()
+            txt.contains("\"layers\"")
+        }
+
+        val candidatesByParent = standaloneJsonCandidates.groupBy { file ->
+            runCatching { (file.parentFile ?: rootDir).canonicalFile }.getOrElse { file.parentFile ?: rootDir }
+        }
+
+        for ((parentCanon, jsonFiles) in candidatesByParent) {
+            val hasNestedInParent = nestedArchives.any { arch ->
+                val archParent = runCatching { (arch.parentFile ?: rootDir).canonicalFile }.getOrNull()
+                archParent == parentCanon
+            }
+            if (jsonFiles.size == 1 && !hasNestedInParent) {
+                val singleJson = jsonFiles.first()
+                val seenHashes = accumulator.seenPresetHashes
+                if (seenHashes != null) {
+                    val presetHash = runCatching {
+                        normalizedPresetSha256(singleJson.readText(Charsets.UTF_8))
+                    }.getOrNull()
+                    if (presetHash != null && presetHash in seenHashes) {
+                        consumedCanonicalDirs.add(parentCanon)
+                        accumulator.duplicates++
+                        continue
+                    }
+                }
+                val pending = runCatching {
+                    importExtractedBundleDir(
+                        bundleSrcDir = singleJson.parentFile ?: rootDir,
+                        presetSourceFile = singleJson
+                    )
+                }.getOrNull()
+                if (pending != null) {
+                    consumedCanonicalDirs.add(parentCanon)
+                    val outPresetHash = runCatching {
+                        val canonicalPreset = File(pending.record.bundleDirPath, "preset.json")
+                        normalizedPresetSha256(canonicalPreset.readText(Charsets.UTF_8))
+                    }.getOrNull()
+                    if (seenHashes != null && outPresetHash != null && !seenHashes.add(outPresetHash)) {
+                        cleanupPendingImport(pending)
+                        accumulator.duplicates++
+                    } else {
+                        accumulator.items.add(pending)
+                    }
+                } else {
+                    accumulator.skipped++
+                }
+            } else {
+                for (jsonFile in jsonFiles) {
+                    val seenHashes = accumulator.seenPresetHashes
+                    val rawHash = if (seenHashes != null) {
+                        runCatching {
+                            val rawText = jsonFile.readText(Charsets.UTF_8)
+                            normalizedPresetSha256(extractWidgetJson(rawText) ?: rawText)
+                        }.getOrNull()
+                    } else null
+                    if (seenHashes != null && rawHash != null && rawHash in seenHashes) {
+                        accumulator.duplicates++
+                        continue
+                    }
+                    val pending = runCatching { importStandaloneJsonFile(jsonFile) }.getOrNull()
+                    if (pending != null) {
+                        val outPresetHash = runCatching {
+                            val canonicalPreset = File(pending.record.bundleDirPath, "preset.json")
+                            normalizedPresetSha256(canonicalPreset.readText(Charsets.UTF_8))
+                        }.getOrNull()
+                        if (seenHashes != null && outPresetHash != null && !seenHashes.add(outPresetHash)) {
+                            cleanupPendingImport(pending)
+                            accumulator.duplicates++
+                        } else {
+                            accumulator.items.add(pending)
+                        }
+                    } else {
+                        accumulator.skipped++
+                    }
+                }
+            }
+        }
+    }
+
+    private fun importExtractedBundleDir(
+        bundleSrcDir: File,
+        presetSourceFile: File
+    ): PendingWidgetImport {
+        val rawPresetText = presetSourceFile.readText(Charsets.UTF_8)
+        val report = PresetJson.decodeWithRepair(rawPresetText)
+        val preset = report.preset
+
+        val id = UUID.randomUUID().toString()
+        val destDir = File(directories.widgets, id)
+        val copiedFonts = mutableListOf<String>()
+        try {
+            if (!destDir.exists()) destDir.mkdirs()
+            copyBundleTreeExcludingArchives(bundleSrcDir, destDir)
+
+            val canonicalPresetFile = File(destDir, "preset.json")
+            val outText = if (report.rootWasWrapped) {
+                PresetJson.prettySerializer.encodeToString(preset)
+            } else {
+                rawPresetText
+            }
+            writeTextAtomic(canonicalPresetFile, outText)
+
+            val missingAssets = countMissingStaticAssets(preset, destDir)
+            val recordName = preset.name.ifBlank {
+                presetSourceFile.nameWithoutExtension.takeUnless { it.equals("preset", ignoreCase = true) }
+                    ?.ifBlank { null }
+                    ?: "Widget"
+            }
+            val summaryMsg = buildImportSummary(
+                name = recordName,
+                report = report,
+                missingAssets = missingAssets,
+                suggestZipForAssets = false
+            )
+
+            val record = WidgetBundleRecord(
+                id = id,
+                name = recordName,
+                author = preset.author,
+                bundleDirPath = destDir.absolutePath,
+                canvasWidth = preset.canvas.width,
+                canvasHeight = preset.canvas.height,
+                addedAtEpochMs = System.currentTimeMillis()
+            )
+
+            val (resolvedOverride, copiedFontPath) = loadStyleOverrideFromBundleDir(destDir)
+            if (copiedFontPath != null) copiedFonts.add(copiedFontPath)
+            return PendingWidgetImport(
+                record = record,
+                summaryMessage = summaryMsg,
+                styleOverride = resolvedOverride,
+                copiedFontPaths = copiedFonts
+            )
+        } catch (t: Throwable) {
+            runCatching { destDir.deleteRecursively() }
+            copiedFonts.forEach { path -> runCatching { File(path).delete() } }
+            throw t
+        }
+    }
+
+    private fun importStandaloneJsonFile(jsonFile: File): PendingWidgetImport {
+        val rawText = jsonFile.readText(Charsets.UTF_8)
+        val cleaned = extractWidgetJson(rawText) ?: rawText
+        val report = PresetJson.decodeWithRepair(cleaned)
+        val preset = report.preset
+
+        val id = UUID.randomUUID().toString()
+        val destDir = File(directories.widgets, id)
+        try {
+            if (!destDir.exists()) destDir.mkdirs()
+            val formatted = runCatching {
+                if (report.rootWasWrapped) {
+                    PresetJson.prettySerializer.encodeToString(preset)
+                } else {
+                    PresetJson.prettyPrint(cleaned)
+                }
+            }.getOrDefault(cleaned)
+            writeTextAtomic(File(destDir, "preset.json"), formatted)
+
+            val missingAssets = countMissingStaticAssets(preset, destDir)
+            val recordName = preset.name.ifBlank { jsonFile.nameWithoutExtension.ifBlank { "Widget" } }
+            val summaryMsg = buildImportSummary(
+                name = recordName,
+                report = report,
+                missingAssets = missingAssets,
+                suggestZipForAssets = true
+            )
+
+            val record = WidgetBundleRecord(
+                id = id,
+                name = recordName,
+                author = preset.author,
+                bundleDirPath = destDir.absolutePath,
+                canvasWidth = preset.canvas.width,
+                canvasHeight = preset.canvas.height,
+                addedAtEpochMs = System.currentTimeMillis()
+            )
+            return PendingWidgetImport(
+                record = record,
+                summaryMessage = summaryMsg,
+                styleOverride = null
+            )
+        } catch (t: Throwable) {
+            runCatching { destDir.deleteRecursively() }
+            throw t
+        }
+    }
+
+    private fun copyBundleTreeExcludingArchives(srcDir: File, destDir: File) {
+        val srcRoot = srcDir.canonicalFile
+        val srcPrefix = srcRoot.path + File.separator
+        val destRoot = destDir.canonicalFile
+        val destPrefix = destRoot.path + File.separator
+        srcRoot.walkTopDown().forEach { src ->
+            if (src == srcRoot) return@forEach
+            if (isIgnoredPackFile(src)) return@forEach
+            val canonSrc = runCatching { src.canonicalFile }.getOrNull() ?: return@forEach
+            if (!canonSrc.path.startsWith(srcPrefix)) return@forEach
+            val rel = canonSrc.relativeTo(srcRoot).path
+            val dst = File(destRoot, rel).canonicalFile
+            if (!dst.path.startsWith(destPrefix)) return@forEach
+            if (canonSrc.isDirectory) {
+                dst.mkdirs()
+            } else {
+                val ext = canonSrc.extension.lowercase(Locale.US)
+                if (ext == "aether" || ext == "zip") return@forEach
+                dst.parentFile?.mkdirs()
+                canonSrc.copyTo(dst, overwrite = true)
+            }
+        }
+    }
+
+    private fun loadStyleOverrideFromBundleDir(bundleRoot: File): Pair<WidgetStyleOverride?, String?> {
+        val overrideFile = File(bundleRoot, "style_override.json")
+        if (!overrideFile.exists()) return null to null
+        val decodedOverride = runCatching {
+            json.decodeFromString<WidgetStyleOverride>(overrideFile.readText(Charsets.UTF_8))
+        }.getOrNull() ?: return null to null
+
+        val relFont = decodedOverride.customFontPath
+        val copiedFontPath = if (!relFont.isNullOrBlank()) {
+            runCatching {
+                val canonicalRoot = bundleRoot.canonicalFile
+                val bundledFont = File(canonicalRoot, relFont).canonicalFile
+                if (bundledFont.path.startsWith(canonicalRoot.path + File.separator) && bundledFont.exists()) {
+                    val dstFont = File(
+                        directories.widgetFonts,
+                        "${UUID.randomUUID()}.${bundledFont.extension.ifBlank { "ttf" }}"
+                    )
+                    bundledFont.copyTo(dstFont, overwrite = true)
+                    dstFont.absolutePath
+                } else {
+                    null
+                }
+            }.getOrNull()
+        } else {
+            null
+        }
+        val resolved = if (copiedFontPath != null) {
+            decodedOverride.copy(customFontPath = copiedFontPath)
+        } else {
+            decodedOverride
+        }
+        return resolved to copiedFontPath
+    }
+
+    private fun cleanupPendingImport(item: PendingWidgetImport) {
+        runCatching { File(directories.widgets, item.record.id).deleteRecursively() }
+        item.copiedFontPaths.forEach { path ->
+            runCatching { File(path).delete() }
+        }
+    }
+
+    private suspend fun loadExistingPresetHashes(): MutableSet<String> {
+        val hashes = mutableSetOf<String>()
+        val existing = runCatching { bundles.first() }.getOrDefault(emptyList())
+        for (bundle in existing) {
+            val presetFile = File(bundle.bundleDirPath, "preset.json")
+            if (!presetFile.isFile || presetFile.length() > MAX_CANDIDATE_JSON_BYTES) continue
+            runCatching {
+                hashes.add(normalizedPresetSha256(presetFile.readText(Charsets.UTF_8)))
+            }
+        }
+        return hashes
+    }
+
+    private fun isMultiWidgetPackDirectory(stageDir: File): Boolean {
+        if (!stageDir.isDirectory) return false
+        val allFiles = stageDir.walkTopDown()
+            .maxDepth(4)
+            .filter { file -> file.isFile && !isIgnoredPackFile(file) }
+            .toList()
+        if (allFiles.any { file ->
+                val ext = file.extension.lowercase(Locale.US)
+                (ext == "aether" || ext == "zip") && isZipFile(file)
+            }
+        ) {
+            return true
+        }
+        val presetCount = allFiles.count { it.name.equals("preset.json", ignoreCase = true) }
+        if (presetCount > 1) return true
+        if (presetCount == 1) return false
+        val ignoredJsonNames = setOf(
+            "preset.json",
+            "style_override.json",
+            "manifest.json",
+            "pack.json",
+            "package.json",
+            "tsconfig.json"
+        )
+        val jsonCount = allFiles.count { file ->
+            file.extension.equals("json", ignoreCase = true) &&
+                file.name.lowercase(Locale.US) !in ignoredJsonNames &&
+                file.length() in 1L..MAX_CANDIDATE_JSON_BYTES &&
+                runCatching { file.readText(Charsets.UTF_8).contains("\"layers\"") }.getOrDefault(false)
+        }
+        return jsonCount > 1
+    }
+
+    private fun normalizedPresetSha256(rawJson: String): String {
+        val normalized = rawJson.replace("\r\n", "\n").replace("\r", "\n").trim()
+        val digest = MessageDigest.getInstance("SHA-256")
+            .digest(normalized.toByteArray(Charsets.UTF_8))
+        return buildString(digest.size * 2) {
+            for (b in digest) {
+                append(String.format(Locale.US, "%02x", b))
+            }
+        }
+    }
+
+    private fun isZipFile(file: File): Boolean {
+        if (!file.isFile || file.length() < 4L) return false
+        return runCatching {
+            val header = ByteArray(4)
+            FileInputStream(file).use { fis ->
+                if (fis.read(header) < 4) return@use false
+                isZipHeader(header)
+            }
+        }.getOrDefault(false)
+    }
+
+    private fun isIgnoredPackFile(file: File): Boolean {
+        val pathNorm = file.path.replace('\\', '/')
+        if (pathNorm.contains("/__MACOSX/") || pathNorm.endsWith("/__MACOSX")) return true
+        val name = file.name
+        return name.startsWith("._") || name.equals(".DS_Store", ignoreCase = true)
+    }
+
+    private fun normalizeArchiveEntryPath(rawName: String): String? {
+        val normalized = rawName.replace('\\', '/').trimStart('/')
+        if (normalized.isEmpty()) return null
+        val segments = normalized.split('/')
+        if (segments.any { it == ".." || it.isEmpty() }) return null
+        val lower = normalized.lowercase(Locale.US)
+        if (lower.startsWith("__macosx/") || lower.contains("/__macosx/")) return null
+        val fileName = segments.last()
+        if (fileName.startsWith("._") || fileName.equals(".DS_Store", ignoreCase = true)) return null
+        return normalized
+    }
+
+    private fun isMtzBundledWidgetEntry(normalizedPath: String): Boolean {
+        return normalizedPath.lowercase(Locale.US).startsWith(MTZ_AETHER_WIDGETS_PREFIX)
+    }
+
+    private fun buildPackImportSummary(
+        importedCount: Int,
+        skippedCount: Int,
+        duplicateCount: Int = 0,
+        displayName: String?
+    ): String = buildString {
+        val label = if (importedCount == 1) "1 widget" else "$importedCount widgets"
+        append("Imported $label")
+        val packName = displayName
+            ?.substringAfterLast('/')
+            ?.substringBeforeLast('.')
+            ?.trim()
+            ?.takeIf { it.isNotEmpty() }
+        if (packName != null) {
+            append(" from '$packName'")
+        }
+        if (duplicateCount > 0) {
+            append(" · $duplicateCount already in library")
+        }
+        if (skippedCount > 0) {
+            append(" · $skippedCount skipped")
+        }
+    }
 
     private val presetCache = ConcurrentHashMap<String, Pair<String, WidgetPreset>>()
 
@@ -1011,7 +1742,7 @@ class WidgetRepository(
                 cfg.pendingPinSlot == slot &&
                 (now - cfg.pendingPinEpochMs) in 0L..PENDING_PIN_TTL_MS
 
-            if (pendingFresh && pendingBundleId != null) {
+            if (pendingFresh) {
                 val unboundNewIds = appWidgetIds.filter { it !in cfg.instanceBindings }
                 if (unboundNewIds.isNotEmpty()) {
                     cfg = updateConfig { current ->
@@ -1306,7 +2037,10 @@ class WidgetRepository(
     }
 
     companion object {
-        private const val MAX_IMPORT_BYTES = 40 * 1024 * 1024
+        private const val MTZ_AETHER_WIDGETS_PREFIX = "aether_widgets/"
+        private const val MAX_IMPORT_BYTES = 100 * 1024 * 1024
+        private const val MAX_CANDIDATE_JSON_BYTES = 2L * 1024L * 1024L
+        private const val MAX_PACK_NESTING_DEPTH = 3
         private const val MAX_FONT_BYTES = 12 * 1024 * 1024
         private const val MAX_IMAGE_ASSET_DIM_PX = 1024
         private const val PENDING_PIN_TTL_MS = 45_000L
@@ -1324,6 +2058,12 @@ class WidgetRepository(
             maxEntries = 300,
             maxTotalBytes = 40L * 1024L * 1024L,
             maxSingleEntryBytes = 12L * 1024L * 1024L
+        )
+
+        private val WIDGET_PACK_ZIP_LIMITS = ZipLimits(
+            maxEntries = 1200,
+            maxTotalBytes = 120L * 1024L * 1024L,
+            maxSingleEntryBytes = 40L * 1024L * 1024L
         )
     }
 }

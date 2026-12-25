@@ -65,7 +65,9 @@ data class MtzModuleItem(
     val sizeBytes: Long,
     val included: Boolean = true,
     val externalSourceMtzPath: String? = null,
-    val externalSourceTitle: String? = null
+    val externalSourceTitle: String? = null,
+    val badgeLabel: String? = null,
+    val subtitleOverride: String? = null
 )
 
 data class MtzIconEntry(
@@ -79,6 +81,12 @@ data class MtzIconEntry(
     val updateRelatedActivities: Boolean = true,
     val hasAnimatedConflict: Boolean = false,
     val removeAnimatedConflict: Boolean = false
+)
+
+data class AttachableWidgetOption(
+    val id: String,
+    val name: String,
+    val subtitle: String
 )
 
 data class MtzStudioWorkspace(
@@ -103,7 +111,8 @@ data class MtzStudioWorkspace(
     val lockWallpaperFilePath: String?,
     val lockWallpaperModified: Boolean,
     val lockWallpaperCleared: Boolean,
-    val animatedPackages: Set<String>
+    val animatedPackages: Set<String>,
+    val attachedWidgetArchives: List<Pair<String, String>> = emptyList()
 )
 
 object MtzIconThumbCache {
@@ -156,6 +165,7 @@ object MtzStudioEngine {
         "wallpaper" to "Wallpapers",
         "fonts" to "Fonts",
         "boots" to "Boot Animation",
+        "aether_widgets" to "Aether Widgets",
         "clock_2x4" to "Clock Widget 2×4",
         "clock_1x2" to "Clock Widget 1×2",
         "clock_2x2" to "Clock Widget 2×2"
@@ -260,6 +270,9 @@ object MtzStudioEngine {
                                 homeWpEntry = entry
                             }
                         }
+                        lower.startsWith("aether_widgets/") -> {
+                            moduleBuckets.getOrPut("aether_widgets") { mutableListOf() }.add(entry)
+                        }
                         else -> {
                             val top = norm.substringBefore('/')
                             if (top.isNotBlank()) {
@@ -304,13 +317,21 @@ object MtzStudioEngine {
                 val isSingleFile = list.size == 1 && !normalizeSafePath(list[0].name).orEmpty().contains('/')
                 val isZip = key in nestedZipKeys
                 val totalBytes = list.sumOf { it.size.coerceAtLeast(0L) }
+                val isAetherWidgets = key.equals("aether_widgets", ignoreCase = true)
+                val widgetCount = if (isAetherWidgets) countBundledWidgetItems(list) else 0
+                val widgetLabel = if (widgetCount == 1) "1 widget" else "$widgetCount widgets"
                 MtzModuleItem(
                     key = key,
                     displayName = displayNameForModule(key),
                     isNestedZip = isZip,
                     isFolderPrefix = !isSingleFile,
                     sizeBytes = totalBytes,
-                    included = true
+                    included = true,
+                    badgeLabel = if (isAetherWidgets) "AETHER" else null,
+                    subtitleOverride = if (isAetherWidgets) {
+                        val sizePart = formatBytes(totalBytes)
+                        if (widgetCount > 0) "$widgetLabel · $sizePart · Aether only" else "$sizePart · Aether only"
+                    } else null
                 )
             }
 
@@ -452,15 +473,25 @@ object MtzStudioEngine {
             }
             buckets.map { (key, list) ->
                 val isSingleFile = list.size == 1 && !normalizeSafePath(list[0].name).orEmpty().contains('/')
+                val isAetherWidgets = key.equals("aether_widgets", ignoreCase = true)
+                val totalBytes = list.sumOf { it.size.coerceAtLeast(0L) }
+                val widgetCount = if (isAetherWidgets) countBundledWidgetItems(list) else 0
+                val widgetLabel = if (widgetCount == 1) "1 widget" else "$widgetCount widgets"
                 MtzModuleItem(
                     key = key,
                     displayName = displayNameForModule(key),
                     isNestedZip = key in nestedZipKeys,
                     isFolderPrefix = !isSingleFile,
-                    sizeBytes = list.sumOf { it.size.coerceAtLeast(0L) },
+                    sizeBytes = totalBytes,
                     included = true,
                     externalSourceMtzPath = file.absolutePath,
-                    externalSourceTitle = theme.title
+                    externalSourceTitle = theme.title,
+                    badgeLabel = if (isAetherWidgets) "AETHER" else null,
+                    subtitleOverride = if (isAetherWidgets) {
+                        val sizePart = formatBytes(totalBytes)
+                        val countPart = if (widgetCount > 0) "$widgetLabel · " else ""
+                        "${countPart}${sizePart} · from ${theme.title} · Aether only"
+                    } else null
                 )
             }
         }.getOrDefault(emptyList())
@@ -717,7 +748,9 @@ object MtzStudioEngine {
                     }
                 }
 
-                val otherModules = workspace.modules.filter { it.included && it.key != "icons" && it.key != "wallpaper" }
+                val otherModules = workspace.modules.filter {
+                    it.included && it.key != "icons" && it.key != "wallpaper" && !it.key.equals("aether_widgets", ignoreCase = true)
+                }
                 for (mod in otherModules) {
                     onProgress("Copying ${mod.displayName}…")
                     val srcMtz = mod.externalSourceMtzPath?.let { File(it) }
@@ -725,6 +758,41 @@ object MtzStudioEngine {
                         ?: continue
                     if (srcMtz.isFile) {
                         copyModuleFromMtz(srcMtz, mod.key, zos, tempStreamFile, writtenNames)
+                    }
+                }
+
+                val widgetsMod = workspace.modules.firstOrNull { it.key.equals("aether_widgets", ignoreCase = true) }
+                val shouldWriteWidgets = (widgetsMod?.included ?: true)
+                if (shouldWriteWidgets) {
+                    val srcMtz = widgetsMod?.externalSourceMtzPath?.let { File(it) }
+                        ?: workspace.sourceTheme?.let { File(it.filePath) }
+                    if (widgetsMod != null && srcMtz != null && srcMtz.isFile) {
+                        onProgress("Copying Aether Widgets…")
+                        copyBundledAetherWidgetsFromMtz(srcMtz, zos, tempStreamFile, writtenNames)
+                    }
+                    if (workspace.attachedWidgetArchives.isNotEmpty()) {
+                        onProgress("Bundling attached widgets…")
+                        val writtenLower = writtenNames.mapTo(mutableSetOf()) { it.lowercase(Locale.US) }
+                        for ((rawName, path) in workspace.attachedWidgetArchives) {
+                            val file = File(path)
+                            if (!file.isFile) continue
+                            val safeName = rawName
+                                .substringAfterLast('/')
+                                .substringAfterLast('\\')
+                                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                                .ifBlank { "widget.aether" }
+                            val base = safeName.substringBeforeLast('.')
+                            val ext = safeName.substringAfterLast('.', "aether")
+                            var entryName = "aether_widgets/$safeName"
+                            var suffix = 2
+                            while (entryName.lowercase(Locale.US) in writtenLower) {
+                                entryName = "aether_widgets/${base}_$suffix.$ext"
+                                suffix++
+                            }
+                            zos.putStoredFile(entryName, file)
+                            writtenNames.add(entryName)
+                            writtenLower.add(entryName.lowercase(Locale.US))
+                        }
                     }
                 }
             }
@@ -915,6 +983,52 @@ object MtzStudioEngine {
                 if (norm in writtenNames) continue
                 copyEntryToFile(zip, entry, tempCopyFile)
                 zos.putStoredFile(norm, tempCopyFile)
+                writtenNames.add(norm)
+            }
+        }
+    }
+
+    private fun countBundledWidgetItems(entries: List<ZipEntry>): Int {
+        val topChildren = linkedSetOf<String>()
+        for (entry in entries) {
+            val norm = normalizeSafePath(entry.name) ?: continue
+            val lower = norm.lowercase(Locale.US)
+            if (!lower.startsWith("aether_widgets/")) continue
+            val rel = norm.substring("aether_widgets/".length).trimStart('/')
+            if (rel.isEmpty()) continue
+            val child = rel.substringBefore('/')
+            val childLower = child.lowercase(Locale.US)
+            if (childLower.startsWith("._") || childLower == ".ds_store" || childLower == "__macosx") continue
+            topChildren.add(child)
+        }
+        return topChildren.size
+    }
+
+    private fun copyBundledAetherWidgetsFromMtz(
+        srcMtzFile: File,
+        zos: ZipOutputStream,
+        tempCopyFile: File,
+        writtenNames: MutableSet<String>
+    ) {
+        if (!srcMtzFile.isFile) return
+        ZipFile(srcMtzFile).use { zip ->
+            val entries = zip.entries()
+            while (entries.hasMoreElements()) {
+                val entry = entries.nextElement()
+                if (entry.isDirectory) continue
+                val norm = normalizeSafePath(entry.name) ?: continue
+                if (!norm.lowercase(Locale.US).startsWith("aether_widgets/")) continue
+                if (norm in writtenNames) continue
+                if (entry.method == ZipEntry.STORED) {
+                    copyEntryToFile(zip, entry, tempCopyFile)
+                    zos.putStoredFile(norm, tempCopyFile)
+                } else {
+                    zos.putNextEntry(ZipEntry(norm).apply { method = ZipEntry.DEFLATED })
+                    zip.getInputStream(entry).use { input ->
+                        input.copyTo(zos, 64 * 1024)
+                    }
+                    zos.closeEntry()
+                }
                 writtenNames.add(norm)
             }
         }

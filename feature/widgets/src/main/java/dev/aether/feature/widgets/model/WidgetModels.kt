@@ -233,7 +233,8 @@ data class WidgetBundleRecord(
     val bundleDirPath: String,
     val canvasWidth: Float,
     val canvasHeight: Float,
-    val addedAtEpochMs: Long
+    val addedAtEpochMs: Long,
+    val groupName: String? = null
 )
 
 const val REMOVED_BUNDLE_ID = "__aether_removed__"
@@ -247,5 +248,6 @@ data class WidgetEngineConfig(
     val pendingPinSlot: WidgetSlot? = null,
     val pendingPinEpochMs: Long = 0L,
     val toggleStates: Map<String, Boolean> = emptyMap(),
-    val liveTickEnabled: Boolean = true
+    val liveTickEnabled: Boolean = true,
+    val expandedGroups: Map<String, Boolean> = emptyMap()
 )
