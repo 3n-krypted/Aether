@@ -558,6 +558,7 @@ private fun ShapeEditSection(
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "shape_fill_$layerKey",
+            isParentScrolling = isParentScrolling,
             onBanner = onBanner,
             onSelectColor = { hex ->
                 state.updateSelectedLayer { current ->
@@ -574,7 +575,14 @@ private fun ShapeEditSection(
                 state.updateSelectedLayer { current ->
                     if (current is ShapeLayer) current.copy(fillColor = normalized) else current
                 }
-            }
+            },
+            onPreviewHex = { normalized ->
+                state.beginGestureTransaction()
+                state.updateSelectedLayer(inGesture = true) { current ->
+                    if (current is ShapeLayer) current.copy(fillColor = normalized) else current
+                }
+            },
+            onCommitHex = { state.commitGestureTransaction() }
         )
 
         if (!layer.fillColor.isNullOrBlank()) {
@@ -732,6 +740,7 @@ private fun ShapeEditSection(
         nullable = true,
         ignoreAlphaForMatch = true,
         resetKey = "shape_stroke_$layerKey",
+        isParentScrolling = isParentScrolling,
         onBanner = onBanner,
         onSelectColor = { hex ->
             state.updateSelectedLayer { current ->
@@ -754,7 +763,16 @@ private fun ShapeEditSection(
                 val nextWidth = if (current.strokeWidth <= 0f) 2f else current.strokeWidth
                 current.copy(strokeColor = normalized, strokeWidth = nextWidth)
             }
-        }
+        },
+        onPreviewHex = { normalized ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current !is ShapeLayer) return@updateSelectedLayer current
+                val nextWidth = if (current.strokeWidth <= 0f) 2f else current.strokeWidth
+                current.copy(strokeColor = normalized, strokeWidth = nextWidth)
+            }
+        },
+        onCommitHex = { state.commitGestureTransaction() }
     )
 
     BuilderSliderRow(
@@ -806,6 +824,7 @@ private fun ShapeEditSection(
             nullable = false,
             ignoreAlphaForMatch = false,
             resetKey = "shape_track_$layerKey",
+            isParentScrolling = isParentScrolling,
             onBanner = onBanner,
             onSelectColor = { hex ->
                 state.updateSelectedLayer { current ->
@@ -816,7 +835,14 @@ private fun ShapeEditSection(
                 state.updateSelectedLayer { current ->
                     if (current is ShapeLayer) current.copy(trackColor = normalized) else current
                 }
-            }
+            },
+            onPreviewHex = { normalized ->
+                state.beginGestureTransaction()
+                state.updateSelectedLayer(inGesture = true) { current ->
+                    if (current is ShapeLayer) current.copy(trackColor = normalized) else current
+                }
+            },
+            onCommitHex = { state.commitGestureTransaction() }
         )
 
         BuilderSection(title = "Progress Token") {
@@ -1390,6 +1416,7 @@ private fun TextEditSection(
             nullable = false,
             ignoreAlphaForMatch = true,
             resetKey = "text_color_$layerKey",
+            isParentScrolling = isParentScrolling,
             onBanner = onBanner,
             onSelectColor = { hex ->
                 if (hex == null) return@BuilderColorSection
@@ -1414,7 +1441,14 @@ private fun TextEditSection(
                 state.updateSelectedLayer { current ->
                     if (current is TextLayer) current.copy(color = normalized) else current
                 }
-            }
+            },
+            onPreviewHex = { normalized ->
+                state.beginGestureTransaction()
+                state.updateSelectedLayer(inGesture = true) { current ->
+                    if (current is TextLayer) current.copy(color = normalized) else current
+                }
+            },
+            onCommitHex = { state.commitGestureTransaction() }
         )
 
         BuilderSliderRow(
@@ -1515,6 +1549,7 @@ private fun TextEditSection(
         nullable = true,
         ignoreAlphaForMatch = true,
         resetKey = "text_stroke_$layerKey",
+        isParentScrolling = isParentScrolling,
         onBanner = onBanner,
         onSelectColor = { hex ->
             state.updateSelectedLayer { current ->
@@ -1537,7 +1572,16 @@ private fun TextEditSection(
                 val nextWidth = if (current.strokeWidth <= 0f) 2f else current.strokeWidth
                 current.copy(strokeColor = normalized, strokeWidth = nextWidth)
             }
-        }
+        },
+        onPreviewHex = { normalized ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current !is TextLayer) return@updateSelectedLayer current
+                val nextWidth = if (current.strokeWidth <= 0f) 2f else current.strokeWidth
+                current.copy(strokeColor = normalized, strokeWidth = nextWidth)
+            }
+        },
+        onCommitHex = { state.commitGestureTransaction() }
     )
 
     BuilderSliderRow(
@@ -1941,6 +1985,7 @@ private fun ImageEditSection(
         nullable = false,
         ignoreAlphaForMatch = false,
         resetKey = "image_tint_$layerKey",
+        isParentScrolling = isParentScrolling,
         onBanner = onBanner,
         onSelectColor = { hex ->
             state.updateSelectedLayer { current ->
@@ -1951,7 +1996,14 @@ private fun ImageEditSection(
             state.updateSelectedLayer { current ->
                 if (current is ImageLayer) current.copy(tint = normalized) else current
             }
-        }
+        },
+        onPreviewHex = { normalized ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current is ImageLayer) current.copy(tint = normalized) else current
+            }
+        },
+        onCommitHex = { state.commitGestureTransaction() }
     )
 
     BuilderSliderRow(
@@ -2178,6 +2230,7 @@ private fun PathEditSection(
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "path_fill_$layerKey",
+            isParentScrolling = isParentScrolling,
             onBanner = onBanner,
             onSelectColor = { hex ->
                 state.updateSelectedLayer { current ->
@@ -2194,7 +2247,14 @@ private fun PathEditSection(
                 state.updateSelectedLayer { current ->
                     if (current is PathLayer) current.copy(fillColor = normalized) else current
                 }
-            }
+            },
+            onPreviewHex = { normalized ->
+                state.beginGestureTransaction()
+                state.updateSelectedLayer(inGesture = true) { current ->
+                    if (current is PathLayer) current.copy(fillColor = normalized) else current
+                }
+            },
+            onCommitHex = { state.commitGestureTransaction() }
         )
 
         if (!layer.fillColor.isNullOrBlank()) {
@@ -2337,6 +2397,7 @@ private fun PathEditSection(
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "path_stroke_$layerKey",
+            isParentScrolling = isParentScrolling,
             onBanner = onBanner,
             onSelectColor = { hex ->
                 state.updateSelectedLayer { current ->
@@ -2356,7 +2417,16 @@ private fun PathEditSection(
                     val nextWidth = if (current.strokeWidth <= 0f) 1.5f else current.strokeWidth
                     current.copy(strokeColor = normalized, strokeWidth = nextWidth)
                 }
-            }
+            },
+            onPreviewHex = { normalized ->
+                state.beginGestureTransaction()
+                state.updateSelectedLayer(inGesture = true) { current ->
+                    if (current !is PathLayer) return@updateSelectedLayer current
+                    val nextWidth = if (current.strokeWidth <= 0f) 1.5f else current.strokeWidth
+                    current.copy(strokeColor = normalized, strokeWidth = nextWidth)
+                }
+            },
+            onCommitHex = { state.commitGestureTransaction() }
         )
     } else {
         val sGrad = layer.strokeGradient ?: GradientSpec(
@@ -2721,6 +2791,7 @@ private fun BuilderShadowSection(
                 nullable = false,
                 ignoreAlphaForMatch = false,
                 resetKey = resetKey,
+                isParentScrolling = isParentScrolling,
                 onBanner = onBanner,
                 onSelectColor = { hex ->
                     if (hex != null) {
@@ -2731,7 +2802,11 @@ private fun BuilderShadowSection(
                 onApplyHex = { normalized ->
                     onUpdate { it.copy(color = normalized) }
                     onCommit()
-                }
+                },
+                onPreviewHex = { normalized ->
+                    onUpdate { it.copy(color = normalized) }
+                },
+                onCommitHex = onCommit
             )
             BuilderSliderRow(
                 label = "Shadow Radius",
@@ -2798,9 +2873,12 @@ private fun BuilderColorSection(
     nullable: Boolean,
     ignoreAlphaForMatch: Boolean,
     resetKey: String,
+    isParentScrolling: Boolean = false,
     onBanner: (String, AetherBannerTone) -> Unit,
     onSelectColor: (String?) -> Unit,
-    onApplyHex: (String) -> Unit
+    onApplyHex: (String) -> Unit,
+    onPreviewHex: ((String) -> Unit)? = null,
+    onCommitHex: (() -> Unit)? = null
 ) {
     val haptics = rememberAetherHaptics()
     var showHexInput by remember(resetKey) { mutableStateOf(false) }
@@ -2809,12 +2887,15 @@ private fun BuilderColorSection(
     var hsbH by remember(resetKey) { mutableStateOf(210f) }
     var hsbS by remember(resetKey) { mutableStateOf(0.5f) }
     var hsbV by remember(resetKey) { mutableStateOf(0.9f) }
+    var lastEmittedHex by remember(resetKey) { mutableStateOf<String?>(null) }
 
     fun syncHsbFromHex(hex: String?) {
         val parsed = dev.aether.feature.widgets.engine.WidgetCanvasRenderer.parseColorOrNull(hex) ?: return
         val hsv = FloatArray(3)
         android.graphics.Color.colorToHSV(parsed, hsv)
-        hsbH = hsv[0]
+        if (hsv[1] > 0.005f && hsv[2] > 0.005f) {
+            hsbH = hsv[0]
+        }
         hsbS = hsv[1]
         hsbV = hsv[2]
     }
@@ -2827,15 +2908,20 @@ private fun BuilderColorSection(
         }
         val argb = android.graphics.Color.HSVToColor(existingAlpha, floatArrayOf(hsbH, hsbS, hsbV))
         val hex = String.format(Locale.US, "#%08X", argb)
+        lastEmittedHex = hex
         hexDraft = hex
-        onApplyHex(hex)
+        if (onPreviewHex != null) {
+            onPreviewHex(hex)
+        } else {
+            onApplyHex(hex)
+        }
     }
 
     LaunchedEffect(currentHex, showHexInput, showHsbPicker) {
         if (!showHexInput && !currentHex.isNullOrBlank()) {
             hexDraft = currentHex
         }
-        if (showHsbPicker) {
+        if (showHsbPicker && !currentHex.equals(lastEmittedHex, ignoreCase = true)) {
             syncHsbFromHex(currentHex)
         }
     }
@@ -2976,17 +3062,28 @@ private fun BuilderColorSection(
         ) {
             val liveArgb = android.graphics.Color.HSVToColor(255, floatArrayOf(hsbH, hsbS, hsbV))
             val liveHex = String.format(Locale.US, "#%06X", liveArgb and 0xFFFFFF)
-            val hueRainbow = remember {
-                Brush.horizontalGradient(
-                    listOf(
-                        Color(0xFFFF0000),
-                        Color(0xFFFFFF00),
-                        Color(0xFF00FF00),
-                        Color(0xFF00FFFF),
-                        Color(0xFF0000FF),
-                        Color(0xFFFF00FF),
-                        Color(0xFFFF0000)
-                    )
+            val hueSpectrumColors = remember {
+                listOf(
+                    Color(0xFFFF0000),
+                    Color(0xFFFFFF00),
+                    Color(0xFF00FF00),
+                    Color(0xFF00FFFF),
+                    Color(0xFF0000FF),
+                    Color(0xFFFF00FF),
+                    Color(0xFFFF0000)
+                )
+            }
+            val previewV = hsbV.coerceAtLeast(0.15f)
+            val satSpectrumColors = remember(hsbH, previewV) {
+                listOf(
+                    Color(android.graphics.Color.HSVToColor(255, floatArrayOf(hsbH, 0f, previewV))),
+                    Color(android.graphics.Color.HSVToColor(255, floatArrayOf(hsbH, 1f, previewV)))
+                )
+            }
+            val valSpectrumColors = remember(hsbH, hsbS) {
+                listOf(
+                    Color.Black,
+                    Color(android.graphics.Color.HSVToColor(255, floatArrayOf(hsbH, hsbS, 1f)))
                 )
             }
             Column(
@@ -3016,48 +3113,55 @@ private fun BuilderColorSection(
                         style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 12.sp)
                     )
                 }
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(6.dp)
-                        .clip(CircleShape)
-                        .background(hueRainbow)
-                )
                 BuilderSliderRow(
                     label = "Hue",
                     valueLabel = "${hsbH.roundToInt()}°",
                     value = hsbH.coerceIn(0f, 360f),
                     valueRange = 0f..360f,
-                    isParentScrolling = false,
+                    spectrumColors = hueSpectrumColors,
+                    isParentScrolling = isParentScrolling,
                     onValueChange = {
                         hsbH = it
+                        if (hsbS < 0.08f) hsbS = 0.65f
+                        if (hsbV < 0.08f) hsbV = 0.85f
                         emitHsbColor()
                     },
-                    onValueChangeFinished = { recordColor(hexDraft) }
+                    onValueChangeFinished = {
+                        onCommitHex?.invoke()
+                        recordColor(hexDraft)
+                    }
                 )
                 BuilderSliderRow(
                     label = "Saturation",
                     valueLabel = "${(hsbS * 100f).roundToInt()}%",
                     value = hsbS.coerceIn(0f, 1f),
                     valueRange = 0f..1f,
-                    isParentScrolling = false,
+                    spectrumColors = satSpectrumColors,
+                    isParentScrolling = isParentScrolling,
                     onValueChange = {
                         hsbS = it
                         emitHsbColor()
                     },
-                    onValueChangeFinished = { recordColor(hexDraft) }
+                    onValueChangeFinished = {
+                        onCommitHex?.invoke()
+                        recordColor(hexDraft)
+                    }
                 )
                 BuilderSliderRow(
                     label = "Brightness",
                     valueLabel = "${(hsbV * 100f).roundToInt()}%",
                     value = hsbV.coerceIn(0f, 1f),
                     valueRange = 0f..1f,
-                    isParentScrolling = false,
+                    spectrumColors = valSpectrumColors,
+                    isParentScrolling = isParentScrolling,
                     onValueChange = {
                         hsbV = it
                         emitHsbColor()
                     },
-                    onValueChangeFinished = { recordColor(hexDraft) }
+                    onValueChangeFinished = {
+                        onCommitHex?.invoke()
+                        recordColor(hexDraft)
+                    }
                 )
             }
         }
@@ -3314,6 +3418,7 @@ private fun GroupEditSection(
         nullable = true,
         ignoreAlphaForMatch = true,
         resetKey = "group_tint_$layerKey",
+        isParentScrolling = isParentScrolling,
         onBanner = onBanner,
         onSelectColor = { hex ->
             state.updateSelectedLayer { current ->
@@ -3324,7 +3429,14 @@ private fun GroupEditSection(
             state.updateSelectedLayer { current ->
                 if (current is GroupLayer) current.copy(tintColor = normalized) else current
             }
-        }
+        },
+        onPreviewHex = { normalized ->
+            state.beginGestureTransaction()
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current is GroupLayer) current.copy(tintColor = normalized) else current
+            }
+        },
+        onCommitHex = { state.commitGestureTransaction() }
     )
 
     BuilderActionChip(
@@ -3364,6 +3476,7 @@ private fun GroupEditSection(
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "group_stroke_$layerKey",
+            isParentScrolling = isParentScrolling,
             onBanner = onBanner,
             onSelectColor = { hex ->
                 state.updateSelectedLayer { current ->
@@ -3384,7 +3497,19 @@ private fun GroupEditSection(
                         )
                     } else current
                 }
-            }
+            },
+            onPreviewHex = { normalized ->
+                state.beginGestureTransaction()
+                state.updateSelectedLayer(inGesture = true) { current ->
+                    if (current is GroupLayer) {
+                        current.copy(
+                            sharedStrokeColor = normalized,
+                            sharedStrokeWidth = current.sharedStrokeWidth ?: 2f
+                        )
+                    } else current
+                }
+            },
+            onCommitHex = { state.commitGestureTransaction() }
         )
 
         BuilderSliderRow(
@@ -3574,6 +3699,7 @@ private fun BuilderSliderRow(
     value: Float,
     valueRange: ClosedFloatingPointRange<Float>,
     centerZero: Boolean = false,
+    spectrumColors: List<Color>? = null,
     hapticDetents: Int = 0,
     isParentScrolling: Boolean,
     onValueChange: (Float) -> Unit,
@@ -3609,6 +3735,7 @@ private fun BuilderSliderRow(
             onValueChange = onValueChange,
             onValueChangeFinished = onValueChangeFinished,
             centerZero = centerZero,
+            spectrumColors = spectrumColors,
             hapticDetents = if (centerZero) 0 else hapticDetents,
             isParentScrolling = isParentScrolling,
             allowTapToSeek = false
