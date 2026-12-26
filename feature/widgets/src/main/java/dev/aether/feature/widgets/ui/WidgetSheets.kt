@@ -24,6 +24,7 @@ fun WidgetEngineSheet(
     mediaAccessEnabled: Boolean,
     exactAlarmEnabled: Boolean = true,
     onLiveTickChange: (Boolean) -> Unit,
+    onTapAnimationsChange: (Boolean) -> Unit = {},
     onOpenExactAlarm: () -> Unit = {},
     onOpenMediaAccess: () -> Unit,
     onOpenAutostart: () -> Unit,
@@ -54,6 +55,12 @@ fun WidgetEngineSheet(
                 label = "Live 1-Min Clock Sync",
                 checked = config.liveTickEnabled,
                 onCheckedChange = onLiveTickChange
+            )
+            HairlineDivider(startIndent = true)
+            IosToggleRow(
+                label = "Tap Animations",
+                checked = config.tapAnimationsEnabled,
+                onCheckedChange = onTapAnimationsChange
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
                 HairlineDivider(startIndent = true)

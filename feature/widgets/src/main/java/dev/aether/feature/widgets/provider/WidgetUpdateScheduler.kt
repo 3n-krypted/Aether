@@ -2,12 +2,19 @@ package dev.aether.feature.widgets.provider
 
 import android.app.AlarmManager
 import android.app.PendingIntent
+import android.bluetooth.BluetoothAdapter
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.database.ContentObserver
+import android.net.ConnectivityManager
+import android.net.Network
 import android.net.Uri
+import android.net.wifi.WifiManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import android.os.PowerManager
 import android.provider.Settings
 import androidx.core.content.ContextCompat
@@ -115,6 +122,42 @@ object WidgetUpdateScheduler {
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 val action = intent.action
+                val isConnectivityBroadcast = action == BluetoothAdapter.ACTION_STATE_CHANGED ||
+                    action == WifiManager.WIFI_STATE_CHANGED_ACTION
+                if (isConnectivityBroadcast) {
+                    if (action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                        val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
+                        if (state != BluetoothAdapter.STATE_ON && state != BluetoothAdapter.STATE_OFF) return
+                    } else if (action == WifiManager.WIFI_STATE_CHANGED_ACTION) {
+                        val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
+                        if (state != WifiManager.WIFI_STATE_ENABLED && state != WifiManager.WIFI_STATE_DISABLED) return
+                    }
+                    scope.launch {
+                        if (repository.dispatcher.hasAnyActiveWidgets()) {
+                            repository.refreshConnectivityWidgets()
+                        }
+                    }
+                    return
+                }
+
+                if (action == "android.media.VOLUME_CHANGED_ACTION") {
+                    val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+                    if (pm?.isInteractive == false) return
+                    val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                    if (streamType == -1 ||
+                        streamType == android.media.AudioManager.STREAM_MUSIC ||
+                        streamType == android.media.AudioManager.STREAM_RING ||
+                        streamType == android.media.AudioManager.STREAM_ALARM
+                    ) {
+                        scope.launch {
+                            if (repository.dispatcher.hasAnyActiveWidgets()) {
+                                repository.refreshMediaWidgets(bypassOptimisticHold = false)
+                            }
+                        }
+                    }
+                    return
+                }
+
                 val interactive = powerManager?.isInteractive ?: true
                 if (!interactive && action == Intent.ACTION_TIME_TICK) return
                 if (interactive && (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT)) {
@@ -144,6 +187,9 @@ object WidgetUpdateScheduler {
             addAction(Intent.ACTION_DATE_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
+            addAction("android.media.VOLUME_CHANGED_ACTION")
         }
         ContextCompat.registerReceiver(
             appContext,
@@ -151,6 +197,45 @@ object WidgetUpdateScheduler {
             filter,
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
+
+        // Observe Settings.Global toggles so Control Center / Settings changes reflect immediately
+        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+            override fun onChange(selfChange: Boolean) {
+                scope.launch {
+                    if (repository.dispatcher.hasAnyActiveWidgets()) {
+                        repository.refreshConnectivityWidgets()
+                    }
+                }
+            }
+        }
+        val cr = appContext.contentResolver
+        listOf("wifi_on", Settings.Global.BLUETOOTH_ON, "mobile_data").forEach { key ->
+            runCatching {
+                cr.registerContentObserver(Settings.Global.getUriFor(key), false, observer)
+            }
+        }
+
+        // React to Wi-Fi / cellular connect & disconnect transitions without polling
+        runCatching {
+            val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
+            cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
+                override fun onAvailable(network: Network) {
+                    scope.launch {
+                        if (repository.dispatcher.hasAnyActiveWidgets()) {
+                            repository.refreshConnectivityWidgets()
+                        }
+                    }
+                }
+
+                override fun onLost(network: Network) {
+                    scope.launch {
+                        if (repository.dispatcher.hasAnyActiveWidgets()) {
+                            repository.refreshConnectivityWidgets()
+                        }
+                    }
+                }
+            })
+        }
 
         // Arm initial minute sync if widgets are already placed
         scope.launch {

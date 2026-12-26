@@ -6,11 +6,18 @@ import android.content.Context
 import android.content.pm.PackageManager
 import android.provider.CalendarContract
 
+data class CalendarEventItem(
+    val title: String = "",
+    val startMs: Long = 0L,
+    val location: String = ""
+)
+
 data class CalendarEventSnapshot(
     val title: String = "",
     val startMs: Long = 0L,
     val location: String = "",
-    val hasPermission: Boolean = false
+    val hasPermission: Boolean = false,
+    val events: List<CalendarEventItem> = emptyList()
 )
 
 object CalendarStateReader {
@@ -26,7 +33,7 @@ object CalendarStateReader {
         }
         return runCatching {
             val now = System.currentTimeMillis()
-            val end = now + 7L * 24L * 60L * 60L * 1000L
+            val end = now + 14L * 24L * 60L * 60L * 1000L
             val builder = CalendarContract.Instances.CONTENT_URI.buildUpon()
             ContentUris.appendId(builder, now)
             ContentUris.appendId(builder, end)
@@ -40,6 +47,7 @@ object CalendarStateReader {
             val selection = "${CalendarContract.Instances.VISIBLE} = 1"
             val sortOrder = "${CalendarContract.Instances.BEGIN} ASC"
 
+            val collected = mutableListOf<CalendarEventItem>()
             appContext.contentResolver.query(
                 builder.build(),
                 projection,
@@ -47,23 +55,25 @@ object CalendarStateReader {
                 null,
                 sortOrder
             )?.use { cursor ->
-                while (cursor.moveToNext()) {
+                while (cursor.moveToNext() && collected.size < 3) {
                     val begin = cursor.getLong(1)
                     if (begin >= now - 60_000L) {
                         val title = cursor.getString(0).orEmpty().trim()
                         val location = cursor.getString(2).orEmpty().trim()
                         if (title.isNotEmpty()) {
-                            return@runCatching CalendarEventSnapshot(
-                                title = title,
-                                startMs = begin,
-                                location = location,
-                                hasPermission = true
-                            )
+                            collected.add(CalendarEventItem(title = title, startMs = begin, location = location))
                         }
                     }
                 }
             }
-            CalendarEventSnapshot(hasPermission = true)
+            val first = collected.firstOrNull()
+            CalendarEventSnapshot(
+                title = first?.title.orEmpty(),
+                startMs = first?.startMs ?: 0L,
+                location = first?.location.orEmpty(),
+                hasPermission = true,
+                events = collected
+            )
         }.getOrDefault(CalendarEventSnapshot(hasPermission = true))
     }
 }

@@ -1,5 +1,6 @@
 package dev.aether.feature.widgets
 
+import dev.aether.feature.widgets.model.WidgetSlot
 import dev.aether.feature.widgets.model.WidgetSurfacePreset
 import dev.aether.feature.widgets.schema.CanvasSpec
 import dev.aether.feature.widgets.schema.GroupLayer
@@ -566,5 +567,18 @@ class LayerTransformAndStateTest {
         transRect.applyCanvasSurfacePreset(WidgetSurfacePreset.FROSTED)
         assertEquals(2, transRect.preset.layers.size)
         assertTrue(transRect.isOuterFrameBorderLayer(transRect.preset.layers[1]))
+    }
+
+    @Test
+    fun recommendForCanvas_mapsLargeAndTallWidgetsTo4x4() {
+        assertEquals(WidgetSlot.SLOT_2X2, WidgetSlot.recommendForCanvas(100f, 100f))
+        assertEquals(WidgetSlot.SLOT_2X2, WidgetSlot.recommendForCanvas(200f, 200f))
+        assertEquals(WidgetSlot.SLOT_2X1, WidgetSlot.recommendForCanvas(200f, 100f))
+        assertEquals(WidgetSlot.SLOT_4X1, WidgetSlot.recommendForCanvas(400f, 100f))
+        assertEquals(WidgetSlot.SLOT_4X2, WidgetSlot.recommendForCanvas(400f, 190f))
+        assertEquals(WidgetSlot.SLOT_4X4, WidgetSlot.recommendForCanvas(400f, 300f))
+        assertEquals(WidgetSlot.SLOT_4X4, WidgetSlot.recommendForCanvas(400f, 400f))
+        assertEquals(WidgetSlot.SLOT_4X4, WidgetSlot.recommendForCanvas(400f, 500f))
+        assertEquals(WidgetSlot.SLOT_4X4, WidgetSlot.recommendForCanvas(400f, 600f))
     }
 }

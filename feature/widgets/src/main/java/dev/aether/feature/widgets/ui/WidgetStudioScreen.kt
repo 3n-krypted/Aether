@@ -2612,10 +2612,10 @@ private fun StudioMiniIconButton(
 private fun computeStudioPreviewDimensions(canvasW: Float, canvasH: Float): Pair<Int, Int> {
     val aspect = (canvasW.coerceAtLeast(1f) / canvasH.coerceAtLeast(1f)).coerceIn(0.45f, 4.2f)
     return if (aspect >= 1f) {
-        val w = 960
-        w to (w / aspect).roundToInt().coerceIn(220, 960)
+        val w = 1200
+        w to (w / aspect).roundToInt().coerceIn(280, 1200)
     } else {
-        val h = 960
-        (h * aspect).roundToInt().coerceIn(420, 960) to h
+        val h = 1200
+        (h * aspect).roundToInt().coerceIn(500, 1200) to h
     }
 }

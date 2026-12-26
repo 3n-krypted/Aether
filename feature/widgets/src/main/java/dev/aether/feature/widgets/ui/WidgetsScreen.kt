@@ -724,6 +724,9 @@ fun WidgetsScreen(
             onLiveTickChange = { enabled ->
                 scope.launch { repository.setLiveTickEnabled(enabled) }
             },
+            onTapAnimationsChange = { enabled ->
+                scope.launch { repository.setTapAnimationsEnabled(enabled) }
+            },
             onOpenExactAlarm = {
                 showEngineSheet = false
                 WidgetUpdateScheduler.openExactAlarmSettings(context)
@@ -990,15 +993,21 @@ private fun WidgetLivePreviewCard(
     val recommendedSlot = remember(bundle.canvasWidth, bundle.canvasHeight) {
         WidgetSlot.recommendForCanvas(bundle.canvasWidth, bundle.canvasHeight)
     }
-    val ratio = (recommendedSlot.defaultWidthDp.toFloat() / recommendedSlot.defaultHeightDp.toFloat())
-        .coerceIn(0.45f, 4.2f)
+    val ratio = remember(bundle.canvasWidth, bundle.canvasHeight, recommendedSlot) {
+        val rawRatio = if (bundle.canvasWidth > 0f && bundle.canvasHeight > 0f) {
+            bundle.canvasWidth / bundle.canvasHeight
+        } else {
+            recommendedSlot.defaultWidthDp.toFloat() / recommendedSlot.defaultHeightDp.toFloat()
+        }
+        rawRatio.coerceIn(0.45f, 4.2f)
+    }
     val presetStamp = remember(bundle.id, bundle.name, bundle.canvasWidth, bundle.canvasHeight, renderTick) {
         runCatching {
             val f = File(bundle.bundleDirPath, "preset.json")
             "${f.lastModified()}:${f.length()}"
         }.getOrDefault("0:0")
     }
-    val cacheKey = "${bundle.id}|$presetStamp|${recommendedSlot.name}|${styleOverride.hashCode()}|${toggleStates.hashCode()}"
+    val cacheKey = "${bundle.id}|$presetStamp|${recommendedSlot.name}|$ratio|${styleOverride.hashCode()}|${toggleStates.hashCode()}"
     val initialCached = remember(cacheKey) { WidgetCardPreviewCache.get(cacheKey) }
     var renderedBitmap by remember(bundle.id) { mutableStateOf(initialCached) }
     LaunchedEffect(cacheKey) {
@@ -1016,7 +1025,7 @@ private fun WidgetLivePreviewCard(
         val next = withContext(Dispatchers.Default) {
             val preset = repository.loadPreset(bundle) ?: return@withContext null
             val targetW = 720
-            val targetH = (targetW / ratio).roundToInt().coerceIn(170, 720)
+            val targetH = (targetW / ratio).roundToInt().coerceIn(170, 1280)
             repository.renderer.render(
                 preset = preset,
                 bundleDir = File(bundle.bundleDirPath),

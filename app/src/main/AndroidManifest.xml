@@ -16,6 +16,8 @@
         <package android:name="com.android.thememanager" />
         <package android:name="com.miui.securitycenter" />
         <package android:name="com.miui.powerkeeper" />
+        <package android:name="com.miui.home" />
+        <package android:name="com.mi.android.globallauncher" />
         <provider android:authorities="moe.shizuku.manager.shizuku" />
         <intent>
             <action android:name="android.intent.action.MAIN" />

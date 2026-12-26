@@ -22,19 +22,53 @@ import kotlin.math.sqrt
  */
 object FormulaEvaluator {
 
+    data class DailyEvalItem(
+        val dayShort: String = "",
+        val highC: Float? = null,
+        val lowC: Float? = null,
+        val condition: String = "",
+        val icon: String = ""
+    )
+
+    data class CalendarEvalItem(
+        val title: String = "",
+        val startMs: Long = 0L,
+        val location: String = ""
+    )
+
     data class EvalContext(
         val now: Date = Date(),
         val batteryLevel: Int = 100,
         val batteryState: String = "Discharging",
         val batteryTempC: Float? = null,
         val isCharging: Boolean = false,
+        val batteryPlugged: String = "Battery",
+        val batteryVoltageV: Float? = null,
+        val batteryHealth: String = "Good",
+        val isPowerSave: Boolean = false,
         val ramUsedPct: Float = 0f,
+        val ramUsedGb: Float = 0f,
+        val ramFreeGb: Float = 0f,
+        val ramTotalGb: Float = 0f,
         val cpuUsedPct: Float = 0f,
         val storageUsedPct: Float = 0f,
         val storageFreeGb: Int = 0,
+        val storageTotalGb: Int = 0,
         val nextAlarmEpochMs: Long? = null,
         val isDarkMode: Boolean = true,
         val mediaVolumePct: Float = 0.5f,
+        val ringVolumePct: Float = 0.5f,
+        val alarmVolumePct: Float = 0.5f,
+        val ringerMode: String = "Normal",
+        val brightnessPct: Float = 0.5f,
+        val refreshRateHz: Int? = null,
+        val uptimeMs: Long = 0L,
+        val networkType: String = "Offline",
+        val wifiConnected: Boolean = false,
+        val wifiSsid: String = "",
+        val wifiRssiDbm: Int? = null,
+        val btDeviceName: String = "",
+        val btDeviceBatteryPct: Int? = null,
         val canvasWidth: Float = 400f,
         val canvasHeight: Float = 200f,
         val use12HourClock: Boolean? = null,
@@ -46,8 +80,37 @@ object FormulaEvaluator {
         val mediaPositionMs: Long = 0L,
         val mediaDurationMs: Long = 0L,
         val mediaPackage: String = "",
+        val wifiEnabled: Boolean = false,
+        val bluetoothEnabled: Boolean = false,
+        val mobileDataEnabled: Boolean = false,
+        val airplaneMode: Boolean = false,
+        val flashlightEnabled: Boolean = false,
+        val dndEnabled: Boolean = false,
+        val autoRotateEnabled: Boolean = false,
+        val locationEnabled: Boolean = false,
+        val nfcEnabled: Boolean = false,
+        val autoBrightnessEnabled: Boolean = false,
+        val weatherTempC: Float? = null,
+        val weatherFeelsC: Float? = null,
+        val weatherHighC: Float? = null,
+        val weatherLowC: Float? = null,
+        val weatherHumidityPct: Int? = null,
+        val weatherWindKmh: Float? = null,
+        val weatherCond: String = "",
+        val weatherIcon: String = "",
+        val weatherCity: String = "",
+        val weatherAqi: Int? = null,
+        val sunriseEpochMs: Long? = null,
+        val sunsetEpochMs: Long? = null,
+        val dailyForecasts: List<DailyEvalItem> = emptyList(),
+        val calendarEvents: List<CalendarEvalItem> = emptyList(),
+        val notifCount: Int = 0,
+        val notifTitle: String = "",
+        val notifApp: String = "",
+        val animT: Float = 1f,
         val globals: Map<String, String> = emptyMap(),
         val toggleStates: Map<String, Boolean> = emptyMap(),
+        val cycleStates: Map<String, Int> = emptyMap(),
         val locals: MutableMap<String, String> = mutableMapOf()
     ) {
         companion object {
@@ -120,7 +183,7 @@ object FormulaEvaluator {
 
     fun isStaticOnly(input: String): Boolean {
         val lower = input.lowercase(Locale.US)
-        val dynamicFuncs = listOf("df(", "mi(", "bi(", "rm(", "si(", "ni(", "wi(", "wf(", "nc(", "ai(", "aq(", "tf(")
+        val dynamicFuncs = listOf("df(", "mi(", "bi(", "rm(", "si(", "ni(", "wi(", "wf(", "nc(", "st(", "cy(", "ci(", "ai(", "aq(", "tf(", "anim(", "lerpcolor(")
         return dynamicFuncs.none { lower.contains(it) } && !input.contains("{{")
     }
 
@@ -538,6 +601,9 @@ object FormulaEvaluator {
                     "status" -> ctx.batteryState
                     "temp" -> ctx.batteryTempC?.roundToInt()?.toString() ?: "0"
                     "charging" -> if (ctx.isCharging) "1" else "0"
+                    "plugged" -> ctx.batteryPlugged
+                    "voltage" -> ctx.batteryVoltageV?.let { String.format(Locale.US, "%.2f", it) }.orEmpty()
+                    "health" -> ctx.batteryHealth
                     "fullempty" -> if (ctx.isCharging) "3600" else "28800"
                     else -> ctx.batteryLevel.toString()
                 }
@@ -562,6 +628,13 @@ object FormulaEvaluator {
             "si" -> {
                 when (ev(0).lowercase(Locale.US)) {
                     "darkmode" -> if (ctx.isDarkMode) "1" else "0"
+                    "brightness" -> (ctx.brightnessPct * 100f).roundToInt().toString()
+                    "ringer" -> ctx.ringerMode
+                    "vol_ring" -> (ctx.ringVolumePct * 100f).roundToInt().toString()
+                    "vol_alarm" -> (ctx.alarmVolumePct * 100f).roundToInt().toString()
+                    "refresh_rate" -> ctx.refreshRateHz?.toString().orEmpty()
+                    "powersave" -> if (ctx.isPowerSave) "1" else "0"
+                    "uptime" -> (ctx.uptimeMs / 60_000L).toString()
                     "rwidth" -> ctx.canvasWidth.roundToInt().toString()
                     "rheight" -> ctx.canvasHeight.roundToInt().toString()
                     "alarm" -> ctx.nextAlarmEpochMs?.let {
@@ -584,7 +657,11 @@ object FormulaEvaluator {
             "rm" -> {
                 val arg = ev(0).lowercase(Locale.US)
                 when {
+                    arg.contains("mtot") -> formatNumber(ctx.ramTotalGb.toDouble())
+                    arg.contains("mfree") -> formatNumber(ctx.ramFreeGb.toDouble())
                     arg.contains("mused") || arg.contains("mem") -> (ctx.ramUsedPct * 100f).roundToInt().toString()
+                    arg.contains("fstot") -> ctx.storageTotalGb.toString()
+                    arg.contains("fsused") -> (ctx.storageUsedPct * 100f).roundToInt().toString()
                     arg.contains("fsfree") || arg.contains("free") -> ctx.storageFreeGb.toString()
                     arg.contains("cused") -> (ctx.cpuUsedPct * 100f).roundToInt().toString()
                     arg.contains("csys") -> ((ctx.cpuUsedPct * 0.4f) * 100f).roundToInt().toString()
@@ -592,39 +669,156 @@ object FormulaEvaluator {
                 }
             }
 
+            "anim" -> formatNumber(ctx.animT.toDouble())
+
+            "lerp" -> {
+                val from = evNum(0, 0.0)
+                val to = evNum(1, 0.0)
+                val t = evNum(2, ctx.animT.toDouble()).coerceIn(0.0, 1.0)
+                formatNumber(from + (to - from) * t)
+            }
+
+            "lerpcolor" -> {
+                val c1 = parseArgb(ev(0)) ?: 0xFF000000.toInt()
+                val c2 = parseArgb(ev(1)) ?: 0xFFFFFFFF.toInt()
+                val t = evNum(2, ctx.animT.toDouble()).coerceIn(0.0, 1.0)
+                val a1 = (c1 ushr 24) and 0xFF
+                val r1 = (c1 ushr 16) and 0xFF
+                val g1 = (c1 ushr 8) and 0xFF
+                val b1 = c1 and 0xFF
+                val a2 = (c2 ushr 24) and 0xFF
+                val r2 = (c2 ushr 16) and 0xFF
+                val g2 = (c2 ushr 8) and 0xFF
+                val b2 = c2 and 0xFF
+                formatArgb(
+                    (a1 + (a2 - a1) * t).roundToInt(),
+                    (r1 + (r2 - r1) * t).roundToInt(),
+                    (g1 + (g2 - g1) * t).roundToInt(),
+                    (b1 + (b2 - b1) * t).roundToInt()
+                )
+            }
+
             "nc" -> {
                 when (ev(0).lowercase(Locale.US)) {
-                    "bt" -> "0"
+                    "wifi" -> if (ctx.wifiEnabled) "1" else "0"
+                    "wifi_connected" -> if (ctx.wifiConnected) "1" else "0"
+                    "network_type" -> ctx.networkType
+                    "ssid" -> ctx.wifiSsid
+                    "rssi" -> ctx.wifiRssiDbm?.toString().orEmpty()
+                    "bt", "bluetooth" -> if (ctx.bluetoothEnabled) "1" else "0"
+                    "bt_name" -> ctx.btDeviceName
+                    "bt_battery" -> ctx.btDeviceBatteryPct?.toString().orEmpty()
+                    "data", "mobile_data" -> if (ctx.mobileDataEnabled) "1" else "0"
+                    "airplane" -> if (ctx.airplaneMode) "1" else "0"
+                    "flashlight", "torch" -> if (ctx.flashlightEnabled) "1" else "0"
+                    "dnd", "zen" -> if (ctx.dndEnabled) "1" else "0"
+                    "dark", "dark_mode" -> if (ctx.isDarkMode) "1" else "0"
+                    "powersave", "power_save" -> if (ctx.isPowerSave) "1" else "0"
+                    "autorotate", "auto_rotate" -> if (ctx.autoRotateEnabled) "1" else "0"
+                    "location", "gps" -> if (ctx.locationEnabled) "1" else "0"
+                    "nfc" -> if (ctx.nfcEnabled) "1" else "0"
+                    "autobrightness", "auto_brightness" -> if (ctx.autoBrightnessEnabled) "1" else "0"
                     "aname" -> "This Phone"
                     else -> ""
                 }
             }
 
+            "st" -> {
+                val key = ev(0).trim()
+                val active = ctx.toggleStates[key]
+                    ?: ctx.toggleStates.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+                    ?: false
+                if (active) "1" else "0"
+            }
+
+            "cy" -> {
+                val key = ev(0).trim()
+                val v = ctx.cycleStates[key]
+                    ?: ctx.cycleStates.entries.firstOrNull { it.key.equals(key, ignoreCase = true) }?.value
+                    ?: 0
+                v.toString()
+            }
+
+            "ci" -> {
+                val field = ev(0).lowercase(Locale.US)
+                val idx = evNum(1, 0.0).roundToInt().coerceAtLeast(0)
+                val item = ctx.calendarEvents.getOrNull(idx) ?: return ""
+                when (field) {
+                    "title" -> item.title
+                    "loc", "location" -> item.location
+                    "time" -> if (item.startMs > 0L) {
+                        val pat = if (ctx.use12HourClock == true) "h:mm a" else "HH:mm"
+                        SimpleDateFormat(pat, Locale.getDefault()).format(Date(item.startMs))
+                    } else ""
+                    "date" -> if (item.startMs > 0L) {
+                        SimpleDateFormat("EEE, MMM d", Locale.getDefault()).format(Date(item.startMs))
+                    } else ""
+                    "countdown" -> {
+                        if (item.startMs <= 0L) "" else {
+                            val diffMin = (item.startMs - ctx.now.time) / 60_000L
+                            when {
+                                diffMin <= 0L -> "Now"
+                                diffMin < 60L -> "in ${diffMin}m"
+                                diffMin < 24L * 60L -> "in ${diffMin / 60L}h"
+                                diffMin < 48L * 60L -> "Tomorrow"
+                                else -> "in ${diffMin / (24L * 60L)}d"
+                            }
+                        }
+                    }
+                    else -> item.title
+                }
+            }
+
             "wi" -> {
                 when (ev(0).lowercase(Locale.US)) {
-                    "temp", "flike" -> "24"
+                    "temp" -> ctx.weatherTempC?.roundToInt()?.toString().orEmpty()
+                    "flike" -> ctx.weatherFeelsC?.roundToInt()?.toString().orEmpty()
                     "tempu" -> "°C"
-                    "cond" -> "Clear"
-                    "hum" -> "60"
+                    "cond" -> ctx.weatherCond
+                    "icon" -> ctx.weatherIcon
+                    "city" -> ctx.weatherCity
+                    "hum" -> ctx.weatherHumidityPct?.toString().orEmpty()
+                    "wind" -> ctx.weatherWindKmh?.roundToInt()?.toString().orEmpty()
+                    "hi", "max" -> ctx.weatherHighC?.roundToInt()?.toString().orEmpty()
+                    "lo", "min" -> ctx.weatherLowC?.roundToInt()?.toString().orEmpty()
                     else -> ""
                 }
             }
 
             "wf" -> {
-                when (ev(0).lowercase(Locale.US)) {
-                    "max" -> "29"
-                    "min" -> "21"
+                val field = ev(0).lowercase(Locale.US)
+                val idx = evNum(1, 0.0).roundToInt().coerceAtLeast(0)
+                val day = ctx.dailyForecasts.getOrNull(idx)
+                when (field) {
+                    "max", "hi" -> (day?.highC ?: ctx.weatherHighC)?.roundToInt()?.toString().orEmpty()
+                    "min", "lo" -> (day?.lowC ?: ctx.weatherLowC)?.roundToInt()?.toString().orEmpty()
+                    "cond" -> day?.condition ?: ctx.weatherCond
+                    "icon" -> day?.icon ?: ctx.weatherIcon
+                    "day" -> day?.dayShort.orEmpty()
                     else -> ""
                 }
             }
 
-            "ni" -> ""
-            "aq" -> "42"
-            "ai" -> {
-                val cal = Calendar.getInstance().apply { time = ctx.now }
+            "ni" -> {
                 when (ev(0).lowercase(Locale.US)) {
-                    "sunrise" -> cal.apply { set(Calendar.HOUR_OF_DAY, 6); set(Calendar.MINUTE, 0) }.timeInMillis.toString()
-                    "sunset" -> cal.apply { set(Calendar.HOUR_OF_DAY, 18); set(Calendar.MINUTE, 0) }.timeInMillis.toString()
+                    "count" -> ctx.notifCount.toString()
+                    "title" -> ctx.notifTitle
+                    "app" -> ctx.notifApp
+                    else -> ctx.notifCount.toString()
+                }
+            }
+
+            "aq" -> {
+                when (ev(0).lowercase(Locale.US)) {
+                    "index", "aqi", "val", "" -> ctx.weatherAqi?.toString().orEmpty()
+                    else -> ctx.weatherAqi?.toString().orEmpty()
+                }
+            }
+
+            "ai" -> {
+                when (ev(0).lowercase(Locale.US)) {
+                    "sunrise" -> ctx.sunriseEpochMs?.toString().orEmpty()
+                    "sunset" -> ctx.sunsetEpochMs?.toString().orEmpty()
                     else -> ""
                 }
             }

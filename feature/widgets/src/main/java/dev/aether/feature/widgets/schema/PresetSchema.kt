@@ -33,7 +33,40 @@ data class WidgetPreset(
     val globals: List<WidgetGlobal> = emptyList(),
     val clockFormat: String? = null, // "12h" | "24h" | null
     val defaultTapAction: TouchAction? = null
-)
+) {
+    /**
+     * Merges optional per-layer `onTap` shorthands (resolved recursively through `GroupLayer`s)
+     * with explicit `touchZones`. Explicit `touchZones` appear last so they win tie-breakers.
+     */
+    fun effectiveTouchZones(): List<TouchZone> {
+        val compiled = mutableListOf<TouchZone>()
+        var idx = 0
+        fun collect(list: List<WidgetLayer>, offsetX: Float, offsetY: Float) {
+            for (layer in list) {
+                val absX = offsetX + layer.x
+                val absY = offsetY + layer.y
+                val tap = layer.onTap
+                if (tap != null) {
+                    compiled.add(
+                        TouchZone(
+                            id = "layer_tap_${idx++}",
+                            x = absX,
+                            y = absY,
+                            width = layer.width,
+                            height = layer.height,
+                            action = tap
+                        )
+                    )
+                }
+                if (layer is GroupLayer) {
+                    collect(layer.children, absX, absY)
+                }
+            }
+        }
+        collect(layers, 0f, 0f)
+        return if (compiled.isEmpty()) touchZones else compiled + touchZones
+    }
+}
 
 @Serializable
 data class GradientSpec(
@@ -72,6 +105,9 @@ sealed interface WidgetLayer {
     val flipX: Boolean
     val flipY: Boolean
     val visibleWhen: String?
+    val animX: String?
+    val animY: String?
+    val onTap: TouchAction?
 }
 
 @Serializable
@@ -108,6 +144,9 @@ data class ShapeLayer(
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
     override val visibleWhen: String? = null,
+    override val animX: String? = null,
+    override val animY: String? = null,
+    override val onTap: TouchAction? = null,
     val maskMode: String = "none", // "none" | "clip_next" | "clip_all" | "invert_next" | "invert_all"
     val fillImage: String? = null,
     val fillImageScaleType: String = "crop",
@@ -146,6 +185,9 @@ data class PathLayer(
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
     override val visibleWhen: String? = null,
+    override val animX: String? = null,
+    override val animY: String? = null,
+    override val onTap: TouchAction? = null,
     val maskMode: String = "none" // "none" | "clip_next" | "clip_all" | "invert_next" | "invert_all"
 ) : WidgetLayer
 
@@ -179,6 +221,9 @@ data class TextLayer(
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
     override val visibleWhen: String? = null,
+    override val animX: String? = null,
+    override val animY: String? = null,
+    override val onTap: TouchAction? = null,
     val curveRadius: Float = 0f,
     val blendMode: String = "normal",
     val removeColor: String = "none",
@@ -209,7 +254,10 @@ data class ImageLayer(
     override val locked: Boolean = false,
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
-    override val visibleWhen: String? = null
+    override val visibleWhen: String? = null,
+    override val animX: String? = null,
+    override val animY: String? = null,
+    override val onTap: TouchAction? = null
 ) : WidgetLayer
 
 @Serializable
@@ -236,7 +284,10 @@ data class GroupLayer(
     override val locked: Boolean = false,
     override val flipX: Boolean = false,
     override val flipY: Boolean = false,
-    override val visibleWhen: String? = null
+    override val visibleWhen: String? = null,
+    override val animX: String? = null,
+    override val animY: String? = null,
+    override val onTap: TouchAction? = null
 ) : WidgetLayer
 
 @Serializable
@@ -293,6 +344,66 @@ data object VolumeUpAction : TouchAction
 @Serializable
 @SerialName("volume_down")
 data object VolumeDownAction : TouchAction
+
+@Serializable
+@SerialName("toggle_wifi")
+data object ToggleWifiAction : TouchAction
+
+@Serializable
+@SerialName("toggle_bluetooth")
+data object ToggleBluetoothAction : TouchAction
+
+@Serializable
+@SerialName("toggle_data")
+data object ToggleDataAction : TouchAction
+
+@Serializable
+@SerialName("toggle_flashlight")
+data object ToggleFlashlightAction : TouchAction
+
+@Serializable
+@SerialName("toggle_airplane")
+data object ToggleAirplaneAction : TouchAction
+
+@Serializable
+@SerialName("toggle_dnd")
+data object ToggleDndAction : TouchAction
+
+@Serializable
+@SerialName("toggle_dark_mode")
+data object ToggleDarkModeAction : TouchAction
+
+@Serializable
+@SerialName("toggle_power_save")
+data object TogglePowerSaveAction : TouchAction
+
+@Serializable
+@SerialName("toggle_auto_rotate")
+data object ToggleAutoRotateAction : TouchAction
+
+@Serializable
+@SerialName("toggle_location")
+data object ToggleLocationAction : TouchAction
+
+@Serializable
+@SerialName("toggle_nfc")
+data object ToggleNfcAction : TouchAction
+
+@Serializable
+@SerialName("toggle_auto_brightness")
+data object ToggleAutoBrightnessAction : TouchAction
+
+@Serializable
+@SerialName("toggle_ringer")
+data object ToggleRingerAction : TouchAction
+
+@Serializable
+@SerialName("cycle_state")
+data class CycleStateAction(val key: String, val count: Int = 2) : TouchAction
+
+@Serializable
+@SerialName("refresh_weather")
+data object RefreshWeatherAction : TouchAction
 
 data class PresetDecodeReport(
     val preset: WidgetPreset,
@@ -859,6 +970,16 @@ object PresetJson {
                 changed = true
             }
         }
+        if ("onTap" in map) {
+            val (fixedTap, tapChanged) = repairTouchActionElement(map["onTap"])
+            if (fixedTap == null) {
+                map.remove("onTap")
+                changed = true
+            } else if (tapChanged) {
+                map["onTap"] = fixedTap
+                changed = true
+            }
+        }
 
         when (finalType) {
             "shape" -> {
@@ -1011,6 +1132,21 @@ object PresetJson {
             "open_music", "music", "open_player" -> "open_media_app"
             "vol_up", "volume_up" -> "volume_up"
             "vol_down", "volume_down" -> "volume_down"
+            "wifi", "toggle_wifi", "wifi_toggle" -> "toggle_wifi"
+            "bluetooth", "bt", "toggle_bluetooth", "toggle_bt" -> "toggle_bluetooth"
+            "data", "mobile_data", "toggle_data", "toggle_mobile_data" -> "toggle_data"
+            "flashlight", "torch", "toggle_flashlight", "toggle_torch" -> "toggle_flashlight"
+            "airplane", "airplane_mode", "toggle_airplane", "toggle_airplane_mode" -> "toggle_airplane"
+            "dnd", "do_not_disturb", "zen", "toggle_dnd" -> "toggle_dnd"
+            "dark_mode", "dark", "night_mode", "toggle_dark_mode", "toggle_dark" -> "toggle_dark_mode"
+            "power_save", "battery_saver", "saver", "toggle_power_save", "toggle_battery_saver" -> "toggle_power_save"
+            "auto_rotate", "rotate", "rotation", "toggle_auto_rotate", "toggle_rotate" -> "toggle_auto_rotate"
+            "location", "gps", "toggle_location", "toggle_gps" -> "toggle_location"
+            "nfc", "toggle_nfc" -> "toggle_nfc"
+            "auto_brightness", "autobrightness", "adaptive_brightness", "toggle_auto_brightness" -> "toggle_auto_brightness"
+            "ringer", "sound_mode", "toggle_ringer", "cycle_ringer" -> "toggle_ringer"
+            "cycle", "cycle_state", "next_page" -> "cycle_state"
+            "weather_refresh", "refresh_weather" -> "refresh_weather"
             else -> rawType
         }
         if (mappedType != rawType && mappedType.isNotBlank()) {
@@ -1032,6 +1168,13 @@ object PresetJson {
             }
         }
         if (mappedType == "toggle_state" && "key" !in actMap) {
+            val alias = actMap["state"] ?: actMap["name"] ?: actMap["id"]
+            if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
+                actMap["key"] = alias
+                actChanged = true
+            }
+        }
+        if (mappedType == "cycle_state" && "key" !in actMap) {
             val alias = actMap["state"] ?: actMap["name"] ?: actMap["id"]
             if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
                 actMap["key"] = alias

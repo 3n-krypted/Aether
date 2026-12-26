@@ -2,6 +2,8 @@ package dev.aether.feature.widgets.engine
 
 import android.app.ActivityManager
 import android.app.AlarmManager
+import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothManager
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
@@ -9,6 +11,7 @@ import android.content.res.Configuration
 import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.NetworkCapabilities
+import android.net.wifi.WifiManager
 import android.os.BatteryManager
 import android.os.Build
 import android.os.Environment
@@ -39,6 +42,7 @@ data class SystemSnapshot(
     val nextAlarmEpochMs: Long?,
     val media: MediaPlaybackSnapshot,
     val toggleStates: Map<String, Boolean>,
+    val cycleStates: Map<String, Int> = emptyMap(),
     val isDarkMode: Boolean = true,
     val mediaVolumePct: Float = 0.5f,
     val cpuUsedPct: Float = 0f,
@@ -56,7 +60,22 @@ data class SystemSnapshot(
     val brightnessPct: Float = 0.5f,
     val networkType: String = "Offline",
     val wifiConnected: Boolean = false,
+    val wifiEnabled: Boolean = false,
+    val wifiSsid: String = "",
+    val wifiRssiDbm: Int? = null,
+    val bluetoothEnabled: Boolean = false,
+    val btDeviceName: String = "",
+    val btDeviceBatteryPct: Int? = null,
+    val mobileDataEnabled: Boolean = false,
     val airplaneMode: Boolean = false,
+    val flashlightEnabled: Boolean = false,
+    val dndEnabled: Boolean = false,
+    val autoRotateEnabled: Boolean = false,
+    val locationEnabled: Boolean = false,
+    val nfcEnabled: Boolean = false,
+    val autoBrightnessEnabled: Boolean = false,
+    val refreshRateHz: Int? = null,
+    val animT: Float = 1f,
     val uptimeMs: Long = 0L,
     val weather: WeatherSnapshot = WeatherSnapshot(),
     val calendar: CalendarEventSnapshot = CalendarEventSnapshot(),
@@ -68,7 +87,11 @@ class TokenResolver(context: Context) {
     private val appContext = context.applicationContext
     private val tokenRegex = Regex("\\{\\{([^}]+)\\}\\}")
 
-    fun captureSnapshot(toggleStates: Map<String, Boolean>): SystemSnapshot {
+    fun captureSnapshot(
+        toggleStates: Map<String, Boolean>,
+        animT: Float = 1f,
+        cycleStates: Map<String, Int> = emptyMap()
+    ): SystemSnapshot {
         val batteryIntent = appContext.registerReceiver(null, IntentFilter(Intent.ACTION_BATTERY_CHANGED))
         val level = batteryIntent?.getIntExtra(BatteryManager.EXTRA_LEVEL, -1) ?: -1
         val scale = batteryIntent?.getIntExtra(BatteryManager.EXTRA_SCALE, 100) ?: 100
@@ -189,6 +212,30 @@ class TokenResolver(context: Context) {
             Settings.Global.getInt(appContext.contentResolver, Settings.Global.AIRPLANE_MODE_ON, 0) != 0
         }.getOrDefault(false)
 
+        val wifiEnabled = runCatching {
+            val raw = Settings.Global.getInt(appContext.contentResolver, "wifi_on", -1)
+            if (raw >= 0) {
+                raw != 0
+            } else {
+                val wm = appContext.getSystemService(Context.WIFI_SERVICE) as? WifiManager
+                wm?.isWifiEnabled == true
+            }
+        }.getOrDefault(false)
+
+        val bluetoothEnabled = runCatching {
+            val raw = Settings.Global.getInt(appContext.contentResolver, Settings.Global.BLUETOOTH_ON, -1)
+            if (raw >= 0) {
+                raw != 0
+            } else {
+                val bm = appContext.getSystemService(Context.BLUETOOTH_SERVICE) as? BluetoothManager
+                bm?.adapter?.state == BluetoothAdapter.STATE_ON || bm?.adapter?.isEnabled == true
+            }
+        }.getOrDefault(false)
+
+        val mobileDataEnabled = runCatching {
+            Settings.Global.getInt(appContext.contentResolver, "mobile_data", 0) == 1
+        }.getOrDefault(false)
+
         var wifiConnected = false
         val networkType = runCatching {
             if (airplaneMode) return@runCatching "Airplane"
@@ -213,6 +260,23 @@ class TokenResolver(context: Context) {
         val weather = runCatching { WeatherStateStore.readCached(appContext) }.getOrDefault(WeatherSnapshot())
         val calendar = runCatching { CalendarStateReader.readNextEvent(appContext) }.getOrDefault(CalendarEventSnapshot())
         val notifications = runCatching { MediaStateStore.readNotificationSnapshot(appContext) }.getOrDefault(NotificationSnapshot())
+        val flashlightEnabled = TorchStateStore.isEnabled(appContext)
+        val priv = PrivilegedStateStore.getCached()
+
+        val dndEnabled = priv.dndEnabled ?: runCatching {
+            Settings.Global.getInt(appContext.contentResolver, "zen_mode", 0) != 0
+        }.getOrDefault(false)
+        val autoRotateEnabled = priv.autoRotateEnabled ?: runCatching {
+            Settings.System.getInt(appContext.contentResolver, Settings.System.ACCELEROMETER_ROTATION, 0) == 1
+        }.getOrDefault(false)
+        val locationEnabled = priv.locationEnabled ?: runCatching {
+            Settings.Secure.getInt(appContext.contentResolver, Settings.Secure.LOCATION_MODE, 0) != 0
+        }.getOrDefault(false)
+        val nfcEnabled = priv.nfcEnabled ?: false
+        val autoBrightnessEnabled = priv.autoBrightnessEnabled ?: runCatching {
+            Settings.System.getInt(appContext.contentResolver, Settings.System.SCREEN_BRIGHTNESS_MODE, 0) == 1
+        }.getOrDefault(false)
+        val cpuUsedPct = priv.cpuUsedPct ?: 0f
 
         return SystemSnapshot(
             now = Date(),
@@ -226,8 +290,10 @@ class TokenResolver(context: Context) {
             nextAlarmEpochMs = nextAlarmEpochMs,
             media = media,
             toggleStates = toggleStates,
+            cycleStates = cycleStates,
             isDarkMode = isDarkMode,
             mediaVolumePct = mediaVolumePct,
+            cpuUsedPct = cpuUsedPct,
             batteryPlugged = batteryPlugged,
             batteryVoltageV = batteryVoltageV,
             batteryHealth = batteryHealth,
@@ -242,7 +308,22 @@ class TokenResolver(context: Context) {
             brightnessPct = brightnessPct,
             networkType = networkType,
             wifiConnected = wifiConnected,
+            wifiEnabled = wifiEnabled,
+            wifiSsid = priv.wifiSsid,
+            wifiRssiDbm = priv.wifiRssiDbm,
+            bluetoothEnabled = bluetoothEnabled,
+            btDeviceName = priv.btDeviceName,
+            btDeviceBatteryPct = priv.btDeviceBatteryPct,
+            mobileDataEnabled = mobileDataEnabled,
             airplaneMode = airplaneMode,
+            flashlightEnabled = flashlightEnabled,
+            dndEnabled = dndEnabled,
+            autoRotateEnabled = autoRotateEnabled,
+            locationEnabled = locationEnabled,
+            nfcEnabled = nfcEnabled,
+            autoBrightnessEnabled = autoBrightnessEnabled,
+            refreshRateHz = priv.refreshRateHz,
+            animT = animT,
             uptimeMs = uptimeMs,
             weather = weather,
             calendar = calendar,
@@ -269,13 +350,33 @@ class TokenResolver(context: Context) {
             batteryState = snapshot.batteryState,
             batteryTempC = snapshot.batteryTempC,
             isCharging = snapshot.isCharging,
+            batteryPlugged = snapshot.batteryPlugged,
+            batteryVoltageV = snapshot.batteryVoltageV,
+            batteryHealth = snapshot.batteryHealth,
+            isPowerSave = snapshot.isPowerSave,
             ramUsedPct = snapshot.ramUsedPct,
+            ramUsedGb = snapshot.ramUsedGb,
+            ramFreeGb = snapshot.ramFreeGb,
+            ramTotalGb = snapshot.ramTotalGb,
             cpuUsedPct = snapshot.cpuUsedPct,
             storageUsedPct = snapshot.storageUsedPct,
             storageFreeGb = snapshot.storageFreeGb,
+            storageTotalGb = snapshot.storageTotalGb,
             nextAlarmEpochMs = snapshot.nextAlarmEpochMs,
             isDarkMode = snapshot.isDarkMode,
             mediaVolumePct = snapshot.mediaVolumePct,
+            ringVolumePct = snapshot.ringVolumePct,
+            alarmVolumePct = snapshot.alarmVolumePct,
+            ringerMode = snapshot.ringerMode,
+            brightnessPct = snapshot.brightnessPct,
+            refreshRateHz = snapshot.refreshRateHz,
+            uptimeMs = snapshot.uptimeMs,
+            networkType = snapshot.networkType,
+            wifiConnected = snapshot.wifiConnected,
+            wifiSsid = snapshot.wifiSsid,
+            wifiRssiDbm = snapshot.wifiRssiDbm,
+            btDeviceName = snapshot.btDeviceName,
+            btDeviceBatteryPct = snapshot.btDeviceBatteryPct,
             canvasWidth = canvasWidth,
             canvasHeight = canvasHeight,
             use12HourClock = use12HourClock,
@@ -287,8 +388,41 @@ class TokenResolver(context: Context) {
             mediaPositionMs = m.positionMs,
             mediaDurationMs = m.durationMs,
             mediaPackage = m.packageName,
+            wifiEnabled = snapshot.wifiEnabled,
+            bluetoothEnabled = snapshot.bluetoothEnabled,
+            mobileDataEnabled = snapshot.mobileDataEnabled,
+            airplaneMode = snapshot.airplaneMode,
+            flashlightEnabled = snapshot.flashlightEnabled,
+            dndEnabled = snapshot.dndEnabled,
+            autoRotateEnabled = snapshot.autoRotateEnabled,
+            locationEnabled = snapshot.locationEnabled,
+            nfcEnabled = snapshot.nfcEnabled,
+            autoBrightnessEnabled = snapshot.autoBrightnessEnabled,
+            weatherTempC = snapshot.weather.tempC,
+            weatherFeelsC = snapshot.weather.feelsLikeC,
+            weatherHighC = snapshot.weather.highC,
+            weatherLowC = snapshot.weather.lowC,
+            weatherHumidityPct = snapshot.weather.humidityPct,
+            weatherWindKmh = snapshot.weather.windKmh,
+            weatherCond = snapshot.weather.condition,
+            weatherIcon = snapshot.weather.icon,
+            weatherCity = snapshot.weather.city,
+            weatherAqi = snapshot.weather.aqi,
+            sunriseEpochMs = snapshot.weather.sunriseEpochMs,
+            sunsetEpochMs = snapshot.weather.sunsetEpochMs,
+            dailyForecasts = snapshot.weather.daily.map {
+                FormulaEvaluator.DailyEvalItem(it.dayShort, it.highC, it.lowC, it.condition, it.icon)
+            },
+            calendarEvents = snapshot.calendar.events.map {
+                FormulaEvaluator.CalendarEvalItem(it.title, it.startMs, it.location)
+            },
+            notifCount = snapshot.notifications.count,
+            notifTitle = snapshot.notifications.latestTitle,
+            notifApp = snapshot.notifications.latestApp,
+            animT = snapshot.animT,
             globals = FormulaEvaluator.EvalContext.fromGlobalsList(globals, snapshot.toggleStates),
-            toggleStates = snapshot.toggleStates
+            toggleStates = snapshot.toggleStates,
+            cycleStates = snapshot.cycleStates
         )
     }
 
@@ -300,13 +434,13 @@ class TokenResolver(context: Context) {
         canvasHeight: Float = 200f,
         use12HourClock: Boolean? = null
     ): String {
-        val afterFormula = if (template.contains('$')) {
+        val afterTokens = resolveText(template, snapshot, use12HourClock)
+        return if (afterTokens.contains('$')) {
             val ctx = buildEvalContext(snapshot, globals, canvasWidth, canvasHeight, use12HourClock)
-            FormulaEvaluator.evaluateString(template, ctx)
+            FormulaEvaluator.evaluateString(afterTokens, ctx)
         } else {
-            template
+            afterTokens
         }
-        return resolveText(afterFormula, snapshot, use12HourClock)
     }
 
     fun resolveVisibility(
@@ -478,13 +612,20 @@ class TokenResolver(context: Context) {
             "ram_used_gb" -> String.format(Locale.US, "%.1f GB", s.ramUsedGb)
             "ram_free_gb" -> String.format(Locale.US, "%.1f GB", s.ramFreeGb)
             "ram_total_gb" -> String.format(Locale.US, "%.1f GB", s.ramTotalGb)
+            "cpu_pct" -> String.format(Locale.US, "%.3f", s.cpuUsedPct)
+            "cpu_used" -> "${(s.cpuUsedPct * 100).roundToInt()}%"
             "storage_pct" -> String.format(Locale.US, "%.3f", s.storageUsedPct)
             "storage_used" -> "${(s.storageUsedPct * 100).roundToInt()}%"
             "storage_free" -> "${s.storageFreeGb} GB"
             "storage_total" -> "${s.storageTotalGb} GB"
             "theme_mode" -> if (s.isDarkMode) "Dark" else "Light"
+            "dark_mode_enabled" -> if (s.isDarkMode) "1" else "0"
+            "power_save_enabled" -> if (s.isPowerSave) "1" else "0"
+            "refresh_rate" -> s.refreshRateHz?.let { "${it}Hz" } ?: "—"
             "brightness" -> "${(s.brightnessPct * 100f).roundToInt()}%"
             "brightness_pct" -> String.format(Locale.US, "%.3f", s.brightnessPct)
+            "auto_brightness_state" -> if (s.autoBrightnessEnabled) "On" else "Off"
+            "auto_brightness_enabled" -> if (s.autoBrightnessEnabled) "1" else "0"
             "ringer_mode" -> s.ringerMode
             "volume_media" -> "${(s.mediaVolumePct * 100f).roundToInt()}%"
             "volume_media_pct" -> String.format(Locale.US, "%.3f", s.mediaVolumePct)
@@ -492,7 +633,29 @@ class TokenResolver(context: Context) {
             "volume_alarm" -> "${(s.alarmVolumePct * 100f).roundToInt()}%"
             "network_type" -> s.networkType
             "wifi_state" -> if (s.wifiConnected) "Connected" else "Off"
+            "wifi_toggle_state" -> if (s.wifiEnabled) "On" else "Off"
+            "wifi_enabled" -> if (s.wifiEnabled) "1" else "0"
+            "wifi_ssid" -> s.wifiSsid.ifBlank { if (s.wifiConnected) "Wi-Fi" else "Offline" }
+            "wifi_rssi" -> s.wifiRssiDbm?.let { "$it dBm" } ?: "—"
+            "bluetooth_state" -> if (s.bluetoothEnabled) "On" else "Off"
+            "bluetooth_enabled" -> if (s.bluetoothEnabled) "1" else "0"
+            "bt_device_name" -> s.btDeviceName.ifBlank { if (s.bluetoothEnabled) "Connected" else "Off" }
+            "bt_device_battery" -> s.btDeviceBatteryPct?.let { "$it%" } ?: "—"
+            "data_state" -> if (s.mobileDataEnabled) "On" else "Off"
+            "data_enabled" -> if (s.mobileDataEnabled) "1" else "0"
             "airplane_mode" -> if (s.airplaneMode) "On" else "Off"
+            "airplane_enabled" -> if (s.airplaneMode) "1" else "0"
+            "flashlight_state" -> if (s.flashlightEnabled) "On" else "Off"
+            "flashlight_enabled" -> if (s.flashlightEnabled) "1" else "0"
+            "dnd_state" -> if (s.dndEnabled) "On" else "Off"
+            "dnd_enabled" -> if (s.dndEnabled) "1" else "0"
+            "autorotate_state" -> if (s.autoRotateEnabled) "On" else "Off"
+            "autorotate_enabled" -> if (s.autoRotateEnabled) "1" else "0"
+            "location_state" -> if (s.locationEnabled) "On" else "Off"
+            "location_enabled" -> if (s.locationEnabled) "1" else "0"
+            "nfc_state" -> if (s.nfcEnabled) "On" else "Off"
+            "nfc_enabled" -> if (s.nfcEnabled) "1" else "0"
+            "anim_t" -> String.format(Locale.US, "%.3f", s.animT).trimEnd('0').trimEnd('.').ifEmpty { "0" }
             "weather_temp" -> WeatherStateStore.formatTempC(s.weather.tempC)
             "weather_temp_f" -> WeatherStateStore.formatTempF(s.weather.tempC)
             "weather_feels" -> WeatherStateStore.formatTempC(s.weather.feelsLikeC)
@@ -503,6 +666,30 @@ class TokenResolver(context: Context) {
             "weather_humidity" -> s.weather.humidityPct?.let { "$it%" } ?: "—"
             "weather_wind" -> s.weather.windKmh?.let { "${it.roundToInt()} km/h" } ?: "—"
             "weather_city" -> s.weather.city.ifBlank { "Local" }
+            "weather_sunrise" -> WeatherStateStore.formatTimeMs(s.weather.sunriseEpochMs, use12HourClock)
+            "weather_sunset" -> WeatherStateStore.formatTimeMs(s.weather.sunsetEpochMs, use12HourClock)
+            "weather_aqi" -> s.weather.aqi?.toString() ?: "—"
+            "weather_hr1_time" -> s.weather.hourly.getOrNull(0)?.timeLabel?.ifBlank { "—" } ?: "—"
+            "weather_hr1_temp" -> WeatherStateStore.formatTempC(s.weather.hourly.getOrNull(0)?.tempC)
+            "weather_hr1_icon" -> s.weather.hourly.getOrNull(0)?.icon ?: "—"
+            "weather_hr2_time" -> s.weather.hourly.getOrNull(1)?.timeLabel?.ifBlank { "—" } ?: "—"
+            "weather_hr2_temp" -> WeatherStateStore.formatTempC(s.weather.hourly.getOrNull(1)?.tempC)
+            "weather_hr2_icon" -> s.weather.hourly.getOrNull(1)?.icon ?: "—"
+            "weather_hr3_time" -> s.weather.hourly.getOrNull(2)?.timeLabel?.ifBlank { "—" } ?: "—"
+            "weather_hr3_temp" -> WeatherStateStore.formatTempC(s.weather.hourly.getOrNull(2)?.tempC)
+            "weather_hr3_icon" -> s.weather.hourly.getOrNull(2)?.icon ?: "—"
+            "weather_d1_day" -> s.weather.daily.getOrNull(0)?.dayShort?.ifBlank { "—" } ?: "—"
+            "weather_d1_hi" -> WeatherStateStore.formatTempC(s.weather.daily.getOrNull(0)?.highC)
+            "weather_d1_lo" -> WeatherStateStore.formatTempC(s.weather.daily.getOrNull(0)?.lowC)
+            "weather_d1_icon" -> s.weather.daily.getOrNull(0)?.icon ?: "—"
+            "weather_d2_day" -> s.weather.daily.getOrNull(1)?.dayShort?.ifBlank { "—" } ?: "—"
+            "weather_d2_hi" -> WeatherStateStore.formatTempC(s.weather.daily.getOrNull(1)?.highC)
+            "weather_d2_lo" -> WeatherStateStore.formatTempC(s.weather.daily.getOrNull(1)?.lowC)
+            "weather_d2_icon" -> s.weather.daily.getOrNull(1)?.icon ?: "—"
+            "weather_d3_day" -> s.weather.daily.getOrNull(2)?.dayShort?.ifBlank { "—" } ?: "—"
+            "weather_d3_hi" -> WeatherStateStore.formatTempC(s.weather.daily.getOrNull(2)?.highC)
+            "weather_d3_lo" -> WeatherStateStore.formatTempC(s.weather.daily.getOrNull(2)?.lowC)
+            "weather_d3_icon" -> s.weather.daily.getOrNull(2)?.icon ?: "—"
             "cal_title" -> when {
                 !s.calendar.hasPermission -> "Grant Calendar"
                 s.calendar.title.isNotBlank() -> s.calendar.title
@@ -517,6 +704,24 @@ class TokenResolver(context: Context) {
             } else "—"
             "cal_location" -> s.calendar.location
             "cal_countdown" -> formatEventCountdown(s.calendar.startMs, s.now.time)
+            "cal2_title" -> s.calendar.events.getOrNull(1)?.title ?: ""
+            "cal2_time" -> s.calendar.events.getOrNull(1)?.startMs?.takeIf { it > 0L }?.let {
+                formatDate(Date(it), if (use12HourClock == true) "h:mm a" else "HH:mm")
+            } ?: "—"
+            "cal2_date" -> s.calendar.events.getOrNull(1)?.startMs?.takeIf { it > 0L }?.let {
+                formatDate(Date(it), "EEE, MMM d")
+            } ?: "—"
+            "cal2_location" -> s.calendar.events.getOrNull(1)?.location.orEmpty()
+            "cal2_countdown" -> formatEventCountdown(s.calendar.events.getOrNull(1)?.startMs ?: 0L, s.now.time)
+            "cal3_title" -> s.calendar.events.getOrNull(2)?.title ?: ""
+            "cal3_time" -> s.calendar.events.getOrNull(2)?.startMs?.takeIf { it > 0L }?.let {
+                formatDate(Date(it), if (use12HourClock == true) "h:mm a" else "HH:mm")
+            } ?: "—"
+            "cal3_date" -> s.calendar.events.getOrNull(2)?.startMs?.takeIf { it > 0L }?.let {
+                formatDate(Date(it), "EEE, MMM d")
+            } ?: "—"
+            "cal3_location" -> s.calendar.events.getOrNull(2)?.location.orEmpty()
+            "cal3_countdown" -> formatEventCountdown(s.calendar.events.getOrNull(2)?.startMs ?: 0L, s.now.time)
             "notif_count" -> s.notifications.count.toString()
             "notif_title" -> s.notifications.latestTitle.ifBlank {
                 if (s.notifications.count > 0) "${s.notifications.count} unread" else "No notifications"
@@ -538,6 +743,10 @@ class TokenResolver(context: Context) {
             "state" -> {
                 val stateKey = arg.orEmpty()
                 if (s.toggleStates[stateKey] == true) "ON" else "OFF"
+            }
+            "cycle" -> {
+                val stateKey = arg.orEmpty()
+                (s.cycleStates[stateKey] ?: 0).toString()
             }
             else -> ""
         }

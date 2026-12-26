@@ -23,6 +23,7 @@ import dev.aether.core.storage.PreferencesStore
 import dev.aether.core.storage.SafeZipExtractor
 import dev.aether.core.storage.ZipLimits
 import dev.aether.feature.widgets.engine.RemoteViewsDispatcher
+import dev.aether.feature.widgets.engine.SystemSnapshot
 import dev.aether.feature.widgets.engine.TokenResolver
 import dev.aether.feature.widgets.engine.WeatherStateStore
 import dev.aether.feature.widgets.engine.WidgetCanvasRenderer
@@ -1715,6 +1716,10 @@ class WidgetRepository(
 
     suspend fun bindInstance(appWidgetId: Int, bundleId: String, slot: WidgetSlot) =
         withContext(Dispatchers.IO) {
+            val prevCfg = config.first()
+            val alreadyBoundAndRendered =
+                prevCfg.instanceBindings[appWidgetId] == bundleId &&
+                    RemoteViewsDispatcher.hasRenderedBundle(appWidgetId, bundleId)
             val updatedCfg = updateConfig { cfg ->
                 val clearPending = cfg.pendingPinBundleId == bundleId && cfg.pendingPinSlot == slot
                 cfg.copy(
@@ -1724,6 +1729,11 @@ class WidgetRepository(
                     pendingPinEpochMs = if (clearPending) 0L else cfg.pendingPinEpochMs
                 )
             }
+            if (alreadyBoundAndRendered) {
+                android.util.Log.d("AetherRemoteViews", "skipDuplicateBind id=$appWidgetId bundle=$bundleId slot=$slot")
+                return@withContext
+            }
+            android.util.Log.d("AetherRemoteViews", "pinBind id=$appWidgetId bundle=$bundleId slot=$slot")
             val bundle = bundles.first().firstOrNull { it.id == bundleId }
             val styleOverride = updatedCfg.styleOverrides[bundleId] ?: WidgetStyleOverride()
             dispatcher.updateSingleWidget(appWidgetId, slot, bundle, updatedCfg.toggleStates, styleOverride)
@@ -1745,6 +1755,7 @@ class WidgetRepository(
             if (pendingFresh) {
                 val unboundNewIds = appWidgetIds.filter { it !in cfg.instanceBindings }
                 if (unboundNewIds.isNotEmpty()) {
+                    android.util.Log.d("AetherRemoteViews", "onWidgetsUpdated pendingPinBind ids=$unboundNewIds bundle=$pendingBundleId slot=$slot")
                     cfg = updateConfig { current ->
                         val nextInstances = current.instanceBindings.toMutableMap()
                         for (id in unboundNewIds) {
@@ -1810,13 +1821,46 @@ class WidgetRepository(
         }
     }
 
-    suspend fun toggleStateKey(key: String) {
+    suspend fun setTapAnimationsEnabled(enabled: Boolean) {
+        updateConfig { it.copy(tapAnimationsEnabled = enabled) }
+    }
+
+    suspend fun toggleStateKey(
+        key: String,
+        refreshWidgets: Boolean = true
+    ): dev.aether.feature.widgets.model.WidgetEngineConfig {
         val updated = updateConfig { cfg ->
             val map = cfg.toggleStates.toMutableMap()
             map[key] = !(map[key] ?: false)
             cfg.copy(toggleStates = map)
         }
-        refreshAllWidgets(updated)
+        if (refreshWidgets) {
+            refreshAllWidgets(updated)
+        }
+        return updated
+    }
+
+    suspend fun cycleStateKey(
+        key: String,
+        count: Int,
+        refreshWidgets: Boolean = true
+    ): dev.aether.feature.widgets.model.WidgetEngineConfig {
+        val safeCount = count.coerceAtLeast(2)
+        val updated = updateConfig { cfg ->
+            val map = cfg.cycleStates.toMutableMap()
+            val cur = map[key] ?: 0
+            map[key] = (cur + 1) % safeCount
+            cfg.copy(cycleStates = map)
+        }
+        if (refreshWidgets) {
+            refreshAllWidgets(updated)
+        }
+        return updated
+    }
+
+    suspend fun refreshWeatherAndWidgets() = withContext(Dispatchers.IO) {
+        runCatching { WeatherStateStore.refreshIfStale(appContext, force = true) }
+        refreshAllWidgets()
     }
 
     suspend fun deleteBundle(bundleId: String) {
@@ -1847,19 +1891,38 @@ class WidgetRepository(
     suspend fun refreshAllWidgets(overrideConfig: WidgetEngineConfig? = null) =
         withContext(Dispatchers.IO) {
             runCatching { WeatherStateStore.refreshIfStale(appContext) }
+            runCatching { dev.aether.feature.widgets.engine.PrivilegedStateStore.refreshIfStale(appContext) }
             val allBundles = bundles.first()
             val cfg = overrideConfig ?: config.first()
             dispatcher.updateAllInstances(allBundles, cfg)
         }
 
-    suspend fun refreshMediaWidgets(overrideConfig: WidgetEngineConfig? = null) =
+    suspend fun refreshMediaWidgets(
+        overrideConfig: WidgetEngineConfig? = null,
+        bypassOptimisticHold: Boolean = true
+    ) =
         withContext(Dispatchers.IO) {
             val allBundles = bundles.first()
             val cfg = overrideConfig ?: config.first()
-            dispatcher.updateMediaInstances(allBundles, cfg)
+            dispatcher.updateMediaInstances(allBundles, cfg, bypassOptimisticHold)
         }
 
-    suspend fun refreshSlotWidget(slot: WidgetSlot, appWidgetId: Int) =
+    suspend fun refreshConnectivityWidgets(
+        overrideConfig: WidgetEngineConfig? = null,
+        bypassOptimisticHold: Boolean = false
+    ) =
+        withContext(Dispatchers.IO) {
+            val allBundles = bundles.first()
+            val cfg = overrideConfig ?: config.first()
+            dispatcher.updateConnectivityInstances(allBundles, cfg, bypassOptimisticHold)
+        }
+
+    suspend fun refreshSlotWidget(
+        slot: WidgetSlot,
+        appWidgetId: Int,
+        overrideOptions: Bundle? = null,
+        snapshotOverride: SystemSnapshot? = null
+    ) =
         withContext(Dispatchers.IO) {
             val allBundles = bundles.first()
             val cfg = config.first()
@@ -1867,8 +1930,58 @@ class WidgetRepository(
             val isRemoved = boundId == dev.aether.feature.widgets.model.REMOVED_BUNDLE_ID
             val bundle = if (isRemoved) null else allBundles.firstOrNull { it.id == boundId }
             val styleOverride = bundle?.let { cfg.styleOverrides[it.id] } ?: WidgetStyleOverride()
-            dispatcher.updateSingleWidget(appWidgetId, slot, bundle, cfg.toggleStates, styleOverride, showRemovedPlaceholder = isRemoved)
+            dispatcher.updateSingleWidget(
+                appWidgetId = appWidgetId,
+                slot = slot,
+                bundle = bundle,
+                toggleStates = cfg.toggleStates,
+                styleOverride = styleOverride,
+                showRemovedPlaceholder = isRemoved,
+                overrideOptions = overrideOptions,
+                snapshotOverride = snapshotOverride,
+                cycleStates = cfg.cycleStates
+            )
         }
+
+    suspend fun animateSlotWidgetTransition(
+        slot: WidgetSlot,
+        appWidgetId: Int,
+        fromSnapshot: SystemSnapshot,
+        toSnapshot: SystemSnapshot,
+        pulseScale: Boolean = true,
+        overrideConfig: WidgetEngineConfig? = null
+    ) = withContext(Dispatchers.IO) {
+        val allBundles = bundles.first()
+        val cfg = overrideConfig ?: config.first()
+        val boundId = cfg.instanceBindings[appWidgetId] ?: cfg.slotBindings[slot]
+        val isRemoved = boundId == dev.aether.feature.widgets.model.REMOVED_BUNDLE_ID
+        val bundle = if (isRemoved) null else allBundles.firstOrNull { it.id == boundId } ?: return@withContext
+        if (bundle == null) return@withContext
+        val styleOverride = cfg.styleOverrides[bundle.id] ?: WidgetStyleOverride()
+        if (!cfg.tapAnimationsEnabled) {
+            dispatcher.updateSingleWidget(
+                appWidgetId = appWidgetId,
+                slot = slot,
+                bundle = bundle,
+                toggleStates = cfg.toggleStates,
+                styleOverride = styleOverride,
+                snapshotOverride = toSnapshot,
+                cycleStates = cfg.cycleStates
+            )
+            return@withContext
+        }
+        dispatcher.animateWidgetTransition(
+            appWidgetId = appWidgetId,
+            slot = slot,
+            bundle = bundle,
+            toggleStates = cfg.toggleStates,
+            styleOverride = styleOverride,
+            fromSnapshot = fromSnapshot,
+            toSnapshot = toSnapshot,
+            pulseScale = pulseScale,
+            cycleStates = cfg.cycleStates
+        )
+    }
 
     private fun queryDisplayName(uri: Uri): String? {
         val fromResolver = runCatching {

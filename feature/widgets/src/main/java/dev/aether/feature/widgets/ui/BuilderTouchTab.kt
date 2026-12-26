@@ -22,16 +22,31 @@ import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
+import androidx.compose.material.icons.rounded.AirplanemodeActive
 import androidx.compose.material.icons.rounded.Apps
+import androidx.compose.material.icons.rounded.BatterySaver
+import androidx.compose.material.icons.rounded.Bluetooth
+import androidx.compose.material.icons.rounded.BrightnessAuto
+import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DoNotDisturbOn
+import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Link
+import androidx.compose.material.icons.rounded.LocationOn
+import androidx.compose.material.icons.rounded.Loop
 import androidx.compose.material.icons.rounded.MusicNote
+import androidx.compose.material.icons.rounded.Nfc
+import androidx.compose.material.icons.rounded.NotificationsActive
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Refresh
+import androidx.compose.material.icons.rounded.ScreenRotation
 import androidx.compose.material.icons.rounded.SkipNext
 import androidx.compose.material.icons.rounded.SkipPrevious
 import androidx.compose.material.icons.rounded.ToggleOn
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material.icons.rounded.WbSunny
+import androidx.compose.material.icons.rounded.Wifi
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -59,6 +74,7 @@ import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.widgets.engine.QuickStyleBaker
+import dev.aether.feature.widgets.schema.CycleStateAction
 import dev.aether.feature.widgets.schema.LaunchAppAction
 import dev.aether.feature.widgets.schema.MediaNextAction
 import dev.aether.feature.widgets.schema.MediaPlayPauseAction
@@ -66,7 +82,21 @@ import dev.aether.feature.widgets.schema.MediaPrevAction
 import dev.aether.feature.widgets.schema.OpenMediaAppAction
 import dev.aether.feature.widgets.schema.OpenUriAction
 import dev.aether.feature.widgets.schema.RefreshAction
+import dev.aether.feature.widgets.schema.RefreshWeatherAction
+import dev.aether.feature.widgets.schema.ToggleAirplaneAction
+import dev.aether.feature.widgets.schema.ToggleAutoBrightnessAction
+import dev.aether.feature.widgets.schema.ToggleAutoRotateAction
+import dev.aether.feature.widgets.schema.ToggleBluetoothAction
+import dev.aether.feature.widgets.schema.ToggleDarkModeAction
+import dev.aether.feature.widgets.schema.ToggleDataAction
+import dev.aether.feature.widgets.schema.ToggleDndAction
+import dev.aether.feature.widgets.schema.ToggleFlashlightAction
+import dev.aether.feature.widgets.schema.ToggleLocationAction
+import dev.aether.feature.widgets.schema.ToggleNfcAction
+import dev.aether.feature.widgets.schema.TogglePowerSaveAction
+import dev.aether.feature.widgets.schema.ToggleRingerAction
 import dev.aether.feature.widgets.schema.ToggleStateAction
+import dev.aether.feature.widgets.schema.ToggleWifiAction
 import dev.aether.feature.widgets.schema.TouchAction
 import dev.aether.feature.widgets.schema.VolumeDownAction
 import dev.aether.feature.widgets.schema.VolumeUpAction
@@ -83,6 +113,21 @@ private enum class TouchActionKind(
     VOLUME_UP("Volume Up", Icons.AutoMirrored.Rounded.VolumeUp),
     VOLUME_DOWN("Volume Down", Icons.AutoMirrored.Rounded.VolumeDown),
     OPEN_URI("Open URI", Icons.Rounded.Link),
+    TOGGLE_WIFI("Toggle Wi-Fi", Icons.Rounded.Wifi),
+    TOGGLE_BLUETOOTH("Toggle Bluetooth", Icons.Rounded.Bluetooth),
+    TOGGLE_DATA("Toggle Data", Icons.Rounded.CellTower),
+    TOGGLE_FLASHLIGHT("Toggle Flashlight", Icons.Rounded.FlashlightOn),
+    TOGGLE_AIRPLANE("Airplane Mode", Icons.Rounded.AirplanemodeActive),
+    TOGGLE_DND("Do Not Disturb", Icons.Rounded.DoNotDisturbOn),
+    TOGGLE_DARK_MODE("Dark Mode", Icons.Rounded.DarkMode),
+    TOGGLE_POWER_SAVE("Battery Saver", Icons.Rounded.BatterySaver),
+    TOGGLE_AUTO_ROTATE("Auto-Rotate", Icons.Rounded.ScreenRotation),
+    TOGGLE_LOCATION("Location", Icons.Rounded.LocationOn),
+    TOGGLE_NFC("NFC", Icons.Rounded.Nfc),
+    TOGGLE_AUTO_BRIGHTNESS("Auto-Brightness", Icons.Rounded.BrightnessAuto),
+    TOGGLE_RINGER("Ringer Mode", Icons.Rounded.NotificationsActive),
+    CYCLE_STATE("Cycle State", Icons.Rounded.Loop),
+    REFRESH_WEATHER("Refresh Weather", Icons.Rounded.WbSunny),
     TOGGLE_STATE("Toggle State", Icons.Rounded.ToggleOn),
     REFRESH("Refresh", Icons.Rounded.Refresh)
 }
@@ -96,6 +141,21 @@ private fun TouchAction.toKind(): TouchActionKind = when (this) {
     is VolumeUpAction -> TouchActionKind.VOLUME_UP
     is VolumeDownAction -> TouchActionKind.VOLUME_DOWN
     is OpenUriAction -> TouchActionKind.OPEN_URI
+    is ToggleWifiAction -> TouchActionKind.TOGGLE_WIFI
+    is ToggleBluetoothAction -> TouchActionKind.TOGGLE_BLUETOOTH
+    is ToggleDataAction -> TouchActionKind.TOGGLE_DATA
+    is ToggleFlashlightAction -> TouchActionKind.TOGGLE_FLASHLIGHT
+    is ToggleAirplaneAction -> TouchActionKind.TOGGLE_AIRPLANE
+    is ToggleDndAction -> TouchActionKind.TOGGLE_DND
+    is ToggleDarkModeAction -> TouchActionKind.TOGGLE_DARK_MODE
+    is TogglePowerSaveAction -> TouchActionKind.TOGGLE_POWER_SAVE
+    is ToggleAutoRotateAction -> TouchActionKind.TOGGLE_AUTO_ROTATE
+    is ToggleLocationAction -> TouchActionKind.TOGGLE_LOCATION
+    is ToggleNfcAction -> TouchActionKind.TOGGLE_NFC
+    is ToggleAutoBrightnessAction -> TouchActionKind.TOGGLE_AUTO_BRIGHTNESS
+    is ToggleRingerAction -> TouchActionKind.TOGGLE_RINGER
+    is CycleStateAction -> TouchActionKind.CYCLE_STATE
+    is RefreshWeatherAction -> TouchActionKind.REFRESH_WEATHER
     is ToggleStateAction -> TouchActionKind.TOGGLE_STATE
     is RefreshAction -> TouchActionKind.REFRESH
 }
@@ -115,6 +175,24 @@ private fun TouchAction.displayLabel(appLabels: Map<String, String>): String = w
         val clean = uri.trim()
         if (clean.isEmpty()) "Open URI" else "Open URI · $clean"
     }
+    is ToggleWifiAction -> "Toggle Wi-Fi"
+    is ToggleBluetoothAction -> "Toggle Bluetooth"
+    is ToggleDataAction -> "Toggle Mobile Data"
+    is ToggleFlashlightAction -> "Toggle Flashlight"
+    is ToggleAirplaneAction -> "Toggle Airplane Mode"
+    is ToggleDndAction -> "Toggle DND"
+    is ToggleDarkModeAction -> "Toggle Dark Mode"
+    is TogglePowerSaveAction -> "Toggle Battery Saver"
+    is ToggleAutoRotateAction -> "Toggle Auto-Rotate"
+    is ToggleLocationAction -> "Toggle Location"
+    is ToggleNfcAction -> "Toggle NFC"
+    is ToggleAutoBrightnessAction -> "Toggle Auto-Brightness"
+    is ToggleRingerAction -> "Cycle Ringer Mode"
+    is CycleStateAction -> {
+        val clean = key.trim()
+        if (clean.isEmpty()) "Cycle State" else "Cycle · $clean (${count.coerceAtLeast(2)})"
+    }
+    is RefreshWeatherAction -> "Refresh Weather"
     is ToggleStateAction -> {
         val clean = key.trim()
         if (clean.isEmpty()) "Toggle State" else "Toggle · $clean"
@@ -152,12 +230,14 @@ internal fun InlineLayerTapSection(
     var selectedAppLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var uriDraft by remember { mutableStateOf("") }
     var toggleKeyDraft by remember { mutableStateOf("") }
+    var cycleKeyDraft by remember { mutableStateOf("") }
 
     val linkedAction = linkedZone?.action
     LaunchedEffect(linkedZone?.id, linkedAction) {
         when (linkedAction) {
             is OpenUriAction -> uriDraft = linkedAction.uri
             is ToggleStateAction -> toggleKeyDraft = linkedAction.key
+            is CycleStateAction -> cycleKeyDraft = linkedAction.key
             else -> Unit
         }
     }
@@ -327,6 +407,41 @@ internal fun InlineLayerTapSection(
                                                         state.updateSelectedLayerTouchAction(OpenUriAction(initial))
                                                     }
                                                 }
+                                                TouchActionKind.TOGGLE_WIFI ->
+                                                    state.updateSelectedLayerTouchAction(ToggleWifiAction)
+                                                TouchActionKind.TOGGLE_BLUETOOTH ->
+                                                    state.updateSelectedLayerTouchAction(ToggleBluetoothAction)
+                                                TouchActionKind.TOGGLE_DATA ->
+                                                    state.updateSelectedLayerTouchAction(ToggleDataAction)
+                                                TouchActionKind.TOGGLE_FLASHLIGHT ->
+                                                    state.updateSelectedLayerTouchAction(ToggleFlashlightAction)
+                                                TouchActionKind.TOGGLE_AIRPLANE ->
+                                                    state.updateSelectedLayerTouchAction(ToggleAirplaneAction)
+                                                TouchActionKind.TOGGLE_DND ->
+                                                    state.updateSelectedLayerTouchAction(ToggleDndAction)
+                                                TouchActionKind.TOGGLE_DARK_MODE ->
+                                                    state.updateSelectedLayerTouchAction(ToggleDarkModeAction)
+                                                TouchActionKind.TOGGLE_POWER_SAVE ->
+                                                    state.updateSelectedLayerTouchAction(TogglePowerSaveAction)
+                                                TouchActionKind.TOGGLE_AUTO_ROTATE ->
+                                                    state.updateSelectedLayerTouchAction(ToggleAutoRotateAction)
+                                                TouchActionKind.TOGGLE_LOCATION ->
+                                                    state.updateSelectedLayerTouchAction(ToggleLocationAction)
+                                                TouchActionKind.TOGGLE_NFC ->
+                                                    state.updateSelectedLayerTouchAction(ToggleNfcAction)
+                                                TouchActionKind.TOGGLE_AUTO_BRIGHTNESS ->
+                                                    state.updateSelectedLayerTouchAction(ToggleAutoBrightnessAction)
+                                                TouchActionKind.TOGGLE_RINGER ->
+                                                    state.updateSelectedLayerTouchAction(ToggleRingerAction)
+                                                TouchActionKind.CYCLE_STATE -> {
+                                                    if (zone.action !is CycleStateAction) {
+                                                        val initial = cycleKeyDraft.trim().ifEmpty { "tab" }
+                                                        cycleKeyDraft = initial
+                                                        state.updateSelectedLayerTouchAction(CycleStateAction(initial, 3))
+                                                    }
+                                                }
+                                                TouchActionKind.REFRESH_WEATHER ->
+                                                    state.updateSelectedLayerTouchAction(RefreshWeatherAction)
                                                 TouchActionKind.TOGGLE_STATE -> {
                                                     if (zone.action !is ToggleStateAction) {
                                                         val initial = toggleKeyDraft.trim().ifEmpty { "toggle_1" }
@@ -393,6 +508,27 @@ internal fun InlineLayerTapSection(
                                             haptics.confirm()
                                             toggleKeyDraft = clean
                                             state.updateSelectedLayerTouchAction(ToggleStateAction(clean))
+                                        }
+                                    }
+                                )
+                            }
+
+                            is CycleStateAction -> {
+                                InlineParameterEditor(
+                                    label = "Cycle Key",
+                                    value = cycleKeyDraft,
+                                    placeholder = "tab",
+                                    committedValue = current.key,
+                                    keyboardType = KeyboardType.Ascii,
+                                    onValueChange = { cycleKeyDraft = it },
+                                    onApply = {
+                                        val clean = cycleKeyDraft.trim()
+                                        if (clean.isNotEmpty()) {
+                                            haptics.confirm()
+                                            cycleKeyDraft = clean
+                                            state.updateSelectedLayerTouchAction(
+                                                CycleStateAction(clean, current.count.coerceAtLeast(2))
+                                            )
                                         }
                                     }
                                 )

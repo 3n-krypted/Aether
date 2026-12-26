@@ -5,6 +5,7 @@ import android.appwidget.AppWidgetManager
 import android.appwidget.AppWidgetProvider
 import android.content.Context
 import android.os.Bundle
+import android.util.Log
 import dev.aether.core.storage.AppDirectories
 import dev.aether.core.storage.PreferencesStore
 import dev.aether.feature.widgets.data.WidgetRepository
@@ -12,6 +13,7 @@ import dev.aether.feature.widgets.model.WidgetSlot
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 
@@ -28,7 +30,6 @@ abstract class BaseSlotWidgetProvider(private val slot: WidgetSlot) : AppWidgetP
         val repo = WidgetRepository(appContext, AppDirectories(appContext), PreferencesStore(appContext))
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                RemoteViewsDispatcher.invalidate(appWidgetIds)
                 repo.onWidgetsUpdated(slot, appWidgetIds)
             } finally {
                 pendingResult.finish()
@@ -45,10 +46,15 @@ abstract class BaseSlotWidgetProvider(private val slot: WidgetSlot) : AppWidgetP
         val pendingResult = goAsync()
         val appContext = context.applicationContext
         val repo = WidgetRepository(appContext, AppDirectories(appContext), PreferencesStore(appContext))
+        val optionsCopy = Bundle(newOptions)
+        Log.d("AetherRemoteViews", "onAppWidgetOptionsChanged id=$appWidgetId slot=$slot")
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 RemoteViewsDispatcher.invalidate(intArrayOf(appWidgetId))
-                repo.refreshSlotWidget(slot, appWidgetId)
+                repo.refreshSlotWidget(slot, appWidgetId, overrideOptions = optionsCopy)
+                // Settled follow-up: launchers often commit final resize bounds shortly after drag end
+                delay(350L)
+                repo.refreshSlotWidget(slot, appWidgetId, overrideOptions = null)
             } finally {
                 pendingResult.finish()
             }
@@ -61,7 +67,7 @@ abstract class BaseSlotWidgetProvider(private val slot: WidgetSlot) : AppWidgetP
         val repo = WidgetRepository(appContext, AppDirectories(appContext), PreferencesStore(appContext))
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                RemoteViewsDispatcher.invalidate(appWidgetIds)
+                RemoteViewsDispatcher.clearWidgetState(appWidgetIds)
                 repo.removeInstances(appWidgetIds)
             } finally {
                 pendingResult.finish()

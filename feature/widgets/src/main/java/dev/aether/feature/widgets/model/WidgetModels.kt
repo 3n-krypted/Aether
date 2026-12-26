@@ -20,6 +20,7 @@ enum class WidgetSlot(val label: String, val defaultWidthDp: Int, val defaultHei
                 ratio >= 2.8f -> SLOT_4X1
                 ratio >= 1.55f && w <= 260f -> SLOT_2X1
                 ratio >= 1.45f -> SLOT_4X2
+                (w >= 280f && h >= 240f) || h >= 280f -> SLOT_4X4
                 else -> SLOT_2X2
             }
         }
@@ -248,6 +249,8 @@ data class WidgetEngineConfig(
     val pendingPinSlot: WidgetSlot? = null,
     val pendingPinEpochMs: Long = 0L,
     val toggleStates: Map<String, Boolean> = emptyMap(),
+    val cycleStates: Map<String, Int> = emptyMap(),
     val liveTickEnabled: Boolean = true,
+    val tapAnimationsEnabled: Boolean = true,
     val expandedGroups: Map<String, Boolean> = emptyMap()
 )
