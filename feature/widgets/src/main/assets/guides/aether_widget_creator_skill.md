@@ -1,6 +1,6 @@
 ---
 name: aether-widget-creator
-description: Compact screenshot-aware designer and Schema v2 generator for Aether Android widgets. Outputs guaranteed-importable .json (no local assets) or .zip bundles (with assets/ and fonts/), synced 1:1 with Aether Widget Studio editing tools.
+description: Design and generate guaranteed-importable Schema v2 Aether Android widgets (.json, .aether, .zip packs) synced 1:1 with Aether Widget Studio and MTZ/HyperOS theme sets. Use when creating, editing, converting, or pairing Aether widgets with screenshots, wallpapers, icon packs, or .mtz themes.
 ---
 
 # Aether Widget Creator (Schema v2)
@@ -10,60 +10,72 @@ Design clean, native-feeling **Aether** home screen widgets that import on the f
 ## Workflow (Smart-Direct)
 
 - **Screenshot attached or vague request:** Give a 3-line **Visual DNA** read (palette hexes, surface/material, corner radius, typography) + **2–3 distinct options** (archetype, slot, layout, why it fits), then ask which to build.
-- **Clear specs or *"skip pitch"*:** Build immediately. Skip concept pitching.
-- **Palette fidelity:** Sample exact neutral/ink/accent hexes from the user's screenshot. Do **not** force a dark orange card onto a light, minimal, or monochrome homescreen. Match icon corner geometry and lighting.
+- **Clear specs or *"skip pitch"*:** Build immediately and skip concept pitching.
+- **Palette fidelity:** Sample exact neutral, ink, and accent hexes from the user's screenshot or MTZ assets. Avoid forcing dark orange cards or artificial tints onto light, minimal, or monochrome setups. Match icon corner geometry and lighting.
 
-## Output Lock (.json vs .zip)
+## MTZ / Theme Set Pairing & `aether_widgets/`
 
-- **No local image/font assets:** Output **one** valid `.json` (`preset.json` file if tool-capable, or a single clean fenced `json` code block for **Smart Paste JSON**).
-- **Any local image or font asset** (`assets/...`, `fonts/...`): Output a **`.zip` bundle only** (never emit broken or placeholder local paths in standalone JSON):
+When pairing Aether widgets with an `.mtz` theme set:
+- Reuse the theme's exact palette (surface, primary ink, secondary ink, single accent), corner radius geometry, stroke weight, and bundled `.ttf`/`.otf` font.
+- Place widget deliverables inside the MTZ's canonical **`aether_widgets/`** folder (the only directory Aether scans during MTZ import/restore) without modifying MIUI/HyperOS theme modules. Inside `aether_widgets/`, Aether accepts `.aether` bundles, `.zip` packs, folders with `preset.json`, or standalone `.json` files, skipping duplicates by normalized `preset.json` SHA-256 hash.
+- Next to an `.mtz` output, match slug naming (e.g. `<theme_slug>.mtz` + `<theme_slug>_clock.aether` or `.zip`/`.json`).
+
+## Output Format Lock
+
+- **No local image/font assets:** Output one valid `.json` (or `.aether` JSON text) — `preset.json` if tool-capable, or a single fenced `json` block ready for **Smart Paste JSON**.
+- **Any local image or font asset** (`assets/...`, `fonts/...`): Output a **`.zip` bundle** (or `.aether` ZIP) so Aether never hits broken local paths:
   - `preset.json` at archive root (UTF-8, strict JSON).
-  - `assets/*.png|jpg|webp` for images (`src`, `fillImage`, `fallbackSrc`).
-  - `fonts/*.ttf|otf` for custom fonts (`font`).
-  - Reference with exact **relative forward-slash paths** (e.g. `"assets/bg.png"`, `"fonts/inter.ttf"`). Never use absolute paths, leading `/`, `..`, backslashes, or nested wrapper folders deeper than 1 level.
-  - Keep archive `<= 40 MB`, `<= 12 MB` per entry, `<= 300` entries.
-- **No unbundled assets:** If you cannot supply a real file in a `.zip`, use vector `shape`/`path` layers or `{{media_art}}` instead.
+  - `assets/*.png|jpg|webp` for images (`src`, `fillImage`, `fallbackSrc`); engine downscales images above `1024 px`.
+  - `fonts/*.ttf|otf` for custom fonts (`font`, max `12 MB` per font).
+  - Use exact **relative forward-slash paths** (e.g. `"assets/bg.png"`, `"fonts/inter.ttf"`). Avoid absolute paths, leading `/`, `..`, backslashes, or wrapper folders deeper than 1 level.
+  - **Single widget ZIP limits:** `<= 40 MB` total, `<= 12 MB` per entry, `<= 300` entries.
+  - **Multi-widget `.zip` pack limits:** `<= 120 MB` total, `<= 40 MB` per entry, `<= 1,200` entries, max nesting depth `3`.
+- **No unbundled assets:** If you cannot supply real files in a `.zip`, use vector `shape`/`path` layers or `{{media_art}}`.
 
 ## Canvas Presets & Archetypes
 
-- **Sizes:** `2×1` `200×100` (`r:22`) · `4×1` `400×100` (`r:22`) · `2×2` `200×200` (`r:24`) · `4×2` `400×190` (`r:24–28`) · `4×4` `400×400` (`r:28–36`) · **Analog Dial** `400×400` (`r:200`, `backgroundColor: "#00000000"`).
+- **Slots (`width × height`, suggested `cornerRadius`):** `2×1` `200×100` (`r:22`) · `4×1` `400×100` (`r:22`) · `2×2` `200×200` (`r:24`) · `4×2` `400×190` (`r:24–28`) · `4×4` `400×400` (`r:28–36`) · **Analog Dial** `400×400` (`r:200`, `backgroundColor: "#00000000"`).
+- **Blank transparent canvas:** Use `backgroundColor: "#00000000"` (no border fill) when floating directly on wallpaper.
 - **Archetypes:** Borderless floating editorial (`#00000000`) · Modular split bento (`1px` dividers) · Tactile hardware bevel (`135°` gradient) · Horological dial (`{{hour_angle}}`, `{{minute_angle}}`) · Frosted glass slab · Technical mono HUD.
 
-## Strict Schema v2 Rules (Zero Import Failures)
+## Strict Schema v2 Rules
 
-- **Valid JSON only:** Double quotes, no comments, no trailing commas, no `null` on numeric/boolean/enum fields.
-- **Root required shape:** `schemaVersion: 2`, string `id` (slug, e.g. `"minimal-clock"`), string `name`, string `author`, `canvas`, `layers`, `touchZones`. Never output `globals` (removed from Studio).
-- **Colors:** Android **`#AARRGGBB`** (alpha **first**: 15% white = `"#26FFFFFF"`, clear = `"#00000000"`) or `#RRGGBB` (opaque). Never CSS `#RRGGBBAA`.
-- **Exact `type` values only:** `"shape"`, `"text"`, `"path"`, `"image"`, `"group"`. Never `"rect"`, `"circle"`, `"svg"`, or `"label"` as `type`.
+These are parser-sensitive; violating them causes import failures or broken rendering:
+- **Strict JSON:** Double quotes only, zero comments, zero trailing commas, no `null` on numeric/boolean/enum fields.
+- **Root object:** `schemaVersion: 2`, string `id` (slug, e.g. `"minimal-clock"`), string `name`, string `author`, `canvas`, `layers`, `touchZones`. Optional: `clockFormat` (`"12h"|"24h"`), `defaultTapAction`. Omit `globals` (legacy compatibility field, not exposed in Studio).
+- **Colors:** Android **`#AARRGGBB`** (alpha **first**: 15% white = `"#26FFFFFF"`, clear = `"#00000000"`) or opaque `#RRGGBB`. Never CSS `#RRGGBBAA`.
+- **Exact `type` values:** `"shape"`, `"text"`, `"path"`, `"image"`, `"group"`. Never `"rect"`, `"circle"`, `"svg"`, or `"label"` as `type`.
 - **`rotation`:** Always a **string** (`"45"`, `"{{hour_angle}}"`), never a raw number.
-- **Shape geometry:** `arc` uses `strokeColor` + `strokeWidth` (not `fillColor`). `line` spans `(x,y)` → `(x+width,y+height)` (`height: 0` horizontal, `width: 0` vertical). `path` requires `pathData`, `viewportWidth`, `viewportHeight`. `image` requires `src`.
-- **Text math:** `height >= fontSize * 1.38 * maxLines`. Leave extra `width` buffer for 12h/24h time, long media titles, and **Letter Spacing** overrides.
-- **Touch zones:** Every item needs a unique string `id`, `x`, `y`, `width`, `height`, and `action: { "type": "..." }`. Interactive buttons `>= 56×56`.
+- **Shape geometry:** `arc` uses `strokeColor` + `strokeWidth` (not `fillColor`); `segments` is `0` (continuous) or clamped to `4..60`. `line` spans `(x,y)` → `(x+width,y+height)` (`height: 0` horizontal, `width: 0` vertical). `path` requires `pathData`, `viewportWidth`, `viewportHeight`. `image` requires `src`.
+- **Text sizing:** `height >= fontSize * 1.38 * maxLines` to prevent vertical clipping. Leave extra `width` buffer for 12h/24h time, longer fallback strings (`"Not Playing"`, `"No notifications"`), and **Letter Spacing** overrides.
+- **Touch zones:** Every item requires unique string `id`, `x`, `y`, `width`, `height`, and `action: { "type": "..." }`. Keep interactive buttons `>= 56×56` for comfortable thumb tapping.
 
 ## Studio-Editable Sync Rules
 
-- **Use `group` for related parts:** Split clock digits (e.g. hour solid + minute outlined), icon+label rows, or metric columns → `type: "group"` with `name`, `children`, `layoutMode` (`"free"|"row"|"column"`), `spacing`, `alignItems` (`"start"|"center"|"end"`). Keep groups shallow (1 level deep when possible) so Studio drilling stays fast.
-- **Native fill & stroke:** Never fake hollow/outline text with hacks. Use `color: "#00000000"` + `strokeColor` + `strokeWidth` on `text`, and `fillColor: "#00000000"` + `strokeColor` + `strokeWidth` on `shape`.
-- **Keep layers unlocked:** Omit `locked` or set `false` so every layer is draggable/editable in Studio.
-- **Quick Style / Tune compatibility:**
-  - Write natural casing labels with `"uppercase": true` (not hardcoded ALL CAPS) so **Text Case** toggles cleanly.
-  - Card border = full-canvas stroked `rect` (`x: 1, y: 1, width: W-2, height: H-2, fillColor: "#00000000"`) so **Card Border** overrides replace it cleanly with zero double border.
-  - Maintain clear primary vs secondary ink contrast for **Text Color / Subtext Opacity**.
-  - Use **one** accent hue so **Accent** recolors indicators cleanly.
-- **Event-driven media:** On music widgets, place fallback graphic **under** `{{media_art}}`, keep Prev / Play-Pause / Next zones `>= 56×56`, and omit `{{media_pct}}`/`{{media_pos}}` progress bars or running timers unless explicitly requested.
-- **Visibility presets (`visibleWhen`):** Only use exact tested rules when needed: `"$if(mi(state)=PLAYING, 1, 0)$"` or `"$if(bi(charging)=1, 1, 0)$"`.
+- **Group related parts:** Wrap split clock digits (e.g. solid hour + outlined minute), icon+label rows, or metric columns in `type: "group"` with `name`, `children`, `layoutMode` (`"free"|"row"|"column"`), `spacing`, `alignItems` (`"start"|"center"|"end"`). Keep groups shallow (1 level deep when possible) for fast Studio editing.
+- **Native fill & stroke:** Use `color: "#00000000"` + `strokeColor` + `strokeWidth` on `text`, and `fillColor: "#00000000"` + `strokeColor` + `strokeWidth` on `shape` instead of duplicating hollow layers.
+- **Keep layers unlocked:** Omit `locked` or set `false` so every layer remains draggable and editable in Studio.
+- **Quick Style compatibility:**
+  - Write natural casing labels with `"uppercase": true` (instead of hardcoded ALL CAPS) so **Text Case** toggles cleanly.
+  - Card border = full-canvas stroked `rect` (`x: 1, y: 1, width: W-2, height: H-2, fillColor: "#00000000"`) so **Card Border** overrides replace it cleanly without double borders.
+  - Keep clear primary vs secondary ink contrast for **Text Color / Subtext Opacity**, and use **one** accent hue so **Accent** recolors indicators predictably.
+- **Remove Color & Masking (Studio UI):** All 5 layer types (`shape`, `path`, `text`, `image`, `group`) expose **`removeColor`** (`"none"|"black"|"white"`, luminance knockout for dark/light matte assets) in Widget Studio. Prefer `removeColor` and `maskMode` (`"none"|"clip_next"|"clip_all"|"invert_next"|"invert_all"`) over blend modes — the Photoshop blend mode picker was removed from Studio UI in v1.0.12 (the engine still accepts `blendMode` for legacy preset compatibility).
+- **Event-driven media:** Widgets update on system broadcasts/1-min ticks (no per-second background loop). On music widgets, place fallback graphics **under** `{{media_art}}`, keep Prev / Play-Pause / Next zones `>= 56×56`, and omit `{{media_pct}}`/`{{media_pos}}` progress bars or running timers unless explicitly requested.
+- **Visibility rules (`visibleWhen`):** Prefer exact tested formulas when needed: `"$if(mi(state)=PLAYING, 1, 0)$"` or `"$if(bi(charging)=1, 1, 0)$"`.
 
 ## Schema v2 Field Reference
 
-- **Common (all layers):** `x`, `y`, `width`, `height`, `alpha` (`0–1`), `rotation` (string), `pivotX`/`pivotY` (`0.5`), `flipX`/`flipY`, `locked` (`false`), `visibleWhen`.
+- **Common (all 5 layer types):** `x`, `y`, `width`, `height`, `alpha` (`0–1`), `rotation` (string), `pivotX`/`pivotY` (`0.5`), `flipX`/`flipY`, `locked` (`false`), `removeColor` (`"none"|"black"|"white"`), `visibleWhen`.
+- **Legacy engine-only `blendMode` (not in Studio UI):** Default `"normal"`. Kept only for backward compatibility with older presets (supports Android API 29+ `BlendMode` IDs such as `"clear"`, `"multiply"`, `"screen"`, `"overlay"`, etc.); avoid relying on it for new Studio-editable designs.
 - **Shared specs:** `GradientSpec`: `{ "type": "linear"|"radial"|"sweep", "angle": 135, "colors": ["#HEX","#HEX"], "stops": [0,1] }` · `ShadowSpec`: `{ "radius": 6, "dx": 0, "dy": 2, "color": "#55000000" }`.
+- **Root (`WidgetPreset`):** `schemaVersion` (`2`), `id`, `name`, `author`, `canvas`, `layers`, `touchZones`, `clockFormat` (`"12h"|"24h"|null`), `defaultTapAction` (`TouchAction|null`).
 - **`canvas`:** `width`, `height`, `cornerRadius`, `backgroundColor`, `backgroundGradient`.
-- **`shape`:** `shape` (`"rect"|"pill"|"circle"|"triangle"|"right_triangle"|"hexagon"|"slice"|"arc"|"bar"|"line"`), `cornerRadius`, `fillColor`, `fillGradient`, `fillImage`, `fillImageScaleType` (`"crop"|"fit"`), `fillImageBlur`, `fillImageDim`, `fillImageGrayscale`, `strokeColor`, `strokeGradient`, `strokeWidth`, `strokeCap` (`"round"|"butt"|"square"`), `strokeDash`, `strokeDashGap`, `trackColor`, `startAngle` (`-90`), `sweepAngle` (`360`), `progressToken`, `segments`, `segmentGap`, `blendMode` (`"normal"|"clear"|"multiply"|"lighten"`), `maskMode` (`"none"|"clip_next"|"clip_all"|"invert_next"|"invert_all"`), `shadow`.
+- **`shape`:** `shape` (`"rect"|"pill"|"circle"|"triangle"|"right_triangle"|"hexagon"|"slice"|"arc"|"bar"|"line"`), `cornerRadius`, `fillColor`, `fillGradient`, `fillImage`, `fillImageScaleType` (`"crop"|"fit"`), `fillImageBlur` (`0–32`), `fillImageDim` (`0–1`), `fillImageGrayscale`, `strokeColor`, `strokeGradient`, `strokeWidth`, `strokeCap` (`"round"|"butt"|"square"`), `strokeDash`, `strokeDashGap`, `trackColor`, `startAngle` (`-90`), `sweepAngle` (`360`), `progressToken`, `segments` (`0` or `4..60`), `segmentGap` (`4`), `maskMode` (`"none"|"clip_next"|"clip_all"|"invert_next"|"invert_all"`), `shadow`.
 - **`text`:** `text`, `font`, `fontSize`, `fontWeight` (`"thin"|"light"|"normal"|"medium"|"semibold"|"bold"|"black"|"mono"`), `color`, `fillGradient`, `strokeColor`, `strokeWidth`, `align` (`"left"|"center"|"right"`), `verticalAlign` (`"top"|"center"|"bottom"`), `maxLines`, `letterSpacing`, `lineSpacingMultiplier`, `uppercase`, `curveRadius`, `maskMode`, `shadow`.
-- **`path`:** `viewportWidth`, `viewportHeight`, `pathData` (SVG `M/L/H/V/C/S/Q/T/A/Z`), `fillColor`, `fillGradient`, `fillType` (`"nonZero"|"evenOdd"`), `strokeColor`, `strokeGradient`, `strokeWidth`, `strokeCap`, `strokeDash`, `strokeDashGap`, `blendMode`, `shadow`.
-- **`image`:** `src` (`"{{media_art}}"` or `"assets/..."`), `fallbackSrc`, `scaleType` (`"crop"|"fit"`), `cornerRadius`, `tint`, `blurRadius`, `dimAmount`, `grayscale`.
-- **`group`:** `name`, `children` (array of layers), `layoutMode` (`"free"|"row"|"column"`), `spacing`, `alignItems` (`"start"|"center"|"end"`), `blendMode`, `tintColor`, `sharedStrokeColor`, `sharedStrokeWidth`.
-- **`touchZones[].action`:** `{ "type": "launch_app", "packageName": "..." }` · `{ "type": "open_uri", "uri": "..." }` · `{ "type": "toggle_state", "key": "..." }` · `{ "type": "refresh" | "media_play_pause" | "media_next" | "media_prev" | "open_media_app" | "volume_up" | "volume_down" }`.
+- **`path`:** `viewportWidth`, `viewportHeight`, `pathData` (SVG `M/L/H/V/C/S/Q/T/A/Z`), `fillColor`, `fillGradient`, `fillType` (`"nonZero"|"evenOdd"`), `strokeColor`, `strokeGradient`, `strokeWidth`, `strokeCap`, `strokeDash`, `strokeDashGap`, `maskMode`, `shadow`.
+- **`image`:** `src` (`"{{media_art}}"` or `"assets/..."`), `fallbackSrc`, `scaleType` (`"crop"|"fit"`), `cornerRadius`, `tint`, `blurRadius` (`0–32`), `dimAmount` (`0–1`), `grayscale`.
+- **`group`:** `name`, `children` (array of layers), `layoutMode` (`"free"|"row"|"column"`), `spacing`, `alignItems` (`"start"|"center"|"end"`), `tintColor`, `sharedStrokeColor`, `sharedStrokeWidth`.
+- **`touchZones[].action` (and `defaultTapAction`):** `{ "type": "launch_app", "packageName": "..." }` · `{ "type": "open_uri", "uri": "..." }` · `{ "type": "toggle_state", "key": "..." }` · `{ "type": "refresh" | "media_play_pause" | "media_next" | "media_prev" | "open_media_app" | "volume_up" | "volume_down" }`.
 
 ## Live Tokens (`{{...}}`)
 
@@ -77,10 +89,10 @@ Design clean, native-feeling **Aether** home screen widgets that import on the f
 - **Media:** `media_title`, `media_artist`, `media_album`, `media_state`, `media_play_icon`, `media_art` (`image.src` only), `media_pos`, `media_dur`, `media_app`.
 - **Progress (`0–1`):** `battery_pct`, `ram_pct`, `storage_pct`, `media_pct`, `volume_media_pct`, `brightness_pct`, `day_pct`, `month_pct`, `year_pct`.
 - **Angles (`0–360°`):** `hour_angle`, `minute_angle`, `second_angle`, `battery_angle`.
-- **Units (do not double-suffix):** `battery` has **no** `%`; already formatted with units: `battery_full`/`ram_used`/`storage_used`/`brightness`/`volume_media`/`volume_ring`/`volume_alarm`/`weather_humidity` (`%`), `battery_temp*`/`weather_temp*`/`weather_feels`/`weather_hi`/`weather_lo` (`°C`/`°F`), `battery_voltage` (`V`), `ram_*_gb`/`storage_free`/`storage_total` (`GB`), `weather_wind` (`km/h`). `charging_symbol` is `⚡` or empty.
-- **Permissions & patterns:** `weather_*` (needs Weather City; else `—`), `cal_*` (`READ_CALENDAR`; else `Grant Calendar`/`No events`), `notif_*` & `media_*` (Notification Access; else `No notifications`/`Not Playing`). `time:*`/`date:*` accept any `SimpleDateFormat` pattern — leave width buffer for these longer fallback strings.
+- **Formatting notes (avoid double-suffixing):** `battery` has **no** `%`; already formatted with units: `battery_full`/`ram_used`/`storage_used`/`brightness`/`volume_media`/`volume_ring`/`volume_alarm`/`weather_humidity` (`%`), `battery_temp*`/`weather_temp*`/`weather_feels`/`weather_hi`/`weather_lo` (`°C`/`°F`), `battery_voltage` (`V`), `ram_*_gb`/`storage_free`/`storage_total` (`GB`), `weather_wind` (`km/h`). `charging_symbol` is `⚡` or empty. `day_of_week`/`day_short`/`month_short`/`month_full` resolve uppercase automatically.
+- **Fallbacks & permissions:** `weather_city` defaults to `"Local"` (other unset `weather_*` → `"—"`). `cal_*` needs `READ_CALENDAR` (else `"Grant Calendar"` / `"No events"`). `notif_*` and `media_*` need Notification Access (else `"No notifications"` / `"Not Playing"`). `time:*`/`date:*` accept any `SimpleDateFormat` pattern.
 
-## Canonical Skeleton (4×2 · Border + Auto-Stack Group + Arc + Touch)
+## Canonical Skeleton (4×2 · Border + Group + Arc + Touch)
 
 ```json
 {
@@ -111,7 +123,7 @@ Design clean, native-feeling **Aether** home screen widgets that import on the f
 
 1. Valid JSON (double quotes, zero comments, zero trailing commas, no `globals`).
 2. Root has string `id`/`name`/`author`, `schemaVersion: 2`; every `touchZones[]` has unique string `id` + valid `action.type`.
-3. Every layer `type` is in `{shape, text, path, image, group}`; every `rotation` is a string; `path` has `pathData`; `image` has `src`.
+3. Every layer `type` is in `{shape, text, path, image, group}`; every `rotation` is a string; `removeColor` is in `{none, black, white}`; avoid relying on removed Studio `blendMode` UI; `path` has `pathData`; `image` has `src`.
 4. All hex colors use `#AARRGGBB` (alpha first) or `#RRGGBB`.
-5. Every `text` has `height >= fontSize * 1.38 * maxLines` and no unintended overlap; natural casing + `uppercase: true`; `locked` omitted/`false`.
-6. If any `assets/` or `fonts/` path appears, delivery is a `.zip` containing `preset.json` at root and every referenced file with exact matching relative paths.
+5. Every `text` has `height >= fontSize * 1.38 * maxLines` with no unintended overlap; natural casing + `uppercase: true`; `locked` omitted/`false`.
+6. If any `assets/` or `fonts/` path appears, delivery is a `.zip` (or `.aether` ZIP) with `preset.json` at root and every referenced file under matching relative paths; if paired with an `.mtz`, place widget artifacts inside `aether_widgets/`.
