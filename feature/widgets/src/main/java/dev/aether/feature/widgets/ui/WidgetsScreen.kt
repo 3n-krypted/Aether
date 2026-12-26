@@ -15,6 +15,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
@@ -24,6 +25,9 @@ import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -52,6 +56,7 @@ import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
+import androidx.compose.material3.ripple
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
@@ -96,8 +101,10 @@ import dev.aether.core.designsystem.components.SelectionTopBar
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
+import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.core.designsystem.theme.tactileCombinedClick
+import dev.aether.feature.widgets.data.PinWidgetResult
 import dev.aether.feature.widgets.data.WidgetRepository
 import dev.aether.feature.widgets.media.MediaStateStore
 import dev.aether.feature.widgets.model.WidgetBundleRecord
@@ -137,12 +144,14 @@ fun WidgetsScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberAetherHaptics()
     val bundles by repository.bundles.collectAsStateWithLifecycle(initialValue = repository.lastBundles)
     val config by repository.config.collectAsStateWithLifecycle(initialValue = repository.lastConfig)
 
     val replaceSlot = remember(replaceSlotName) {
         replaceSlotName?.let { name -> WidgetSlot.entries.firstOrNull { it.name == name } }
     }
+    var activePinningId by remember { mutableStateOf<String?>(null) }
     var showEngineSheet by remember { mutableStateOf(false) }
     var showNotificationAccessSheet by remember { mutableStateOf(false) }
     var showAddActionSheet by remember { mutableStateOf(false) }
@@ -356,6 +365,40 @@ fun WidgetsScreen(
         }
     }
 
+    val handlePinWidget: (WidgetBundleRecord, WidgetSlot) -> Unit = { bundle, slot ->
+        if (activePinningId == null) {
+            haptics.confirm()
+            scope.launch {
+                activePinningId = bundle.id
+                try {
+                    when (val res = repository.requestPinToHomeScreen(bundle, slot)) {
+                        is PinWidgetResult.Requested -> {
+                            onBanner("Pinning '${bundle.name}' (${res.slot.label})…", AetherBannerTone.INFO)
+                        }
+                        is PinWidgetResult.Unsupported -> {
+                            onBanner(res.reason, AetherBannerTone.ERROR)
+                        }
+                    }
+                } finally {
+                    activePinningId = null
+                }
+            }
+        }
+    }
+
+    val handlePlaceWidget: (WidgetBundleRecord) -> Unit = { bundle ->
+        val targetId = replaceAppWidgetId
+        val targetSlot = replaceSlot
+        if (targetId != null && targetSlot != null) {
+            haptics.confirm()
+            onClearReplaceTarget()
+            scope.launch {
+                repository.bindInstance(targetId, bundle.id, targetSlot)
+                onBanner("Placed '${bundle.name}'", AetherBannerTone.SUCCESS)
+            }
+        }
+    }
+
     val listState = rememberLazyListState()
     val collapsePx = with(LocalDensity.current) { 56.dp.toPx() }
     val collapseProgress by remember {
@@ -508,17 +551,14 @@ fun WidgetsScreen(
                 val renderWidgetCard: @Composable (WidgetBundleRecord, Modifier) -> Unit = { bundle, itemModifier ->
                     val pinnedCount = config.instanceBindings.values.count { it == bundle.id }
                     val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()
-                    val badgeLabel = when {
-                        pinnedCount > 1 -> "Pinned · $pinnedCount"
-                        pinnedCount == 1 -> "Pinned"
-                        else -> null
-                    }
+                    val isReplaceMode = replaceAppWidgetId != null && replaceSlot != null
                     val isSelected = bundle.id in selectedIds
 
                     WidgetLivePreviewCard(
                         bundle = bundle,
-                        statusBadge = badgeLabel,
-                        isPinned = pinnedCount > 0,
+                        pinnedCount = pinnedCount,
+                        isReplaceMode = isReplaceMode,
+                        isPinning = activePinningId == bundle.id,
                         selectionMode = selectionMode,
                         isSelected = isSelected,
                         repository = repository,
@@ -528,14 +568,8 @@ fun WidgetsScreen(
                         onClick = {
                             if (selectionMode) {
                                 toggleSelection(bundle.id)
-                            } else if (replaceAppWidgetId != null && replaceSlot != null) {
-                                val targetId = replaceAppWidgetId
-                                val targetSlot = replaceSlot
-                                onClearReplaceTarget()
-                                scope.launch {
-                                    repository.bindInstance(targetId, bundle.id, targetSlot)
-                                    onBanner("Placed '${bundle.name}'", AetherBannerTone.SUCCESS)
-                                }
+                            } else if (isReplaceMode) {
+                                handlePlaceWidget(bundle)
                             } else {
                                 onSelectWidget(bundle)
                             }
@@ -546,6 +580,13 @@ fun WidgetsScreen(
                                 selectedIds = setOf(bundle.id)
                             } else {
                                 toggleSelection(bundle.id)
+                            }
+                        },
+                        onPin = { slot ->
+                            if (isReplaceMode) {
+                                handlePlaceWidget(bundle)
+                            } else {
+                                handlePinWidget(bundle, slot)
                             }
                         },
                         modifier = itemModifier
@@ -932,8 +973,9 @@ fun WidgetsScreen(
 @Composable
 private fun WidgetLivePreviewCard(
     bundle: WidgetBundleRecord,
-    statusBadge: String?,
-    isPinned: Boolean,
+    pinnedCount: Int,
+    isReplaceMode: Boolean,
+    isPinning: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
     repository: WidgetRepository,
@@ -942,6 +984,7 @@ private fun WidgetLivePreviewCard(
     renderTick: Long,
     onClick: () -> Unit,
     onLongClick: () -> Unit,
+    onPin: (WidgetSlot) -> Unit,
     modifier: Modifier = Modifier
 ) {
     val recommendedSlot = remember(bundle.canvasWidth, bundle.canvasHeight) {
@@ -1032,34 +1075,98 @@ private fun WidgetLivePreviewCard(
                 }
             }
 
+            val isPinned = pinnedCount > 0
+            val subtitle = when {
+                pinnedCount > 1 -> "${recommendedSlot.label} · Pinned ×$pinnedCount"
+                pinnedCount == 1 -> "${recommendedSlot.label} · Pinned"
+                else -> recommendedSlot.label
+            }
+
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
                     .padding(horizontal = 2.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.SpaceBetween
+                horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
-                BasicText(
-                    text = bundle.name,
-                    style = AetherTypography.BodyMedium.copy(fontWeight = FontWeight.SemiBold)
-                )
-                if (statusBadge != null) {
+                Column(
+                    modifier = Modifier.weight(1f),
+                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                ) {
+                    BasicText(
+                        text = bundle.name,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = AetherTypography.BodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    )
+                    BasicText(
+                        text = subtitle,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = AetherTypography.Caption.copy(
+                            color = if (isPinned) {
+                                AetherColors.LabelPrimary.copy(alpha = 0.72f)
+                            } else {
+                                AetherColors.LabelSecondary
+                            }
+                        )
+                    )
+                }
+
+                if (!selectionMode) {
+                    val useSolidAccent = isReplaceMode || !isPinned
+                    val pinInteraction = remember { MutableInteractionSource() }
+                    val pinPressed by pinInteraction.collectIsPressedAsState()
+                    val pinCorner by animateDpAsState(
+                        targetValue = if (pinPressed && !isPinning) 10.dp else 18.dp,
+                        animationSpec = AetherMotion.expressiveSpatialSpring(),
+                        label = "pinBtnCorner"
+                    )
+                    val pinShape = RoundedCornerShape(pinCorner)
+                    val pinBg = when {
+                        isPinning -> AetherColors.SurfaceSecondary
+                        useSolidAccent -> AetherColors.Accent
+                        else -> AetherColors.SurfaceSecondary
+                    }
+                    val pinContentColor = when {
+                        isPinning -> AetherColors.LabelSecondary
+                        useSolidAccent -> AetherColors.OnAccent
+                        else -> AetherColors.LabelPrimary
+                    }
+                    val pinLabel = when {
+                        isReplaceMode -> "Place"
+                        isPinning -> "Pinning…"
+                        isPinned -> "Pin +"
+                        else -> "Pin"
+                    }
+
                     Box(
                         modifier = Modifier
-                            .clip(CircleShape)
-                            .background(if (isPinned) AetherColors.Accent.copy(alpha = 0.16f) else AetherColors.SurfaceSecondary)
-                            .border(
-                                width = 0.5.dp,
-                                color = if (isPinned) AetherColors.Accent.copy(alpha = 0.35f) else AetherColors.Hairline,
-                                shape = CircleShape
+                            .clip(pinShape)
+                            .background(pinBg)
+                            .then(
+                                if (!useSolidAccent && !isPinning) {
+                                    Modifier.border(0.5.dp, AetherColors.Hairline, pinShape)
+                                } else {
+                                    Modifier
+                                }
                             )
-                            .padding(horizontal = 11.dp, vertical = 4.dp)
+                            .clickable(
+                                interactionSource = pinInteraction,
+                                indication = ripple(
+                                    color = if (useSolidAccent) AetherColors.OnAccent else AetherColors.LabelPrimary
+                                ),
+                                enabled = !isPinning,
+                                onClick = { onPin(recommendedSlot) }
+                            )
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
                     ) {
                         BasicText(
-                            text = statusBadge,
+                            text = pinLabel,
                             style = AetherTypography.Caption.copy(
-                                color = if (isPinned) AetherColors.Accent else AetherColors.LabelSecondary,
-                                fontWeight = if (isPinned) FontWeight.Bold else FontWeight.Medium
+                                fontWeight = FontWeight.Bold,
+                                color = pinContentColor
                             )
                         )
                     }
