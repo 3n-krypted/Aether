@@ -200,6 +200,8 @@ fun MtzStudioScreen(
     var iconQuery by remember { mutableStateOf("") }
     var showUnthemedCard by remember { mutableStateOf(false) }
     var applySquircleOnPick by remember { mutableStateOf(true) }
+    var applyPatternSquircleOnPick by remember { mutableStateOf(true) }
+    var applyFolderMaskOnPick by remember { mutableStateOf(true) }
     var selectedIconKey by remember { mutableStateOf<String?>(null) }
     var selectedSpecialAsset by remember { mutableStateOf<SpecialAssetTarget?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
@@ -323,7 +325,7 @@ fun MtzStudioScreen(
                         sourceUri = uri,
                         destFile = outFile,
                         targetSizePx = 512,
-                        applySquircleMask = applySquircleOnPick
+                        applySquircleMask = applyPatternSquircleOnPick
                     )
                     res.onSuccess { saved ->
                         workspace = ws.copy(
@@ -346,7 +348,9 @@ fun MtzStudioScreen(
                         sourceUri = uri,
                         destFile = outFile,
                         targetSizePx = 900,
-                        applySquircleMask = applySquircleOnPick
+                        applySquircleMask = applyFolderMaskOnPick,
+                        squircleRadiusRatio = MtzStudioEngine.FOLDER_SQUIRCLE_RADIUS_RATIO,
+                        squircleSmoothing = MtzStudioEngine.FOLDER_SQUIRCLE_SMOOTHING
                     )
                     res.onSuccess { saved ->
                         workspace = ws.copy(
@@ -659,8 +663,6 @@ fun MtzStudioScreen(
                                     onQueryChange = { iconQuery = it },
                                     showUnthemedCard = showUnthemedCard,
                                     onToggleUnthemedCard = { showUnthemedCard = !showUnthemedCard },
-                                    applySquircleOnPick = applySquircleOnPick,
-                                    onApplySquircleChange = { applySquircleOnPick = it },
                                     imageVersionTick = imageVersionTick,
                                     onAddIconClick = { showAppPicker = true },
                                     onIconClick = { selectedIconKey = it.entryPath },
@@ -888,6 +890,15 @@ fun MtzStudioScreen(
                 filePath = assetFilePath,
                 placeholderIcon = if (isPattern) Icons.Rounded.Layers else Icons.Rounded.Folder,
                 imageVersionTick = imageVersionTick,
+                maskLabel = if (isPattern) "Apply Squircle Mask on Replace" else "Apply Folder Mask on Replace",
+                applyMask = if (isPattern) applyPatternSquircleOnPick else applyFolderMaskOnPick,
+                onApplyMaskChange = { enabled ->
+                    if (isPattern) {
+                        applyPatternSquircleOnPick = enabled
+                    } else {
+                        applyFolderMaskOnPick = enabled
+                    }
+                },
                 onReplacePng = {
                     selectedSpecialAsset = null
                     launchImagePick(
@@ -1270,8 +1281,6 @@ private fun MtzIconsTab(
     onQueryChange: (String) -> Unit,
     showUnthemedCard: Boolean,
     onToggleUnthemedCard: () -> Unit,
-    applySquircleOnPick: Boolean,
-    onApplySquircleChange: (Boolean) -> Unit,
     imageVersionTick: Int,
     onAddIconClick: () -> Unit,
     onIconClick: (MtzIconEntry) -> Unit,
@@ -1459,21 +1468,6 @@ private fun MtzIconsTab(
                                     placeholderIcon = Icons.Rounded.Folder,
                                     onClick = onReplaceFolder,
                                     modifier = Modifier.weight(1f)
-                                )
-                            }
-
-                            Row(
-                                modifier = Modifier.fillMaxWidth(),
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.SpaceBetween
-                            ) {
-                                BasicText(
-                                    text = "Auto Squircle Mask on Pick",
-                                    style = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary)
-                                )
-                                IosSwitch(
-                                    checked = applySquircleOnPick,
-                                    onCheckedChange = onApplySquircleChange
                                 )
                             }
 
@@ -1947,6 +1941,9 @@ private fun MtzSpecialAssetSheet(
     filePath: String?,
     placeholderIcon: ImageVector,
     imageVersionTick: Int,
+    maskLabel: String,
+    applyMask: Boolean,
+    onApplyMaskChange: (Boolean) -> Unit,
     onReplacePng: () -> Unit,
     onDownloadPng: () -> Unit,
     onDismiss: () -> Unit
@@ -2017,6 +2014,14 @@ private fun MtzSpecialAssetSheet(
                         style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
                     )
                 }
+            }
+
+            IosGroupedSection {
+                IosToggleRow(
+                    label = maskLabel,
+                    checked = applyMask,
+                    onCheckedChange = onApplyMaskChange
+                )
             }
 
             IosGroupedSection {

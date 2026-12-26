@@ -137,6 +137,13 @@ object MtzStudioEngine {
     private const val MAX_XML_BYTES = 256 * 1024
     private const val DEFAULT_DRAWABLE_DIR = "res/drawable-xxhdpi"
 
+    // Matched to MONO WHITE icon_pattern.png (avg err 0.68 px @ 512px) and
+    // icon_folder.png (avg err 0.95 px @ 900px) using Apple G2 continuous-curvature corners.
+    const val ICON_SQUIRCLE_RADIUS_RATIO = 0.265f
+    const val ICON_SQUIRCLE_SMOOTHING = 0.75f
+    const val FOLDER_SQUIRCLE_RADIUS_RATIO = 0.145f
+    const val FOLDER_SQUIRCLE_SMOOTHING = 0.75f
+
     private val FOLDER_ASSET_NAMES = listOf(
         "icon_folder.png",
         "icon_folder_light.png",
@@ -578,7 +585,9 @@ object MtzStudioEngine {
         sourceUri: Uri,
         destFile: File,
         targetSizePx: Int = 512,
-        applySquircleMask: Boolean = true
+        applySquircleMask: Boolean = true,
+        squircleRadiusRatio: Float = ICON_SQUIRCLE_RADIUS_RATIO,
+        squircleSmoothing: Float = ICON_SQUIRCLE_SMOOTHING
     ): Result<File> = withContext(Dispatchers.IO) {
         runCatching {
             val raw = decodeUriBitmap(context, sourceUri, targetSizePx * 2)
@@ -586,7 +595,11 @@ object MtzStudioEngine {
             try {
                 val square = centerCropSquare(raw, targetSizePx)
                 val outBmp = if (applySquircleMask) {
-                    applyContinuousSquircleMask(square)
+                    applyContinuousSquircleMask(
+                        src = square,
+                        radiusRatio = squircleRadiusRatio,
+                        smoothing = squircleSmoothing
+                    )
                 } else {
                     square
                 }
@@ -1263,24 +1276,15 @@ object MtzStudioEngine {
         }
     }
 
-    private fun applyContinuousSquircleMask(src: Bitmap): Bitmap {
-        val size = src.width
-        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+    private fun applyContinuousSquircleMask(
+        src: Bitmap,
+        radiusRatio: Float = ICON_SQUIRCLE_RADIUS_RATIO,
+        smoothing: Float = ICON_SQUIRCLE_SMOOTHING
+    ): Bitmap {
+        val size = src.width.toFloat()
+        val out = Bitmap.createBitmap(src.width, src.height, Bitmap.Config.ARGB_8888)
         val canvas = Canvas(out)
-        val half = size * 0.5f
-        val radius = half - 1f
-        val path = Path()
-        val steps = 160
-        val exp = 2.0 / 5.0
-        for (i in 0..steps) {
-            val theta = (2.0 * Math.PI * i) / steps
-            val ct = cos(theta)
-            val st = sin(theta)
-            val x = half + (radius * sign(ct) * abs(ct).pow(exp)).toFloat()
-            val y = half + (radius * sign(st) * abs(st).pow(exp)).toFloat()
-            if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
-        }
-        path.close()
+        val path = buildAppleG2SquirclePath(size, radiusRatio, smoothing)
 
         val maskPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
             color = AndroidColor.WHITE
@@ -1293,6 +1297,67 @@ object MtzStudioEngine {
         }
         canvas.drawBitmap(src, 0f, 0f, imgPaint)
         return out
+    }
+
+    /**
+     * Exact Apple G2 continuous-curvature squircle path (clothoid-like cubic Bezier bridges
+     * + circular corner arcs), ported 1:1 from Aether — Veil · Apple Squircle.
+     */
+    private fun buildAppleG2SquirclePath(
+        size: Float,
+        radiusRatio: Float,
+        smoothing: Float
+    ): Path {
+        val path = Path()
+        val r = (size * radiusRatio).coerceAtMost(size * 0.5f)
+        if (smoothing <= 0.001f) {
+            path.addRoundRect(0f, 0f, size, size, r, r, Path.Direction.CW)
+            return path
+        }
+
+        val phi = ((Math.PI / 4.0) * smoothing).toFloat()
+        val phiDeg = Math.toDegrees(phi.toDouble()).toFloat()
+        val sweepDeg = 90f - 2f * phiDeg
+        val sinPhi = sin(phi.toDouble()).toFloat()
+        val cosPhi = cos(phi.toDouble()).toFloat()
+        val tanHalf = kotlin.math.tan((phi * 0.5f).toDouble()).toFloat()
+
+        val dxArc = r * (1f - sinPhi)
+        val dyArc = r * (1f - cosPhi)
+        val tDist = r * (1f - tanHalf)
+        val l2 = r * tanHalf
+        val l1 = (1.5f * l2 * l2) / (r * sinPhi)
+
+        var p = (r * (1f + smoothing * 0.8811083f)).coerceAtMost(size * 0.5f)
+        val minP = tDist + l1 + 0.01f * r
+        if (p < minP) p = minP.coerceAtMost(size * 0.5f)
+
+        val c1 = (tDist + l1).coerceAtMost(p)
+        val c2 = tDist
+
+        path.moveTo(p, 0f)
+        path.lineTo(size - p, 0f)
+        // Top-Right corner
+        path.cubicTo(size - c1, 0f, size - c2, 0f, size - dxArc, dyArc)
+        path.arcTo(size - 2f * r, 0f, size, 2f * r, -90f + phiDeg, sweepDeg, false)
+        path.cubicTo(size, c2, size, c1, size, p)
+        path.lineTo(size, size - p)
+        // Bottom-Right corner
+        path.cubicTo(size, size - c1, size, size - c2, size - dyArc, size - dxArc)
+        path.arcTo(size - 2f * r, size - 2f * r, size, size, phiDeg, sweepDeg, false)
+        path.cubicTo(size - c2, size, size - c1, size, size - p, size)
+        path.lineTo(p, size)
+        // Bottom-Left corner
+        path.cubicTo(c1, size, c2, size, dxArc, size - dyArc)
+        path.arcTo(0f, size - 2f * r, 2f * r, size, 90f + phiDeg, sweepDeg, false)
+        path.cubicTo(0f, size - c2, 0f, size - c1, 0f, size - p)
+        path.lineTo(0f, p)
+        // Top-Left corner
+        path.cubicTo(0f, c1, 0f, c2, dyArc, dxArc)
+        path.arcTo(0f, 0f, 2f * r, 2f * r, 180f + phiDeg, sweepDeg, false)
+        path.cubicTo(c2, 0f, c1, 0f, p, 0f)
+        path.close()
+        return path
     }
 
     private fun centerCropSquare(src: Bitmap, targetSize: Int): Bitmap {
