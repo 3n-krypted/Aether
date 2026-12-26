@@ -199,6 +199,9 @@ fun AetherRoot(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isAetherWallpaperLive = container.wallpapers.isSystemAetherWallpaperActive()
+                scope.launch {
+                    container.updater.checkForUpdates(manual = false)
+                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -550,7 +553,8 @@ fun AetherRoot(
             isShizukuConnected = shizukuState is ShizukuState.Connected,
             onUpdate = { release -> container.updater.installCachedOrDownload(release) },
             onCancelDownload = { container.updater.cancelDownload() },
-            onLater = { container.updater.dismissSheet(rememberDismissal = true) }
+            onLater = { container.updater.dismissSheet(rememberDismissal = false) },
+            onSkipVersion = { container.updater.dismissSheet(rememberDismissal = true) }
         )
     }
 }

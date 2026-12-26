@@ -85,6 +85,9 @@ class AppUpdateManager(
     @Volatile
     private var verifiedApkFile: File? = null
 
+    @Volatile
+    private var lastAutoShownTagInSession: String? = null
+
     suspend fun cleanupOldApks() = withContext(Dispatchers.IO) {
         val activeRelease = latestRelease
         val keepName = if (
@@ -128,11 +131,39 @@ class AppUpdateManager(
     fun dismissSheet(rememberDismissal: Boolean = false) {
         _showSheet.value = false
         val release = latestRelease
+        if (release != null) {
+            lastAutoShownTagInSession = release.tagName
+        }
         if (rememberDismissal && release != null) {
             scope.launch {
                 preferences.set(KEY_DISMISSED_TAG, release.tagName)
             }
         }
+    }
+
+    private suspend fun handleAvailableRelease(
+        release: ReleaseInfo,
+        manual: Boolean,
+        dismissedTag: String
+    ) {
+        latestRelease = release
+        val existingApk = findCachedApkFor(release)
+        verifiedApkFile = existingApk
+        val currentState = _state.value
+        if (currentState !is UpdateUiState.Downloading &&
+            currentState !is UpdateUiState.Verifying &&
+            currentState !is UpdateUiState.Installing
+        ) {
+            _state.value = UpdateUiState.Available(
+                release = release,
+                cachedApkPath = existingApk?.absolutePath
+            )
+        }
+        if (manual || (dismissedTag != release.tagName && lastAutoShownTagInSession != release.tagName)) {
+            lastAutoShownTagInSession = release.tagName
+            _showSheet.value = true
+        }
+        maybeNotifyUpdateAvailable(release)
     }
 
     suspend fun checkForUpdates(manual: Boolean): UpdateCheckOutcome = checkMutex.withLock {
@@ -147,13 +178,11 @@ class AppUpdateManager(
             if (!manual && lastCheck > 0L && (now - lastCheck) < AUTO_CHECK_COOLDOWN_MS) {
                 val cachedRelease = parseRelease(cachedBody)
                 if (cachedRelease != null && SemanticVersion.isNewer(cachedRelease.tagName, currentVersionName)) {
-                    latestRelease = cachedRelease
-                    if (_state.value is UpdateUiState.Idle) {
-                        _state.value = UpdateUiState.Available(
-                            release = cachedRelease,
-                            cachedApkPath = findCachedApkFor(cachedRelease)?.absolutePath
-                        )
-                    }
+                    handleAvailableRelease(
+                        release = cachedRelease,
+                        manual = false,
+                        dismissedTag = dismissedTag
+                    )
                     return@withContext UpdateCheckOutcome.UpdateAvailable(cachedRelease)
                 }
                 return@withContext UpdateCheckOutcome.SkippedCooldown
@@ -217,17 +246,11 @@ class AppUpdateManager(
                 }
 
                 if (SemanticVersion.isNewer(release.tagName, currentVersionName)) {
-                    latestRelease = release
-                    val existingApk = findCachedApkFor(release)
-                    verifiedApkFile = existingApk
-                    _state.value = UpdateUiState.Available(
+                    handleAvailableRelease(
                         release = release,
-                        cachedApkPath = existingApk?.absolutePath
+                        manual = manual,
+                        dismissedTag = dismissedTag
                     )
-                    if (manual || dismissedTag != release.tagName) {
-                        _showSheet.value = true
-                    }
-                    maybeNotifyUpdateAvailable(release)
                     UpdateCheckOutcome.UpdateAvailable(release)
                 } else {
                     latestRelease = null
@@ -839,7 +862,7 @@ class AppUpdateManager(
         private const val RELEASES_LATEST_URL =
             "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
 
-        private const val AUTO_CHECK_COOLDOWN_MS = 12L * 60L * 60L * 1000L
+        private const val AUTO_CHECK_COOLDOWN_MS = 30L * 60L * 1000L
         private const val CONNECT_TIMEOUT_MS = 12_000
         private const val API_READ_TIMEOUT_MS = 15_000
         private const val DOWNLOAD_READ_TIMEOUT_MS = 45_000

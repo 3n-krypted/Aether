@@ -35,6 +35,7 @@ import dev.aether.core.designsystem.components.IosValueRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
+import dev.aether.core.designsystem.theme.tactileClick
 import java.util.Locale
 
 @Composable
@@ -45,7 +46,8 @@ fun UpdateAvailableSheet(
     isShizukuConnected: Boolean,
     onUpdate: (ReleaseInfo) -> Unit,
     onCancelDownload: () -> Unit,
-    onLater: () -> Unit
+    onLater: () -> Unit,
+    onSkipVersion: () -> Unit = onLater
 ) {
     val activeRelease = when (state) {
         is UpdateUiState.Available -> state.release
@@ -250,6 +252,23 @@ fun UpdateAvailableSheet(
                     onClick = { onUpdate(release) },
                     modifier = Modifier.weight(1f)
                 )
+            }
+
+            if (!isBusy) {
+                Spacer(modifier = Modifier.height(10.dp))
+                Box(
+                    modifier = Modifier.fillMaxWidth(),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "Skip this version",
+                        style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary),
+                        modifier = Modifier
+                            .clip(CircleShape)
+                            .tactileClick(pressedScale = 0.96f, onClick = onSkipVersion)
+                            .padding(horizontal = 16.dp, vertical = 12.dp)
+                    )
+                }
             }
         }
     }
