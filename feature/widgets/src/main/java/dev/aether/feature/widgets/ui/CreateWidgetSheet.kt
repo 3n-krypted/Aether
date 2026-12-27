@@ -16,8 +16,6 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
-import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
@@ -25,6 +23,11 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -34,7 +37,6 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
@@ -46,15 +48,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
-import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
+import dev.aether.core.designsystem.components.AetherConnectedButtonGroup
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherSection
 import dev.aether.core.designsystem.theme.AetherColors
-import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.widgets.data.WidgetRepository
@@ -73,30 +74,29 @@ fun AddWidgetActionSheet(
     onPasteJson: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
-        title = "Add Widget",
+        title = "Add widget",
         onDismiss = onDismiss
     ) {
-        IosGroupedSection {
-            IosActionRow(
-                label = "Create New Widget",
+        AetherSection {
+            AetherActionRow(
+                label = "Create new widget",
                 labelColor = AetherColors.Accent,
                 trailingText = "Studio",
                 showChevron = true,
                 onClick = onCreateNew
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
-                label = "Import File (.aether / .json / .zip)",
-                labelColor = AetherColors.LabelPrimary,
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = "Import file (.aether / .json / .zip)",
                 showChevron = true,
                 onClick = onImportFile
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
-                label = "Smart Paste JSON from Clipboard",
-                labelColor = AetherColors.LabelPrimary,
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = "Smart paste JSON from clipboard",
+                showChevron = true,
                 onClick = onPasteJson
             )
         }
@@ -154,26 +154,24 @@ fun CreateWidgetSheet(
         }
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
-        title = "Create Widget",
+        title = "Create widget",
         onDismiss = { if (!isCreating) onDismiss() }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(max = 590.dp)
+                .heightIn(max = 600.dp)
                 .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+            verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
-            // Live starter preview stage
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(148.dp)
-                    .clip(RoundedCornerShape(22.dp))
-                    .background(AetherColors.SurfaceLowest)
-                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
+                    .clip(RoundedCornerShape(20.dp))
+                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                     .padding(14.dp),
                 contentAlignment = Alignment.Center
             ) {
@@ -193,116 +191,63 @@ fun CreateWidgetSheet(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .clip(RoundedCornerShape(999.dp))
-                        .background(AetherColors.SurfaceSecondary.copy(alpha = 0.92f))
-                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(999.dp))
+                        .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                         .padding(horizontal = 8.dp, vertical = 3.dp)
                 ) {
-                    BasicText(
+                    Text(
                         text = "${selectedSize.width.toInt()}×${selectedSize.height.toInt()}",
-                        style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
+                        style = MaterialTheme.typography.labelSmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
             }
 
-            // Widget Name field
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                BasicText(
-                    text = "NAME",
-                    style = AetherTypography.SectionTitle,
-                    modifier = Modifier.padding(start = 6.dp)
-                )
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(48.dp)
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(AetherColors.SurfaceSecondary)
-                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 16.dp),
-                    contentAlignment = Alignment.CenterStart
-                ) {
-                    if (widgetName.isEmpty()) {
-                        BasicText(
-                            text = selectedTemplate.defaultName,
-                            style = AetherTypography.Body.copy(color = AetherColors.LabelTertiary)
-                        )
-                    }
-                    BasicTextField(
-                        value = widgetName,
-                        onValueChange = { next -> widgetName = next.take(48) },
-                        singleLine = true,
-                        textStyle = AetherTypography.Body.copy(color = AetherColors.LabelPrimary),
-                        cursorBrush = SolidColor(AetherColors.Accent),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-            }
+            OutlinedTextField(
+                value = widgetName,
+                onValueChange = { next -> widgetName = next.take(48) },
+                label = { Text("Name") },
+                placeholder = { Text(selectedTemplate.defaultName) },
+                singleLine = true,
+                shape = RoundedCornerShape(16.dp),
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 52.dp)
+            )
 
-            // Canvas Size selector
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 6.dp),
+                        .padding(horizontal = 4.dp),
                     horizontalArrangement = Arrangement.SpaceBetween,
                     verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BasicText(
-                        text = "CANVAS SIZE",
-                        style = AetherTypography.SectionTitle
+                    Text(
+                        text = "Canvas size",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary
                     )
-                    BasicText(
+                    Text(
                         text = selectedSize.subtitle,
-                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
-                Row(
-                    modifier = Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(6.dp)
-                ) {
-                    WidgetCanvasPreset.entries.forEach { sizeOption ->
-                        val active = sizeOption == selectedSize
-                        Box(
-                            modifier = Modifier
-                                .weight(1f)
-                                .heightIn(min = 48.dp)
-                                .clip(RoundedCornerShape(14.dp))
-                                .background(
-                                    if (active) AetherColors.Accent else AetherColors.SurfaceSecondary
-                                )
-                                .border(
-                                    width = 0.5.dp,
-                                    color = if (active) AetherColors.Accent else AetherColors.Hairline,
-                                    shape = RoundedCornerShape(14.dp)
-                                )
-                                .semantics(mergeDescendants = true) {
-                                    role = Role.RadioButton
-                                    this.selected = active
-                                }
-                                .tactileClick {
-                                    haptics.tick()
-                                    selectedSize = sizeOption
-                                },
-                            contentAlignment = Alignment.Center
-                        ) {
-                            BasicText(
-                                text = sizeOption.label,
-                                style = AetherTypography.Caption.copy(
-                                    color = if (active) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
-                                )
-                            )
-                        }
-                    }
-                }
+                AetherConnectedButtonGroup(
+                    options = WidgetCanvasPreset.entries.map { it to it.label },
+                    selected = selectedSize,
+                    onSelect = { selectedSize = it },
+                    itemHorizontalPadding = 4.dp,
+                    modifier = Modifier.fillMaxWidth()
+                )
             }
 
-            // Starter Template 2x2 grid
-            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                BasicText(
-                    text = "STARTER TEMPLATE",
-                    style = AetherTypography.SectionTitle,
-                    modifier = Modifier.padding(start = 6.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "Starter template",
+                    style = MaterialTheme.typography.labelLarge,
+                    color = MaterialTheme.colorScheme.primary,
+                    modifier = Modifier.padding(start = 4.dp)
                 )
                 val rows = WidgetStarterTemplate.entries.chunked(2)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -329,11 +274,10 @@ fun CreateWidgetSheet(
 
             Spacer(modifier = Modifier.height(2.dp))
 
-            IosPillButton(
-                label = if (isCreating) "Creating…" else "Create & Open Studio",
+            AetherButton(
+                label = if (isCreating) "Creating…" else "Create & open Studio",
                 icon = Icons.Rounded.Add,
-                containerColor = AetherColors.Accent,
-                contentColor = AetherColors.OnAccent,
+                style = AetherButtonStyle.FILLED,
                 enabled = !isCreating,
                 onClick = {
                     haptics.confirm()
@@ -358,46 +302,66 @@ private fun StarterTemplateCard(
         WidgetStarterTemplate.MEDIA_DECK -> Icons.Rounded.MusicNote
         WidgetStarterTemplate.SYSTEM_PILL -> Icons.Rounded.Memory
     }
+    val shape = RoundedCornerShape(16.dp)
 
-    Column(
+    Surface(
         modifier = modifier
-            .clip(RoundedCornerShape(18.dp))
-            .background(
-                if (selected) AetherColors.SurfaceTertiary else AetherColors.SurfaceSecondary
+            .clip(shape)
+            .then(
+                if (selected) {
+                    Modifier.border(1.5.dp, MaterialTheme.colorScheme.primary, shape)
+                } else {
+                    Modifier
+                }
             )
-            .border(
-                width = if (selected) 1.dp else 0.5.dp,
-                color = if (selected) AetherColors.Accent else AetherColors.Hairline,
-                shape = RoundedCornerShape(18.dp)
-            )
-            .tactileClick(onClick = onClick)
-            .padding(horizontal = 12.dp, vertical = 12.dp),
-        verticalArrangement = Arrangement.spacedBy(4.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.RadioButton
+                this.selected = selected
+            }
+            .tactileClick(onClick = onClick),
+        shape = shape,
+        color = if (selected) {
+            MaterialTheme.colorScheme.primaryContainer
+        } else {
+            MaterialTheme.colorScheme.surfaceContainer
+        }
     ) {
-        AetherIcon(
-            imageVector = icon,
-            tint = if (selected) AetherColors.Accent else AetherColors.LabelSecondary,
-            modifier = Modifier.size(18.dp)
-        )
-        BasicText(
-            text = template.title,
-            style = AetherTypography.Caption.copy(
-                fontSize = 13.5.sp,
-                color = AetherColors.LabelPrimary,
-                fontWeight = FontWeight.SemiBold
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
-        BasicText(
-            text = template.subtitle,
-            style = AetherTypography.TabLabel.copy(
-                fontSize = 11.sp,
-                color = AetherColors.LabelSecondary,
-                fontWeight = FontWeight.Normal
-            ),
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis
-        )
+        Column(
+            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
+            Icon(
+                imageVector = icon,
+                contentDescription = null,
+                tint = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                modifier = Modifier.size(20.dp)
+            )
+            Text(
+                text = template.title,
+                style = MaterialTheme.typography.titleSmall.copy(fontWeight = FontWeight.SemiBold),
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer
+                } else {
+                    MaterialTheme.colorScheme.onSurface
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+            Text(
+                text = template.subtitle,
+                style = MaterialTheme.typography.bodySmall,
+                color = if (selected) {
+                    MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.8f)
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                },
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
     }
 }

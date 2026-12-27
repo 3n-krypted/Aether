@@ -30,6 +30,7 @@ import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
+import dev.aether.core.designsystem.theme.LocalAetherPalette
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.feature.widgets.engine.SystemSnapshot
 import dev.aether.feature.widgets.engine.TokenResolver
@@ -632,6 +633,7 @@ internal fun BuilderCanvasOverlay(
             }
         }
 
+        val palette = LocalAetherPalette.current
         Canvas(modifier = Modifier.fillMaxSize()) {
             val pxW = size.width
             val pxH = size.height
@@ -652,9 +654,9 @@ internal fun BuilderCanvasOverlay(
             }
             drawRoundRect(
                 color = if (isTransparentBg) {
-                    AetherColors.LabelSecondary.copy(alpha = 0.55f)
+                    palette.LabelSecondary.copy(alpha = 0.55f)
                 } else {
-                    AetherColors.LabelPrimary.copy(alpha = 0.16f)
+                    palette.LabelPrimary.copy(alpha = 0.16f)
                 },
                 topLeft = Offset(halfStroke, halfStroke),
                 size = androidx.compose.ui.geometry.Size(
@@ -670,7 +672,7 @@ internal fun BuilderCanvasOverlay(
 
             // Optional Illustrator alignment grid (20-unit spacing + center crosshair)
             if (state.showGrid) {
-                val gridColor = AetherColors.LabelTertiary.copy(alpha = 0.16f)
+                val gridColor = palette.LabelTertiary.copy(alpha = 0.16f)
                 val gridStroke = 0.6.dp.toPx()
                 val step = 20f
                 var gx = step
@@ -683,7 +685,7 @@ internal fun BuilderCanvasOverlay(
                     drawLine(gridColor, toPx(0f, gy), toPx(vw, gy), strokeWidth = gridStroke)
                     gy += step
                 }
-                val midColor = AetherColors.Accent.copy(alpha = 0.24f)
+                val midColor = palette.Accent.copy(alpha = 0.24f)
                 drawLine(midColor, toPx(vw * 0.5f, 0f), toPx(vw * 0.5f, vh), strokeWidth = 0.8.dp.toPx())
                 drawLine(midColor, toPx(0f, vh * 0.5f), toPx(vw, vh * 0.5f), strokeWidth = 0.8.dp.toPx())
             }
@@ -700,12 +702,12 @@ internal fun BuilderCanvasOverlay(
                         height = (br.y - tl.y).coerceAtLeast(0f)
                     )
                     drawRect(
-                        color = AetherColors.Green.copy(alpha = 0.12f),
+                        color = palette.Green.copy(alpha = 0.12f),
                         topLeft = tl,
                         size = zSize
                     )
                     drawRect(
-                        color = AetherColors.Green.copy(alpha = 0.90f),
+                        color = palette.Green.copy(alpha = 0.90f),
                         topLeft = tl,
                         size = zSize,
                         style = Stroke(width = strokeW, pathEffect = dashEffect)
@@ -716,7 +718,7 @@ internal fun BuilderCanvasOverlay(
             // Active magnetic snap guides
             if (guideX != null) {
                 drawLine(
-                    color = AetherColors.Accent.copy(alpha = 0.85f),
+                    color = palette.Accent.copy(alpha = 0.85f),
                     start = toPx(guideX, 0f),
                     end = toPx(guideX, vh),
                     strokeWidth = 1.dp.toPx()
@@ -724,7 +726,7 @@ internal fun BuilderCanvasOverlay(
             }
             if (guideY != null) {
                 drawLine(
-                    color = AetherColors.Accent.copy(alpha = 0.85f),
+                    color = palette.Accent.copy(alpha = 0.85f),
                     start = toPx(0f, guideY),
                     end = toPx(vw, guideY),
                     strokeWidth = 1.dp.toPx()
@@ -752,7 +754,7 @@ internal fun BuilderCanvasOverlay(
                         val lockDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                         drawPath(
                             path = boxPath,
-                            color = AetherColors.LabelTertiary.copy(alpha = 0.85f),
+                            color = palette.LabelTertiary.copy(alpha = 0.85f),
                             style = Stroke(width = 1.2.dp.toPx(), pathEffect = lockDash)
                         )
                     }
@@ -761,9 +763,9 @@ internal fun BuilderCanvasOverlay(
                         val isAllContent = targetGeom.target is TransformTarget.AllContent
                         val isMulti = targetGeom.target is TransformTarget.Multi
                         val strokeColor = if (isAllContent) {
-                            AetherColors.Accent.copy(alpha = 0.62f)
+                            palette.Accent.copy(alpha = 0.62f)
                         } else {
-                            AetherColors.Accent
+                            palette.Accent
                         }
                         val frameEffect = if (isAllContent || isMulti) {
                             PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
@@ -787,7 +789,7 @@ internal fun BuilderCanvasOverlay(
                             )
                             val knobRadius = if (isAllContent) 4.8.dp.toPx() else 5.5.dp.toPx()
                             drawCircle(
-                                color = AetherColors.OnAccent,
+                                color = palette.OnAccent,
                                 radius = knobRadius,
                                 center = knobPx
                             )
@@ -808,7 +810,7 @@ internal fun BuilderCanvasOverlay(
                         val handleStroke = 1.6.dp.toPx()
                         listOf(tl, tr, bl, br).forEach { pt ->
                             drawCircle(
-                                color = AetherColors.OnAccent,
+                                color = palette.OnAccent,
                                 radius = handleRadius,
                                 center = pt
                             )

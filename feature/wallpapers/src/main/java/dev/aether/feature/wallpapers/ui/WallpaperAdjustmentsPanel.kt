@@ -1,20 +1,15 @@
 package dev.aether.feature.wallpapers.ui
 
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutVertically
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.awaitEachGesture
 import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.waitForUpOrCancellation
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -28,15 +23,18 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Visibility
+import androidx.compose.material3.FilledIconButton
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButtonDefaults
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
-import androidx.compose.material3.ripple
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -45,17 +43,15 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.onClick
 import androidx.compose.ui.semantics.role
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
-import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
-import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
-import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
-import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.wallpapers.model.WallpaperAdjustments
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -79,56 +75,71 @@ fun WallpaperAdjustmentsPanel(
     AnimatedVisibility(
         visible = visible,
         modifier = modifier,
-        enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
+        enter = fadeIn(AetherMotion.defaultEffectsSpring()) +
             slideInVertically(AetherMotion.offsetSpring()) { it / 2 },
-        exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
+        exit = fadeOut(AetherMotion.fastEffectsSpring()) +
             slideOutVertically(AetherMotion.offsetSpring()) { it / 2 }
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxWidth()
                 .navigationBarsPadding()
-                .padding(horizontal = 14.dp, vertical = 14.dp),
+                .padding(horizontal = 16.dp, vertical = 14.dp),
             shape = RoundedCornerShape(28.dp),
-            color = AetherColors.OverlayPanel,
-            border = BorderStroke(0.5.dp, AetherColors.Hairline),
-            shadowElevation = 16.dp
+            color = MaterialTheme.colorScheme.surfaceContainerHigh.copy(alpha = 0.96f),
+            tonalElevation = 2.dp,
+            shadowElevation = 6.dp
         ) {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 18.dp, vertical = 16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp)
+                    .padding(horizontal = 20.dp, vertical = 16.dp),
+                verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 Row(
                     modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.SpaceBetween
                 ) {
-                    Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                        BasicText(
-                            text = if (isComparingOriginal) "Original Preview" else "Adjustments",
-                            style = AetherTypography.NavTitle
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = if (isComparingOriginal) "Original preview" else "Adjustments",
+                            style = MaterialTheme.typography.titleLarge,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
-                        BasicText(
+                        Text(
                             text = "Tap any label to reset slider",
-                            style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(2.dp)
+                        horizontalArrangement = Arrangement.spacedBy(4.dp)
                     ) {
                         if (!adjustments.isDefault) {
+                            // Supports both press-and-hold and accessible TalkBack click toggle
                             Box(
                                 modifier = Modifier
                                     .heightIn(min = 48.dp)
+                                    .clip(CircleShape)
                                     .semantics(mergeDescendants = true) {
                                         role = Role.Button
-                                        contentDescription = "Hold to compare original"
+                                        contentDescription = if (isComparingOriginal) {
+                                            "Showing original. Activate to return to edited."
+                                        } else {
+                                            "Compare original"
+                                        }
+                                        onClick {
+                                            onCompareOriginalChange(!isComparingOriginal)
+                                            true
+                                        }
                                     }
-                                    .pointerInput(Unit) {
+                                    .pointerInput(isComparingOriginal) {
                                         awaitEachGesture {
                                             awaitFirstDown(requireUnconsumed = false)
                                             onCompareOriginalChange(true)
@@ -138,103 +149,68 @@ fun WallpaperAdjustmentsPanel(
                                     },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Box(
+                                Row(
                                     modifier = Modifier
                                         .clip(CircleShape)
                                         .background(
-                                            if (isComparingOriginal) AetherColors.Accent else AetherColors.SurfaceSecondary
+                                            if (isComparingOriginal) {
+                                                MaterialTheme.colorScheme.primary
+                                            } else {
+                                                MaterialTheme.colorScheme.surfaceContainerHighest
+                                            }
                                         )
-                                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                                        .padding(horizontal = 11.dp, vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
+                                        .padding(horizontal = 12.dp, vertical = 8.dp),
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
-                                    Row(
-                                        verticalAlignment = Alignment.CenterVertically,
-                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                    ) {
-                                        AetherIcon(
-                                            imageVector = Icons.Rounded.Visibility,
-                                            tint = if (isComparingOriginal) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                                            modifier = Modifier.size(13.dp)
-                                        )
-                                        BasicText(
-                                            text = "Hold",
-                                            style = AetherTypography.TabLabel.copy(
-                                                color = if (isComparingOriginal) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                                                fontWeight = FontWeight.Bold
-                                            )
-                                        )
-                                    }
-                                }
-                            }
-
-                            Box(
-                                modifier = Modifier
-                                    .heightIn(min = 48.dp)
-                                    .semantics(mergeDescendants = true) { role = Role.Button }
-                                    .tactileClick {
-                                        haptics.tick()
-                                        onResetAll()
-                                    },
-                                contentAlignment = Alignment.Center
-                            ) {
-                                Box(
-                                    modifier = Modifier
-                                        .clip(CircleShape)
-                                        .background(AetherColors.SurfaceSecondary)
-                                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                                        .padding(horizontal = 11.dp, vertical = 7.dp),
-                                    contentAlignment = Alignment.Center
-                                ) {
-                                    BasicText(
-                                        text = "Reset",
-                                        style = AetherTypography.TabLabel.copy(
-                                            color = AetherColors.Accent,
-                                            fontWeight = FontWeight.Bold
-                                        )
+                                    Icon(
+                                        imageVector = Icons.Rounded.Visibility,
+                                        contentDescription = null,
+                                        tint = if (isComparingOriginal) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        },
+                                        modifier = Modifier.size(15.dp)
+                                    )
+                                    Text(
+                                        text = "Hold",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = if (isComparingOriginal) {
+                                            MaterialTheme.colorScheme.onPrimary
+                                        } else {
+                                            MaterialTheme.colorScheme.onSurface
+                                        }
                                     )
                                 }
                             }
+
+                            TextButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onResetAll()
+                                },
+                                modifier = Modifier.heightIn(min = 48.dp)
+                            ) {
+                                Text(text = "Reset")
+                            }
                         }
 
-                        val doneInteraction = remember { MutableInteractionSource() }
-                        val donePressed by doneInteraction.collectIsPressedAsState()
-                        val doneCorner by animateDpAsState(
-                            targetValue = if (donePressed) 10.dp else 17.dp,
-                            animationSpec = AetherMotion.expressiveSpatialSpring(),
-                            label = "adjDoneCorner"
-                        )
-                        val doneShape = RoundedCornerShape(doneCorner)
-                        Box(
-                            modifier = Modifier
-                                .size(48.dp)
-                                .semantics(mergeDescendants = true) {
-                                    role = Role.Button
-                                    contentDescription = "Done"
-                                }
-                                .clickable(
-                                    interactionSource = doneInteraction,
-                                    indication = null,
-                                    role = Role.Button
-                                ) {
-                                    haptics.confirm()
-                                    onDone()
-                                },
-                            contentAlignment = Alignment.CenterEnd
+                        FilledIconButton(
+                            onClick = {
+                                haptics.confirm()
+                                onDone()
+                            },
+                            modifier = Modifier.size(48.dp),
+                            colors = IconButtonDefaults.filledIconButtonColors(
+                                containerColor = MaterialTheme.colorScheme.primary,
+                                contentColor = MaterialTheme.colorScheme.onPrimary
+                            )
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .size(34.dp)
-                                    .clip(doneShape)
-                                    .background(AetherColors.Accent),
-                                contentAlignment = Alignment.Center
-                            ) {
-                                AetherIcon(
-                                    imageVector = Icons.Rounded.Check,
-                                    tint = AetherColors.OnAccent,
-                                    modifier = Modifier.size(18.dp)
-                                )
-                            }
+                            Icon(
+                                imageVector = Icons.Rounded.Check,
+                                contentDescription = "Done"
+                            )
                         }
                     }
                 }
@@ -323,31 +299,44 @@ private fun AdjustmentSliderRow(
 
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(3.dp)
+        verticalArrangement = Arrangement.spacedBy(2.dp)
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .tactileClick(enabled = isModified) {
+                .heightIn(min = 36.dp)
+                .clip(RoundedCornerShape(8.dp))
+                .clickable(enabled = isModified) {
                     haptics.tick()
                     onResetSingle()
-                },
+                }
+                .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
             horizontalArrangement = Arrangement.SpaceBetween
         ) {
-            BasicText(
+            Text(
                 text = label,
-                style = AetherTypography.Caption.copy(
-                    color = if (isModified) AetherColors.LabelPrimary else AetherColors.LabelSecondary,
+                style = MaterialTheme.typography.labelLarge.copy(
                     fontWeight = if (isModified) FontWeight.Bold else FontWeight.Medium
-                )
+                ),
+                color = if (isModified) {
+                    MaterialTheme.colorScheme.onSurface
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
-            BasicText(
+            Text(
                 text = formattedValue,
-                style = AetherTypography.Mono.copy(
-                    color = if (isModified) AetherColors.Accent else AetherColors.LabelSecondary,
+                style = MaterialTheme.typography.bodySmall.copy(
+                    fontFamily = FontFamily.Monospace,
+                    fontFeatureSettings = "tnum",
                     fontWeight = if (isModified) FontWeight.SemiBold else FontWeight.Normal
-                )
+                ),
+                color = if (isModified) {
+                    MaterialTheme.colorScheme.primary
+                } else {
+                    MaterialTheme.colorScheme.onSurfaceVariant
+                }
             )
         }
 

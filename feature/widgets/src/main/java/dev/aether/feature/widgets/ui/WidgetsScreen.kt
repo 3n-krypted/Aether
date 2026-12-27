@@ -56,11 +56,22 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.material3.ripple
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.runtime.Composable
@@ -93,16 +104,17 @@ import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
+import dev.aether.core.designsystem.components.AetherDivider
 import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.CompactFrostedTopBar
-import dev.aether.core.designsystem.components.ConfirmBatchDeleteSheet
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.HeaderIconButton
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
-import dev.aether.core.designsystem.components.LargeHeaderTitle
+import dev.aether.core.designsystem.components.AetherLargeTopAppBar
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherTopBarIconButton
+import dev.aether.core.designsystem.components.ConfirmBatchDeleteDialog
+import dev.aether.core.designsystem.components.LocalAetherWindowMargin
 import dev.aether.core.designsystem.components.QuietEmptyState
 import dev.aether.core.designsystem.components.SelectionCheckBadge
 import dev.aether.core.designsystem.components.SelectionDeleteBar
@@ -139,10 +151,14 @@ private object WidgetCardPreviewCache {
     fun put(key: String, bmp: Bitmap) { cache.put(key, bmp) }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WidgetsScreen(
     repository: WidgetRepository,
     onSelectWidget: (WidgetBundleRecord) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    settingsNeedsAttention: Boolean = false,
+    bottomContentPadding: Dp = 0.dp,
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     importEvents: SharedFlow<Unit>? = null,
     filePickerBackend: AetherFilePickerBackend? = null,
@@ -245,7 +261,9 @@ fun WidgetsScreen(
 
     LaunchedEffect(Unit) {
         while (true) {
-            delay(15_000L)
+            val now = System.currentTimeMillis()
+            val waitMs = (60_000L - (now % 60_000L)).coerceIn(1_000L, 60_000L)
+            delay(waitMs)
             renderTick++
         }
     }
@@ -409,86 +427,106 @@ fun WidgetsScreen(
         }
     }
 
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
-    val collapsePx = with(LocalDensity.current) { 56.dp.toPx() }
-    val collapseProgress by remember {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex > 0) 1f
-            else (listState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f)
-        }
-    }
+    val windowMargin = LocalAetherWindowMargin.current
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyColumn(
-            state = listState,
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                bottom = if (selectionMode) 108.dp else 116.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            item(key = "header") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(top = 54.dp)
-                ) {
-                    LargeHeaderTitle(
-                        title = "Widgets",
-                        collapseProgress = { collapseProgress },
-                        horizontalPadding = 0.dp
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            containerColor = MaterialTheme.colorScheme.surface,
+            topBar = {
+                if (selectionMode) {
+                    val allSelected = bundles.isNotEmpty() && selectedIds.size == bundles.size
+                    SelectionTopBar(
+                        selectedCount = selectedIds.size,
+                        allSelected = allSelected,
+                        onToggleSelectAll = {
+                            selectedIds = if (allSelected) emptySet() else bundles.mapTo(mutableSetOf()) { it.id }
+                        },
+                        onDone = exitSelection
                     )
+                } else {
+                    AetherLargeTopAppBar(
+                        title = "Widgets",
+                        scrollBehavior = scrollBehavior
+                    ) {
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.Add,
+                            contentDescription = "Add widget",
+                            onClick = { showAddActionSheet = true }
+                        )
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "Widget settings",
+                            onClick = { showEngineSheet = true }
+                        )
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            showBadgeDot = settingsNeedsAttention,
+                            onClick = onOpenSettings
+                        )
+                    }
                 }
             }
-
+        ) { innerPadding ->
+        LazyColumn(
+            state = listState,
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding()),
+            contentPadding = PaddingValues(
+                start = windowMargin,
+                end = windowMargin,
+                top = 8.dp,
+                bottom = bottomContentPadding + if (selectionMode) 104.dp else 28.dp
+            ),
+            verticalArrangement = Arrangement.spacedBy(16.dp)
+        ) {
             if (!mediaAccessEnabled && (hasMusicWidgets || hasNotifWidgets) && !selectionMode) {
                 item(key = "media_access_banner") {
-                    Row(
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(AetherColors.SurfaceSecondary)
-                            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
-                            .tactileClick { showNotificationAccessSheet = true }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                            .clip(RoundedCornerShape(20.dp))
+                            .tactileClick { showNotificationAccessSheet = true },
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            BasicText(
-                                text = if (hasNotifWidgets) "Notification Access Needed" else "Now Playing Access Needed",
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            )
-                            BasicText(
-                                text = if (hasNotifWidgets) {
-                                    "Enable Notification Access for live media & notification tokens"
-                                } else {
-                                    "Enable Notification Access for Aether to show live songs & controls"
-                                },
-                                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
-                            )
-                        }
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(AetherColors.Accent)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            BasicText(
-                                text = "Enable",
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.OnAccent,
-                                    fontWeight = FontWeight.Bold
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (hasNotifWidgets) "Notification access needed" else "Now Playing access needed",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
                                 )
+                                Text(
+                                    text = if (hasNotifWidgets) {
+                                        "Enable Notification Access for live media & notification tokens"
+                                    } else {
+                                        "Enable Notification Access for live songs & controls"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            AetherButton(
+                                label = "Enable",
+                                style = AetherButtonStyle.FILLED,
+                                compact = true,
+                                onClick = { showNotificationAccessSheet = true }
                             )
                         }
                     }
@@ -497,54 +535,39 @@ fun WidgetsScreen(
 
             if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
                 item(key = "replace_widget_banner") {
-                    Row(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(AetherColors.SurfaceElevated)
-                            .border(1.dp, AetherColors.Accent.copy(alpha = 0.55f), RoundedCornerShape(22.dp))
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                    Surface(
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.primaryContainer
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            BasicText(
-                                text = "Choose ${replaceSlot.label} Widget",
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.Accent,
-                                    fontWeight = FontWeight.Bold
-                                )
-                            )
-                            BasicText(
-                                text = "Tap any widget below to place it on your home screen",
-                                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
-                            )
-                        }
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .heightIn(min = 48.dp)
-                                .semantics(mergeDescendants = true) { role = Role.Button }
-                                .tactileClick(onClick = onClearReplaceTarget),
-                            contentAlignment = Alignment.Center
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 12.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            Box(
-                                modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(AetherColors.SurfaceSecondary)
-                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
                             ) {
-                                BasicText(
-                                    text = "Cancel",
-                                    style = AetherTypography.Caption.copy(
-                                        color = AetherColors.LabelPrimary,
-                                        fontWeight = FontWeight.SemiBold
-                                    )
+                                Text(
+                                    text = "Choose ${replaceSlot.label} widget",
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer
+                                )
+                                Text(
+                                    text = "Tap any widget below to place it on your home screen",
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
                                 )
                             }
+                            AetherButton(
+                                label = "Cancel",
+                                style = AetherButtonStyle.OUTLINED,
+                                compact = true,
+                                onClick = onClearReplaceTarget
+                            )
                         }
                     }
                 }
@@ -554,12 +577,13 @@ fun WidgetsScreen(
                 item(key = "empty") {
                     Box(
                         modifier = Modifier
-                            .fillParentMaxHeight(0.68f)
+                            .fillParentMaxHeight(0.64f)
                             .fillParentMaxWidth()
                     ) {
                         QuietEmptyState(
                             icon = Icons.Rounded.GridView,
-                            title = "No Widgets",
+                            title = "No widgets",
+                            subtitle = "Create a custom widget or import .aether, .json, or .zip packs.",
                             onAction = { showAddActionSheet = true }
                         )
                     }
@@ -699,30 +723,6 @@ fun WidgetsScreen(
                 }
             }
         }
-
-        if (selectionMode) {
-            val allSelected = bundles.isNotEmpty() && selectedIds.size == bundles.size
-            SelectionTopBar(
-                selectedCount = selectedIds.size,
-                allSelected = allSelected,
-                onToggleSelectAll = {
-                    selectedIds = if (allSelected) emptySet() else bundles.mapTo(mutableSetOf()) { it.id }
-                },
-                onDone = exitSelection,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-        } else {
-            CompactFrostedTopBar(
-                title = "Widgets",
-                collapseProgress = { collapseProgress },
-                modifier = Modifier.align(Alignment.TopCenter)
-            ) {
-                HeaderIconButton(
-                    icon = Icons.Rounded.Tune,
-                    contentDescription = "Widget settings",
-                    onClick = { showEngineSheet = true }
-                )
-            }
         }
 
         AnimatedVisibility(
@@ -808,7 +808,7 @@ fun WidgetsScreen(
             lastMenuTarget = menuTarget
         }
         val displayMenuTarget = menuTarget ?: lastMenuTarget
-        IosModalSheet(
+        AetherModalSheet(
             visible = menuTarget != null,
             title = displayMenuTarget?.first.orEmpty(),
             onDismiss = { groupMenuTarget = null }
@@ -816,15 +816,16 @@ fun WidgetsScreen(
             if (displayMenuTarget != null) {
                 val (gName, gItems) = displayMenuTarget
                 val countLabel = if (gItems.size == 1) "1 widget" else "${gItems.size} widgets"
-                BasicText(
+                Text(
                     text = countLabel,
-                    style = AetherTypography.Caption,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
                 Spacer(modifier = Modifier.height(14.dp))
-                IosGroupedSection {
-                    IosActionRow(
-                        label = "Export Group as .zip",
+                AetherSection {
+                    AetherActionRow(
+                        label = "Export group as .zip",
                         labelColor = AetherColors.Accent,
                         trailingText = "Downloads",
                         onClick = {
@@ -839,20 +840,18 @@ fun WidgetsScreen(
                             }
                         }
                     )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = "Rename Group",
-                        labelColor = AetherColors.LabelPrimary,
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = "Rename group",
                         onClick = {
                             groupMenuTarget = null
                             renameGroupDraft = gName
                             renameGroupTarget = gName
                         }
                     )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = "Select All in Group",
-                        labelColor = AetherColors.LabelPrimary,
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = "Select all in group",
                         onClick = {
                             groupMenuTarget = null
                             selectionMode = true
@@ -869,9 +868,9 @@ fun WidgetsScreen(
             lastRenameGroup = activeRenameGroup
         }
         val displayRenameGroup = activeRenameGroup ?: lastRenameGroup
-        IosModalSheet(
+        AetherModalSheet(
             visible = activeRenameGroup != null,
-            title = "Rename Group",
+            title = "Rename group",
             onDismiss = { renameGroupTarget = null }
         ) {
             if (displayRenameGroup != null) {
@@ -889,34 +888,24 @@ fun WidgetsScreen(
                         }
                     }
                 }
-                Box(
+                OutlinedTextField(
+                    value = renameGroupDraft,
+                    onValueChange = { renameGroupDraft = it.take(48) },
+                    label = { Text("Group name") },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
+                    keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+                    keyboardActions = KeyboardActions(onDone = { submitRename() }),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .clip(RoundedCornerShape(16.dp))
-                        .background(AetherColors.SurfaceElevated)
-                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
-                        .padding(horizontal = 14.dp, vertical = 12.dp)
-                ) {
-                    BasicTextField(
-                        value = renameGroupDraft,
-                        onValueChange = { renameGroupDraft = it.take(48) },
-                        singleLine = true,
-                        cursorBrush = SolidColor(AetherColors.Accent),
-                        textStyle = AetherTypography.BodyMedium.copy(color = AetherColors.LabelPrimary),
-                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
-                        keyboardActions = KeyboardActions(onDone = { submitRename() }),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                }
-                Spacer(modifier = Modifier.height(14.dp))
-                IosPillButton(
-                    label = "Save Name",
-                    containerColor = AetherColors.Accent,
-                    contentColor = AetherColors.OnAccent,
+                        .heightIn(min = 52.dp)
+                )
+                Spacer(modifier = Modifier.height(16.dp))
+                AetherButton(
+                    label = "Save name",
+                    style = AetherButtonStyle.FILLED,
                     enabled = renameGroupDraft.trim().isNotEmpty(),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(46.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     onClick = submitRename
                 )
             }
@@ -925,11 +914,11 @@ fun WidgetsScreen(
         val pinnedDeleteCount = remember(selectedIds, config.instanceBindings) {
             config.instanceBindings.values.count { it in selectedIds }
         }
-        ConfirmBatchDeleteSheet(
+        ConfirmBatchDeleteDialog(
             visible = showDeleteConfirm,
             count = selectedIds.size,
-            singularLabel = "Widget",
-            pluralLabel = "Widgets",
+            singularLabel = "widget",
+            pluralLabel = "widgets",
             warningText = when {
                 pinnedDeleteCount == 1 -> "This widget is pinned on your home screen. It will show a \"Widget Removed\" card instead of switching to another widget."
                 pinnedDeleteCount > 1 -> "$pinnedDeleteCount pinned instances on your home screen will show a \"Widget Removed\" card instead of switching to another widget."
@@ -1072,7 +1061,7 @@ private fun WidgetLivePreviewCard(
         }
     }
 
-    val shape = RoundedCornerShape(26.dp)
+    val shape = RoundedCornerShape(20.dp)
     val reducedMotion = rememberReducedMotion()
     val pulseTransition = rememberInfiniteTransition(label = "widgetCardPlaceholder")
     val placeholderAlpha by pulseTransition.animateFloat(
@@ -1091,31 +1080,34 @@ private fun WidgetLivePreviewCard(
         else -> recommendedSlot.label
     }
 
-    Box(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(AetherColors.SurfaceElevated)
-            .border(
-                width = if (isSelected) 2.dp else 0.5.dp,
-                color = if (isSelected) AetherColors.Accent else AetherColors.Hairline,
-                shape = shape
+            .then(
+                if (isSelected) {
+                    Modifier.border(width = 2.5.dp, color = MaterialTheme.colorScheme.primary, shape = shape)
+                } else {
+                    Modifier
+                }
             )
             .semantics(mergeDescendants = true) { role = Role.Button }
-            .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick)
+            .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainerLow
     ) {
+    Box(modifier = Modifier.fillMaxWidth()) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
+                .padding(horizontal = 16.dp, vertical = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratio)
-                    .clip(RoundedCornerShape(18.dp))
-                    .background(AetherColors.SurfaceLowest),
+                    .padding(horizontal = 2.dp, vertical = 2.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = renderedBitmap
@@ -1133,7 +1125,7 @@ private fun WidgetLivePreviewCard(
                         modifier = Modifier
                             .fillMaxSize()
                             .graphicsLayer { alpha = if (reducedMotion) 0.45f else placeholderAlpha }
-                            .background(AetherColors.SurfaceSecondary)
+                            .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     )
                 }
             }
@@ -1141,7 +1133,7 @@ private fun WidgetLivePreviewCard(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 2.dp),
+                    .padding(horizontal = 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(12.dp)
             ) {
@@ -1149,92 +1141,41 @@ private fun WidgetLivePreviewCard(
                     modifier = Modifier.weight(1f),
                     verticalArrangement = Arrangement.spacedBy(2.dp)
                 ) {
-                    BasicText(
+                    Text(
                         text = bundle.name,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.BodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                        style = MaterialTheme.typography.titleMedium,
+                        color = MaterialTheme.colorScheme.onSurface
                     )
-                    BasicText(
+                    Text(
                         text = subtitle,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.Caption.copy(
-                            color = if (isPinned) {
-                                AetherColors.LabelPrimary.copy(alpha = 0.72f)
-                            } else {
-                                AetherColors.LabelSecondary
-                            },
-                            fontFeatureSettings = "tnum"
-                        )
+                        style = MaterialTheme.typography.bodySmall.copy(fontFeatureSettings = "tnum"),
+                        color = if (isPinned) {
+                            MaterialTheme.colorScheme.primary
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
                     )
                 }
 
                 if (!selectionMode) {
                     val useSolidAccent = isReplaceMode || !isPinned
-                    val pinInteraction = remember { MutableInteractionSource() }
-                    val pinPressed by pinInteraction.collectIsPressedAsState()
-                    val pinCorner by animateDpAsState(
-                        targetValue = if (pinPressed && !isPinning) 10.dp else 18.dp,
-                        animationSpec = AetherMotion.expressiveSpatialSpring(),
-                        label = "pinBtnCorner"
-                    )
-                    val pinShape = RoundedCornerShape(pinCorner)
-                    val pinBg = when {
-                        isPinning -> AetherColors.SurfaceSecondary
-                        useSolidAccent -> AetherColors.Accent
-                        else -> AetherColors.SurfaceSecondary
-                    }
-                    val pinContentColor = when {
-                        isPinning -> AetherColors.LabelSecondary
-                        useSolidAccent -> AetherColors.OnAccent
-                        else -> AetherColors.LabelPrimary
-                    }
                     val pinLabel = when {
                         isReplaceMode -> "Place"
                         isPinning -> "Pinning…"
                         isPinned -> "Pin +"
                         else -> "Pin"
                     }
-
-                    Box(
-                        modifier = Modifier
-                            .heightIn(min = 48.dp)
-                            .semantics(mergeDescendants = true) { role = Role.Button }
-                            .clickable(
-                                interactionSource = pinInteraction,
-                                indication = null,
-                                enabled = !isPinning,
-                                role = Role.Button,
-                                onClick = { onPin(recommendedSlot) }
-                            ),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(
-                            modifier = Modifier
-                                .clip(pinShape)
-                                .background(pinBg)
-                                .then(
-                                    if (!useSolidAccent && !isPinning) {
-                                        Modifier.border(0.5.dp, AetherColors.Hairline, pinShape)
-                                    } else {
-                                        Modifier
-                                    }
-                                )
-                                .padding(horizontal = 16.dp, vertical = 8.dp),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            BasicText(
-                                text = pinLabel,
-                                maxLines = 1,
-                                overflow = TextOverflow.Ellipsis,
-                                style = AetherTypography.Caption.copy(
-                                    fontWeight = FontWeight.Bold,
-                                    color = pinContentColor
-                                )
-                            )
-                        }
-                    }
+                    AetherButton(
+                        label = pinLabel,
+                        style = if (useSolidAccent) AetherButtonStyle.FILLED else AetherButtonStyle.TONAL,
+                        compact = true,
+                        enabled = !isPinning,
+                        onClick = { onPin(recommendedSlot) }
+                    )
                 }
             }
         }
@@ -1255,6 +1196,7 @@ private fun WidgetLivePreviewCard(
                     .padding(12.dp)
             )
         }
+    }
     }
 }
 
@@ -1288,25 +1230,33 @@ private fun WidgetGroupHeaderRow(
         }
     }
 
-    Row(
+    val shape = RoundedCornerShape(20.dp)
+    Surface(
         modifier = modifier
             .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(AetherColors.SurfaceSecondary)
-            .border(
-                width = 0.5.dp,
-                color = if (selectionMode && allSelected) AetherColors.Accent.copy(alpha = 0.55f) else AetherColors.Hairline,
-                shape = RoundedCornerShape(22.dp)
+            .clip(shape)
+            .then(
+                if (selectionMode && allSelected) {
+                    Modifier.border(width = 1.5.dp, color = MaterialTheme.colorScheme.primary, shape = shape)
+                } else {
+                    Modifier
+                }
             )
             .semantics(mergeDescendants = true) { role = Role.Button }
             .tactileCombinedClick(
                 onClick = onToggleExpand,
                 onLongClick = onLongPressHeader
-            )
-            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(4.dp)
+            ),
+        shape = shape,
+        color = MaterialTheme.colorScheme.surfaceContainer
     ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(4.dp)
+        ) {
         Column(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
@@ -1392,6 +1342,7 @@ private fun WidgetGroupHeaderRow(
                     .size(22.dp)
                     .graphicsLayer { rotationZ = chevronRotation }
             )
+        }
         }
     }
 }

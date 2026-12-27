@@ -12,17 +12,21 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
 import androidx.core.content.IntentCompat
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.aether.app.ui.AetherRoot
 import dev.aether.app.ui.importBundledThemeWidgetsBanner
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.theme.AetherAppearanceConfig
 import dev.aether.core.designsystem.theme.AetherTheme
+import dev.aether.core.designsystem.theme.resolveAetherIsDark
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
@@ -32,6 +36,7 @@ class MainActivity : ComponentActivity() {
     private var routeRequestSeq by mutableLongStateOf(0L)
     private var routeTargetTab by mutableIntStateOf(0)
     private var revealSystemWallpaper by mutableStateOf(false)
+    private var currentIsDark by mutableStateOf(true)
     private var externalBannerSeq by mutableLongStateOf(0L)
     private var externalBannerMessage by mutableStateOf("")
     private var externalBannerTone by mutableStateOf(AetherBannerTone.INFO)
@@ -39,13 +44,9 @@ class MainActivity : ComponentActivity() {
     private var replaceSlotName by mutableStateOf<String?>(null)
 
     override fun onCreate(savedInstanceState: Bundle?) {
-        enableEdgeToEdge(
-            statusBarStyle = SystemBarStyle.dark(Color.TRANSPARENT),
-            navigationBarStyle = SystemBarStyle.dark(Color.TRANSPARENT)
-        )
+        enableEdgeToEdge()
         super.onCreate(savedInstanceState)
         window.setFormat(PixelFormat.TRANSLUCENT)
-        window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
 
         if (savedInstanceState == null) {
             requestNotificationPermissionIfNeeded()
@@ -55,9 +56,43 @@ class MainActivity : ComponentActivity() {
         val container = (application as AetherApplication).container
 
         setContent {
-            AetherTheme(transparentCanvas = revealSystemWallpaper) {
+            val appearance by container.appearanceStore.appearance.collectAsStateWithLifecycle(
+                initialValue = AetherAppearanceConfig()
+            )
+            val isDark = resolveAetherIsDark(appearance.themeMode)
+
+            DisposableEffect(isDark) {
+                currentIsDark = isDark
+                enableEdgeToEdge(
+                    statusBarStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    },
+                    navigationBarStyle = if (isDark) {
+                        SystemBarStyle.dark(Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                    }
+                )
+                applySystemWallpaperWindow(revealSystemWallpaper, isDark)
+                onDispose {}
+            }
+
+            AetherTheme(
+                themeMode = appearance.themeMode,
+                colorSource = appearance.colorSource,
+                transparentCanvas = revealSystemWallpaper
+            ) {
                 AetherRoot(
                     container = container,
+                    appearance = appearance,
+                    onThemeModeChange = { mode ->
+                        lifecycleScope.launch { container.appearanceStore.setThemeMode(mode) }
+                    },
+                    onColorSourceChange = { source ->
+                        lifecycleScope.launch { container.appearanceStore.setColorSource(source) }
+                    },
                     routeRequestSeq = routeRequestSeq,
                     routeTargetTab = routeTargetTab,
                     externalBannerSeq = externalBannerSeq,
@@ -72,7 +107,7 @@ class MainActivity : ComponentActivity() {
                     onRevealSystemWallpaperChange = { show ->
                         if (revealSystemWallpaper != show) {
                             revealSystemWallpaper = show
-                            applySystemWallpaperWindow(show)
+                            applySystemWallpaperWindow(show, currentIsDark)
                         }
                     }
                 )
@@ -96,13 +131,14 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applySystemWallpaperWindow(reveal: Boolean) {
+    private fun applySystemWallpaperWindow(reveal: Boolean, isDark: Boolean) {
         if (reveal) {
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-            window.setBackgroundDrawable(ColorDrawable(Color.BLACK))
+            val surfaceHex = if (isDark) 0xFF111114.toInt() else 0xFFFAF9F6.toInt()
+            window.setBackgroundDrawable(ColorDrawable(surfaceHex))
         }
         window.decorView.invalidate()
     }

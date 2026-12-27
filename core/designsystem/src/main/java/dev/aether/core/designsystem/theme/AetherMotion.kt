@@ -4,16 +4,22 @@ import android.provider.Settings
 import androidx.compose.animation.core.FastOutSlowInEasing
 import androidx.compose.animation.core.Spring
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.animation.core.spring
 import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.foundation.Indication
+import androidx.compose.foundation.LocalIndication
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.combinedClickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -21,37 +27,62 @@ import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.unit.IntOffset
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
 
 object AetherMotion {
-    fun <T> expressiveSpatialSpring() = spring<T>(
-        dampingRatio = 0.66f,
-        stiffness = 460f
+    // M3 Expressive spatial & effects physics tokens
+    fun <T> fastSpatialSpring() = spring<T>(
+        dampingRatio = 0.6f,
+        stiffness = 800f
     )
 
-    fun <T> expressiveEffectsSpring() = spring<T>(
-        dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 620f
+    fun <T> defaultSpatialSpring() = spring<T>(
+        dampingRatio = 0.8f,
+        stiffness = 380f
     )
+
+    fun <T> slowSpatialSpring() = spring<T>(
+        dampingRatio = 0.8f,
+        stiffness = 200f
+    )
+
+    fun <T> fastEffectsSpring() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 3800f
+    )
+
+    fun <T> defaultEffectsSpring() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 1600f
+    )
+
+    fun <T> slowEffectsSpring() = spring<T>(
+        dampingRatio = Spring.DampingRatioNoBouncy,
+        stiffness = 800f
+    )
+
+    // Semantic aliases preserved across screens & studios
+    fun <T> expressiveSpatialSpring() = fastSpatialSpring<T>()
+
+    fun <T> expressiveEffectsSpring() = defaultEffectsSpring<T>()
 
     fun <T> standardSpring() = spring<T>(
-        dampingRatio = 0.78f,
-        stiffness = 480f
+        dampingRatio = 0.9f,
+        stiffness = 700f
     )
 
     fun <T> snappySpring() = spring<T>(
-        dampingRatio = 0.68f,
-        stiffness = 520f
+        dampingRatio = 0.9f,
+        stiffness = 1400f
     )
 
-    fun offsetSpring() = spring<IntOffset>(
-        dampingRatio = 0.74f,
-        stiffness = 420f
-    )
+    fun offsetSpring() = defaultSpatialSpring<IntOffset>()
 
-    // No overshoot: used for tab indicators so they settle exactly once
     fun <T> pillSpring() = spring<T>(
         dampingRatio = Spring.DampingRatioNoBouncy,
-        stiffness = 500f
+        stiffness = 700f
     )
 
     fun tabSlide() = tween<IntOffset>(
@@ -59,10 +90,7 @@ object AetherMotion {
         easing = FastOutSlowInEasing
     )
 
-    fun tabScaleSpring() = spring<Float>(
-        dampingRatio = 0.65f,
-        stiffness = 480f
-    )
+    fun tabScaleSpring() = defaultSpatialSpring<Float>()
 
     fun tabFadeIn() = tween<Float>(
         durationMillis = 180,
@@ -78,28 +106,45 @@ object AetherMotion {
 @Composable
 fun rememberReducedMotion(): Boolean {
     val context = LocalContext.current
-    return remember(context) {
-        runCatching {
-            Settings.Global.getFloat(
-                context.contentResolver,
-                Settings.Global.ANIMATOR_DURATION_SCALE,
-                1f
-            ) == 0f
-        }.getOrDefault(false)
+    val lifecycleOwner = LocalLifecycleOwner.current
+
+    fun readReduced(): Boolean = runCatching {
+        Settings.Global.getFloat(
+            context.contentResolver,
+            Settings.Global.ANIMATOR_DURATION_SCALE,
+            1f
+        ) == 0f
+    }.getOrDefault(false)
+
+    var reduced by remember(context) { mutableStateOf(readReduced()) }
+
+    DisposableEffect(lifecycleOwner, context) {
+        val observer = LifecycleEventObserver { _, event ->
+            if (event == Lifecycle.Event.ON_RESUME) {
+                reduced = readReduced()
+            }
+        }
+        lifecycleOwner.lifecycle.addObserver(observer)
+        onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
+
+    return reduced
 }
 
 fun Modifier.tactileClick(
     enabled: Boolean = true,
-    pressedScale: Float = 0.96f,
+    pressedScale: Float = 0.97f,
+    indication: Indication? = null,
+    useDefaultIndication: Boolean = true,
     onClick: () -> Unit
 ): Modifier = composed {
     val reducedMotion = rememberReducedMotion()
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
+    val resolvedIndication = indication ?: if (useDefaultIndication) LocalIndication.current else null
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled && !reducedMotion) pressedScale else 1f,
-        animationSpec = AetherMotion.expressiveSpatialSpring(),
+        animationSpec = if (reducedMotion) snap() else AetherMotion.fastSpatialSpring(),
         label = "tactileScale"
     )
     this
@@ -109,7 +154,7 @@ fun Modifier.tactileClick(
         }
         .clickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = resolvedIndication,
             enabled = enabled,
             onClick = onClick
         )
@@ -118,7 +163,9 @@ fun Modifier.tactileClick(
 @OptIn(ExperimentalFoundationApi::class)
 fun Modifier.tactileCombinedClick(
     enabled: Boolean = true,
-    pressedScale: Float = 0.96f,
+    pressedScale: Float = 0.97f,
+    indication: Indication? = null,
+    useDefaultIndication: Boolean = true,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -126,9 +173,10 @@ fun Modifier.tactileCombinedClick(
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val haptic = LocalHapticFeedback.current
+    val resolvedIndication = indication ?: if (useDefaultIndication) LocalIndication.current else null
     val scale by animateFloatAsState(
         targetValue = if (pressed && enabled && !reducedMotion) pressedScale else 1f,
-        animationSpec = AetherMotion.expressiveSpatialSpring(),
+        animationSpec = if (reducedMotion) snap() else AetherMotion.fastSpatialSpring(),
         label = "tactileCombinedScale"
     )
     this
@@ -138,7 +186,7 @@ fun Modifier.tactileCombinedClick(
         }
         .combinedClickable(
             interactionSource = interactionSource,
-            indication = null,
+            indication = resolvedIndication,
             enabled = enabled,
             onLongClick = onLongClick?.let { handler ->
                 {

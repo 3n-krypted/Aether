@@ -51,8 +51,8 @@ import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherFilePickerBackend
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.AetherPickerFileItem
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherButton
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
@@ -220,7 +220,7 @@ internal fun WidgetFontLibrarySheet(
         }
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = "Import Font",
         onDismiss = { if (!isBusy) onDismiss() }
@@ -244,8 +244,8 @@ internal fun WidgetFontLibrarySheet(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(36.dp)
-                            .clip(RoundedCornerShape(11.dp))
+                            .heightIn(min = 48.dp)
+                            .clip(RoundedCornerShape(12.dp))
                             .background(if (selected) AetherColors.Accent else Color.Transparent)
                             .tactileClick(enabled = !isBusy, pressedScale = 0.96f) {
                                 if (!selected) {
@@ -539,7 +539,7 @@ internal fun WidgetFontLibrarySheet(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
+                                .heightIn(min = 44.dp)
                                 .clip(RoundedCornerShape(12.dp))
                                 .background(if (active) AetherColors.Accent else AetherColors.SurfaceSecondary)
                                 .border(
@@ -651,7 +651,7 @@ internal fun WidgetFontLibrarySheet(
                     }
                 }
 
-                IosPillButton(
+                AetherButton(
                     label = "Browse System Picker",
                     enabled = !isBusy,
                     containerColor = AetherColors.SurfaceSecondary,
@@ -678,7 +678,7 @@ private fun FontSearchBar(
     Row(
         modifier = Modifier
             .fillMaxWidth()
-            .height(44.dp)
+            .heightIn(min = 52.dp)
             .clip(RoundedCornerShape(15.dp))
             .background(AetherColors.SurfaceSecondary)
             .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(15.dp))

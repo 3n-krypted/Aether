@@ -24,6 +24,7 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
@@ -33,6 +34,9 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.foundation.verticalScroll
@@ -56,13 +60,14 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
-import dev.aether.core.designsystem.components.IosToggleRow
-import dev.aether.core.designsystem.components.IosValueRow
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherToggleRow
+import dev.aether.core.designsystem.components.AetherValueRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -148,19 +153,36 @@ internal fun ThemePreviewStrip(
 
     if (uniquePaths.isEmpty()) return
 
-    Row(
-        modifier = modifier
-            .fillMaxWidth()
-            .horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
-    ) {
-        uniquePaths.forEach { path ->
-            ThemePreviewThumb(
-                path = path,
-                width = itemWidth,
-                height = itemHeight,
-                cornerRadius = cornerRadius
-            )
+    if (uniquePaths.size <= 3) {
+        Row(
+            modifier = modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            uniquePaths.forEach { path ->
+                ThemePreviewThumb(
+                    path = path,
+                    width = null,
+                    height = if (uniquePaths.size == 2) 256.dp else itemHeight,
+                    cornerRadius = cornerRadius,
+                    modifier = Modifier.weight(1f)
+                )
+            }
+        }
+    } else {
+        Row(
+            modifier = modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            uniquePaths.forEach { path ->
+                ThemePreviewThumb(
+                    path = path,
+                    width = itemWidth,
+                    height = itemHeight,
+                    cornerRadius = cornerRadius
+                )
+            }
         }
     }
 }
@@ -168,9 +190,10 @@ internal fun ThemePreviewStrip(
 @Composable
 private fun ThemePreviewThumb(
     path: String,
-    width: Dp,
+    width: Dp?,
     height: Dp,
-    cornerRadius: Dp
+    cornerRadius: Dp,
+    modifier: Modifier = Modifier
 ) {
     val cached = remember(path) { ThemePreviewBitmapCache.get(path) }
     var bitmap by remember(path) { mutableStateOf(cached) }
@@ -187,13 +210,16 @@ private fun ThemePreviewThumb(
     }
 
     val shape = RoundedCornerShape(cornerRadius)
+    val sizedModifier = if (width != null) {
+        modifier.width(width).height(height)
+    } else {
+        modifier.height(height)
+    }
     Box(
-        modifier = Modifier
-            .width(width)
-            .height(height)
+        modifier = sizedModifier
             .clip(shape)
-            .background(AetherColors.SurfaceLowest)
-            .border(0.5.dp, AetherColors.Hairline, shape)
+            .background(MaterialTheme.colorScheme.surfaceContainerLowest)
+            .border(0.75.dp, MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.7f), shape)
     ) {
         val bmp = bitmap
         if (bmp != null && !bmp.isRecycled) {
@@ -201,6 +227,7 @@ private fun ThemePreviewThumb(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
+                alignment = Alignment.TopCenter,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer { this.alpha = alpha }
@@ -240,7 +267,7 @@ fun ThemeDetailSheet(
         hasBundledWidgets = detected
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = theme != null,
         title = displayTheme?.title.orEmpty(),
         onDismiss = onDismiss
@@ -255,49 +282,45 @@ fun ThemeDetailSheet(
             }.joinToString(" · ")
 
             if (metaSummary.isNotBlank()) {
-                BasicText(
+                Text(
                     text = metaSummary,
-                    style = AetherTypography.Caption,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
                 Spacer(modifier = Modifier.height(16.dp))
             }
 
-            IosPillButton(
-                label = if (isBusy) "Applying Theme…" else "Apply Theme",
-                containerColor = AetherColors.Accent,
-                contentColor = AetherColors.OnAccent,
+            AetherButton(
+                label = if (isBusy) "Applying theme…" else "Apply theme",
+                style = AetherButtonStyle.FILLED,
                 enabled = !isBusy,
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(48.dp),
+                modifier = Modifier.fillMaxWidth(),
                 onClick = onStage
             )
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            IosGroupedSection {
-                IosActionRow(
+            AetherSection {
+                AetherActionRow(
                     label = "Edit in MTZ Studio",
-                    labelColor = AetherColors.LabelPrimary,
                     showChevron = true,
                     enabled = !isBusy,
                     onClick = onEditInStudio
                 )
                 if (hasBundledWidgets && onRestoreWidgets != null) {
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = "Restore Bundled Widgets",
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = "Restore bundled widgets",
                         labelColor = AetherColors.Accent,
                         trailingText = "Missing only",
                         enabled = !isBusy,
                         onClick = onRestoreWidgets
                     )
                 }
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Download .mtz",
-                    labelColor = AetherColors.LabelPrimary,
                     trailingText = "Downloads",
                     enabled = !isBusy,
                     onClick = onDownloadMtz
@@ -306,8 +329,8 @@ fun ThemeDetailSheet(
 
             Spacer(modifier = Modifier.height(14.dp))
 
-            IosGroupedSection {
-                IosActionRow(
+            AetherSection {
+                AetherActionRow(
                     label = "Delete",
                     labelColor = AetherColors.Red,
                     enabled = !isBusy,
@@ -347,12 +370,6 @@ fun ThemeConsoleSheet(
     isGuardToggling: Boolean,
     consoleEntries: List<ConsoleEntry>,
     isBusy: Boolean,
-    shizukuStatusLabel: String = "Inactive",
-    onOpenShizuku: () -> Unit = {},
-    updateStatusLabel: String = "",
-    hasAvailableUpdate: Boolean = false,
-    isCheckingUpdates: Boolean = false,
-    onCheckForUpdates: () -> Unit = {},
     onToggleGuard: (Boolean) -> Unit,
     onOpenGuardSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
@@ -379,9 +396,9 @@ fun ThemeConsoleSheet(
         }
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
-        title = "Themes & Guard",
+        title = "Guard & staging",
         onDismiss = onDismiss
     ) {
         val scrollState = rememberScrollState()
@@ -392,37 +409,7 @@ fun ThemeConsoleSheet(
                     .verticalScroll(scrollState)
                     .padding(bottom = 6.dp)
             ) {
-                IosGroupedSection {
-                    IosActionRow(
-                        label = "Shizuku",
-                        labelColor = AetherColors.LabelPrimary,
-                        trailingText = shizukuStatusLabel,
-                        trailingDotColor = if (shizukuStatusLabel.equals("Connected", ignoreCase = true)) {
-                            AetherColors.Green
-                        } else {
-                            null
-                        },
-                        showChevron = true,
-                        onClick = onOpenShizuku
-                    )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = when {
-                            isCheckingUpdates -> "Checking for Updates…"
-                            hasAvailableUpdate -> "Update Available"
-                            else -> "Check for Updates"
-                        },
-                        labelColor = if (hasAvailableUpdate) AetherColors.Accent else AetherColors.LabelPrimary,
-                        trailingText = updateStatusLabel.ifBlank { null },
-                        showChevron = !isCheckingUpdates,
-                        enabled = !isCheckingUpdates,
-                        onClick = onCheckForUpdates
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                IosGroupedSection(title = "Theme Guard") {
+                AetherSection(title = "Theme Guard") {
                     val guardStatusText = when {
                         guardState.isActive -> "Active"
                         guardState.isPausedBySystem -> "Paused by OS"
@@ -433,26 +420,24 @@ fun ThemeConsoleSheet(
                         guardState.isPausedBySystem -> AetherColors.Orange
                         else -> AetherColors.Red
                     }
-                    IosToggleRow(
+                    AetherToggleRow(
                         label = if (isGuardToggling) "Theme Guard…" else "Theme Guard",
                         subtitle = guardStatusText,
-                        subtitleColor = if (guardState.isActive) AetherColors.Green else AetherColors.LabelSecondary,
+                        subtitleColor = if (guardState.isActive) AetherColors.Green else MaterialTheme.colorScheme.onSurfaceVariant,
                         statusDotColor = guardDotColor,
                         checked = guardState.isActive,
                         enabled = !isGuardToggling,
                         onCheckedChange = onToggleGuard
                     )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = "Notification Settings",
-                        labelColor = AetherColors.LabelPrimary,
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = "Notification settings",
                         showChevron = true,
                         onClick = onOpenGuardSettings
                     )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = "Background Autostart",
-                        labelColor = AetherColors.LabelPrimary,
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = "Background autostart",
                         showChevron = true,
                         onClick = onOpenBatterySettings
                     )
@@ -460,9 +445,9 @@ fun ThemeConsoleSheet(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                IosGroupedSection(title = "MTZ Studio") {
-                    IosActionRow(
-                        label = "Create New Icon Pack (.mtz)",
+                AetherSection(title = "MTZ Studio") {
+                    AetherActionRow(
+                        label = "Create new icon pack (.mtz)",
                         labelColor = AetherColors.Accent,
                         showChevron = true,
                         onClick = onCreateNewIconPack
@@ -471,22 +456,21 @@ fun ThemeConsoleSheet(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                IosGroupedSection(title = "Staging") {
-                    IosToggleRow(
-                        label = "(Apply me) Clone",
+                AetherSection(title = "Staging") {
+                    AetherToggleRow(
+                        label = "(Apply me) clone",
                         checked = config.createApplyMeClone,
                         onCheckedChange = onCreateApplyMeCloneChange
                     )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = "Open Xiaomi Themes App",
-                        labelColor = AetherColors.LabelPrimary,
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = "Open Xiaomi Themes app",
                         showChevron = true,
                         onClick = onOpenThemeManager
                     )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
-                        label = if (isBusy) "Cleaning…" else "Clean Aether Themes",
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = if (isBusy) "Cleaning…" else "Clean Aether themes",
                         labelColor = AetherColors.Red,
                         enabled = !isBusy,
                         onClick = onCleanAetherThemes
@@ -495,16 +479,15 @@ fun ThemeConsoleSheet(
 
                 Spacer(modifier = Modifier.height(14.dp))
 
-                IosGroupedSection {
+                AetherSection {
                     val logSummary = when {
                         showConsoleLog -> "Hide"
                         consoleEntries.isEmpty() -> "Empty"
                         consoleEntries.size == 1 -> "1 entry"
                         else -> "${consoleEntries.size} entries"
                     }
-                    IosActionRow(
-                        label = "Console Log",
-                        labelColor = AetherColors.LabelPrimary,
+                    AetherActionRow(
+                        label = "Console log",
                         trailingText = logSummary,
                         showChevron = !showConsoleLog,
                         onClick = { showConsoleLog = !showConsoleLog }
@@ -528,13 +511,12 @@ fun ThemeConsoleSheet(
                                 modifier = Modifier
                                     .fillMaxWidth()
                                     .height(148.dp)
-                                    .clip(RoundedCornerShape(18.dp))
-                                    .background(AetherColors.SurfaceLowest)
-                                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                                    .clip(RoundedCornerShape(16.dp))
+                                    .background(MaterialTheme.colorScheme.surfaceContainerLowest)
                                     .padding(horizontal = 12.dp, vertical = 10.dp)
                             ) {
                                 if (consoleEntries.isEmpty()) {
-                                    BasicText(
+                                    Text(
                                         text = "No log entries yet.",
                                         style = AetherTypography.Mono.copy(color = AetherColors.LabelTertiary),
                                         modifier = Modifier.align(Alignment.Center)
@@ -548,10 +530,10 @@ fun ThemeConsoleSheet(
                                             val color = when (entry.level) {
                                                 ConsoleLevel.SUCCESS -> AetherColors.Green
                                                 ConsoleLevel.ERROR -> AetherColors.Red
-                                                ConsoleLevel.COMMAND -> AetherColors.LabelPrimary
-                                                ConsoleLevel.INFO -> AetherColors.LabelPrimary.copy(alpha = 0.78f)
+                                                ConsoleLevel.COMMAND -> MaterialTheme.colorScheme.onSurface
+                                                ConsoleLevel.INFO -> MaterialTheme.colorScheme.onSurfaceVariant
                                             }
-                                            BasicText(
+                                            Text(
                                                 text = entry.text,
                                                 style = AetherTypography.Mono.copy(color = color)
                                             )
@@ -564,18 +546,16 @@ fun ThemeConsoleSheet(
                                 modifier = Modifier.fillMaxWidth(),
                                 horizontalArrangement = Arrangement.spacedBy(8.dp)
                             ) {
-                                IosPillButton(
-                                    label = "Copy Log",
-                                    containerColor = AetherColors.SurfaceTertiary,
-                                    contentColor = AetherColors.LabelPrimary,
+                                AetherButton(
+                                    label = "Copy log",
+                                    style = AetherButtonStyle.TONAL,
                                     enabled = consoleEntries.isNotEmpty(),
                                     onClick = onCopyConsole,
                                     modifier = Modifier.weight(1f)
                                 )
-                                IosPillButton(
+                                AetherButton(
                                     label = "Clear",
-                                    containerColor = AetherColors.SurfaceTertiary,
-                                    contentColor = AetherColors.LabelSecondary,
+                                    style = AetherButtonStyle.OUTLINED,
                                     enabled = consoleEntries.isNotEmpty(),
                                     onClick = onClearConsole,
                                     modifier = Modifier.weight(1f)
@@ -593,7 +573,7 @@ fun ThemeConsoleSheet(
                         .height(22.dp)
                         .background(
                             Brush.verticalGradient(
-                                listOf(Color.Transparent, AetherColors.SurfaceElevated)
+                                listOf(Color.Transparent, MaterialTheme.colorScheme.surfaceContainerLow)
                             )
                         )
                 )
@@ -614,9 +594,9 @@ fun StoreThemesSheet(
     onImportTheme: (StoreThemeEntry) -> Unit,
     onDismiss: () -> Unit
 ) {
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
-        title = "Store Themes",
+        title = "Store themes",
         onDismiss = {
             if (extractingLocalId == null) onDismiss()
         }
@@ -631,92 +611,94 @@ fun StoreThemesSheet(
                         modifier = Modifier
                             .fillMaxWidth()
                             .clip(RoundedCornerShape(18.dp))
-                            .background(AetherColors.SurfaceSecondary)
-                            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
-                            .padding(horizontal = 16.dp, vertical = 20.dp),
+                            .background(MaterialTheme.colorScheme.surfaceContainer)
+                            .padding(horizontal = 16.dp, vertical = 24.dp),
                         contentAlignment = Alignment.Center
                     ) {
                         Column(
                             horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.spacedBy(4.dp)
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            BasicText(
-                                text = "Extracting Theme…",
-                                style = AetherTypography.BodyMedium.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
+                            CircularProgressIndicator(modifier = Modifier.size(32.dp), strokeWidth = 3.dp)
+                            Text(
+                                text = "Extracting theme…",
+                                style = MaterialTheme.typography.titleMedium,
+                                color = MaterialTheme.colorScheme.onSurface
                             )
-                            BasicText(
+                            Text(
                                 text = extractProgress.ifBlank { "Repacking unencrypted modules to .mtz…" },
-                                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                textAlign = TextAlign.Center
                             )
                         }
                     }
                 }
 
                 isScanning -> {
-                    Box(
+                    Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(vertical = 22.dp),
-                        contentAlignment = Alignment.Center
+                            .padding(vertical = 28.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
-                        BasicText(
+                        CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                        Text(
                             text = "Scanning Xiaomi Theme Store downloads…",
-                            style = AetherTypography.Caption.copy(
-                                color = AetherColors.LabelSecondary,
-                                textAlign = TextAlign.Center
-                            )
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            textAlign = TextAlign.Center
                         )
                     }
                 }
 
                 !errorMessage.isNullOrBlank() -> {
-                    BasicText(
+                    Text(
                         text = errorMessage,
-                        style = AetherTypography.Caption.copy(color = AetherColors.Red),
-                        modifier = Modifier.padding(vertical = 12.dp)
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.error,
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
-                    IosPillButton(
-                        label = "Retry Scan",
-                        containerColor = AetherColors.SurfaceTertiary,
-                        contentColor = AetherColors.LabelPrimary,
+                    AetherButton(
+                        label = "Retry scan",
+                        style = AetherButtonStyle.TONAL,
                         onClick = onRefresh,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
 
                 entries.isEmpty() -> {
-                    BasicText(
+                    Text(
                         text = "No downloaded Xiaomi Theme Store themes found. Download one from the Themes app first, then refresh.",
-                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
-                        modifier = Modifier.padding(vertical = 12.dp)
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.padding(vertical = 8.dp)
                     )
-                    IosPillButton(
+                    AetherButton(
                         label = "Refresh",
-                        containerColor = AetherColors.SurfaceTertiary,
-                        contentColor = AetherColors.LabelPrimary,
+                        style = AetherButtonStyle.TONAL,
                         onClick = onRefresh,
                         modifier = Modifier.fillMaxWidth()
                     )
                 }
 
                 else -> {
-                    BasicText(
-                        text = "Tap a theme to extract unencrypted modules into your Aether Library.",
-                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+                    Text(
+                        text = "Tap a theme to extract unencrypted modules into your Aether library.",
+                        style = MaterialTheme.typography.bodySmall,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
-                    IosGroupedSection {
+                    AetherSection {
                         LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
                             itemsIndexed(items = entries, key = { _, entry -> entry.localId }) { idx, entry ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
-                                        .heightIn(min = 54.dp)
+                                        .heightIn(min = 56.dp)
                                         .semantics(mergeDescendants = true) { role = Role.Button }
                                         .tactileClick(pressedScale = 0.98f) { onImportTheme(entry) }
-                                        .padding(horizontal = 16.dp, vertical = 13.dp),
+                                        .padding(horizontal = 16.dp, vertical = 12.dp),
                                     verticalAlignment = Alignment.CenterVertically,
                                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                                 ) {
@@ -724,49 +706,45 @@ fun StoreThemesSheet(
                                         modifier = Modifier.weight(1f),
                                         verticalArrangement = Arrangement.spacedBy(2.dp)
                                     ) {
-                                        BasicText(
+                                        Text(
                                             text = entry.title,
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            style = AetherTypography.BodyMedium.copy(
-                                                color = AetherColors.LabelPrimary,
-                                                fontWeight = FontWeight.SemiBold
-                                            )
+                                            style = MaterialTheme.typography.titleMedium,
+                                            color = MaterialTheme.colorScheme.onSurface
                                         )
                                         val sizeText = StoreThemeExtractor.formatSize(entry.totalSizeBytes)
-                                        BasicText(
+                                        Text(
                                             text = "${entry.author} · ${entry.modules.size} modules · $sizeText",
                                             maxLines = 1,
                                             overflow = TextOverflow.Ellipsis,
-                                            style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
+                                            style = MaterialTheme.typography.bodySmall,
+                                            color = MaterialTheme.colorScheme.onSurfaceVariant
                                         )
                                     }
                                     Box(
                                         modifier = Modifier
                                             .clip(CircleShape)
-                                            .background(AetherColors.Accent)
+                                            .background(MaterialTheme.colorScheme.primary)
                                             .padding(horizontal = 12.dp, vertical = 6.dp),
                                         contentAlignment = Alignment.Center
                                     ) {
-                                        BasicText(
+                                        Text(
                                             text = "Import",
-                                            style = AetherTypography.Caption.copy(
-                                                color = AetherColors.OnAccent,
-                                                fontWeight = FontWeight.Bold
-                                            )
+                                            style = MaterialTheme.typography.labelMedium.copy(fontWeight = FontWeight.Bold),
+                                            color = MaterialTheme.colorScheme.onPrimary
                                         )
                                     }
                                 }
                                 if (idx < entries.lastIndex) {
-                                    HairlineDivider(startIndent = true)
+                                    AetherDivider(startIndent = true)
                                 }
                             }
                         }
                     }
-                    IosPillButton(
-                        label = "Refresh List",
-                        containerColor = AetherColors.SurfaceTertiary,
-                        contentColor = AetherColors.LabelPrimary,
+                    AetherButton(
+                        label = "Refresh list",
+                        style = AetherButtonStyle.TONAL,
                         onClick = onRefresh,
                         modifier = Modifier.fillMaxWidth()
                     )

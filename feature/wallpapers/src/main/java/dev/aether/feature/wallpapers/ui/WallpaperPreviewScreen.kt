@@ -74,14 +74,16 @@ import androidx.media3.common.VideoSize
 import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
 import dev.aether.core.designsystem.components.AetherBannerTone
-import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
-import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
+import dev.aether.core.designsystem.components.ConfirmDestructiveDialog
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
-import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.wallpapers.data.WallpaperRepository
 import dev.aether.feature.wallpapers.model.ScaleMode
 import dev.aether.feature.wallpapers.model.WallpaperAdjustments
@@ -314,12 +316,10 @@ fun WallpaperPreviewScreen(
             enter = fadeIn(AetherMotion.standardSpring()),
             exit = fadeOut(AetherMotion.standardSpring())
         ) {
-            IosPillButton(
+            AetherButton(
                 label = if (isLaunchingPicker) "Opening…" else "Apply",
-                containerColor = AetherColors.Accent,
-                contentColor = AetherColors.OnAccent,
-                border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.16f)),
-                shadowElevation = 10.dp,
+                style = AetherButtonStyle.FILLED,
+                shadowElevation = 6.dp,
                 enabled = !isLaunchingPicker,
                 onClick = {
                     haptics.confirm()
@@ -413,11 +413,11 @@ fun WallpaperPreviewScreen(
             onDismiss = { showSettings = false }
         )
 
-        ConfirmDestructiveSheet(
+        ConfirmDestructiveDialog(
             visible = showDeleteConfirm,
             title = "Delete wallpaper?",
             message = "This will permanently remove the wallpaper from Aether.",
-            confirmLabel = "Delete Wallpaper",
+            confirmLabel = "Delete",
             onCancel = { showDeleteConfirm = false },
             onConfirm = {
                 showDeleteConfirm = false
@@ -620,63 +620,34 @@ private fun PreviewGlassCircleButton(
     showBadgeDot: Boolean = false,
     onClick: () -> Unit
 ) {
-    val interactionSource = remember { MutableInteractionSource() }
-    val pressed by interactionSource.collectIsPressedAsState()
-    val corner by animateDpAsState(
-        targetValue = if (pressed) 12.dp else 20.dp,
-        animationSpec = AetherMotion.expressiveSpatialSpring(),
-        label = "previewBtnCorner"
-    )
-    val scale by animateFloatAsState(
-        targetValue = if (pressed) 0.93f else 1f,
-        animationSpec = AetherMotion.expressiveSpatialSpring(),
-        label = "previewBtnScale"
-    )
-    val shape = RoundedCornerShape(corner)
-    val fg = if (active) AetherColors.OnAccent else AetherColors.LabelPrimary
+    val bgColor = if (active) MaterialTheme.colorScheme.primary else Color.Black.copy(alpha = 0.48f)
+    val fgColor = if (active) MaterialTheme.colorScheme.onPrimary else Color.White
 
-    Box(
-        modifier = Modifier
-            .size(48.dp)
-            .semantics(mergeDescendants = true) { role = Role.Button }
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                role = Role.Button,
-                onClick = onClick
-            ),
-        contentAlignment = Alignment.Center
+    IconButton(
+        onClick = onClick,
+        modifier = Modifier.size(48.dp)
     ) {
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .graphicsLayer {
-                    scaleX = scale
-                    scaleY = scale
-                }
-                .clip(shape)
-                .background(if (active) AetherColors.Accent else AetherColors.OverlayPill)
-                .border(
-                    width = 0.5.dp,
-                    color = if (active) Color.Transparent else AetherColors.Hairline,
-                    shape = shape
-                ),
+                .clip(CircleShape)
+                .background(bgColor),
             contentAlignment = Alignment.Center
         ) {
-            AetherIcon(
+            Icon(
                 imageVector = icon,
-                tint = fg,
+                tint = fgColor,
                 contentDescription = contentDescription,
-                modifier = Modifier.size(19.dp)
+                modifier = Modifier.size(20.dp)
             )
             if (showBadgeDot) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
                         .padding(top = 7.dp, end = 7.dp)
-                        .size(6.dp)
+                        .size(7.dp)
                         .clip(CircleShape)
-                        .background(AetherColors.Accent)
+                        .background(MaterialTheme.colorScheme.primary)
                 )
             }
         }

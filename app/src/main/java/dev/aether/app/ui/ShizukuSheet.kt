@@ -10,11 +10,11 @@ import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosValueRow
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherValueRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.shizuku.SelfSetupReport
 import dev.aether.core.shizuku.ShizukuBridge
@@ -32,7 +32,7 @@ fun ShizukuSheet(
     var runningSetup by remember { mutableStateOf(false) }
     var setupReport by remember { mutableStateOf<SelfSetupReport?>(null) }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = "Shizuku",
         onDismiss = onDismiss
@@ -46,18 +46,18 @@ fun ShizukuSheet(
         val statusDot = when (state) {
             is ShizukuState.Connected -> AetherColors.Green
             ShizukuState.Connecting, ShizukuState.Unauthorized -> AetherColors.Orange
-            ShizukuState.Unavailable -> AetherColors.LabelTertiary
+            ShizukuState.Unavailable -> AetherColors.Outline
         }
 
-        IosGroupedSection {
-            IosValueRow(
+        AetherSection {
+            AetherValueRow(
                 label = "Status",
                 value = statusText,
                 trailingDotColor = statusDot
             )
             if (state is ShizukuState.Connected) {
-                HairlineDivider(startIndent = true)
-                IosValueRow(
+                AetherDivider(startIndent = true)
+                AetherValueRow(
                     label = "UID",
                     value = state.uidLabel
                 )
@@ -66,23 +66,26 @@ fun ShizukuSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        IosGroupedSection {
+        AetherSection {
             when (state) {
                 ShizukuState.Unauthorized -> {
-                    IosActionRow(
-                        label = "Request Permission",
+                    AetherActionRow(
+                        label = "Request permission",
+                        labelColor = AetherColors.Accent,
                         onClick = { shizuku.requestPermission() }
                     )
                 }
                 ShizukuState.Unavailable, ShizukuState.Connecting -> {
-                    IosActionRow(
+                    AetherActionRow(
                         label = "Reconnect",
+                        labelColor = AetherColors.Accent,
                         onClick = { shizuku.refreshStatus(showToastOnCheck = true) }
                     )
                 }
                 is ShizukuState.Connected -> {
-                    IosActionRow(
-                        label = if (runningSetup) "Running…" else "Self-Setup",
+                    AetherActionRow(
+                        label = if (runningSetup) "Running…" else "Self-setup",
+                        labelColor = AetherColors.Accent,
                         enabled = !runningSetup,
                         onClick = {
                             scope.launch {
@@ -92,10 +95,9 @@ fun ShizukuSheet(
                             }
                         }
                     )
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
                         label = "Reconnect",
-                        labelColor = AetherColors.LabelPrimary,
                         onClick = { shizuku.bindUserService() }
                     )
                 }
@@ -105,14 +107,14 @@ fun ShizukuSheet(
         val report = setupReport
         if (report != null) {
             Spacer(modifier = Modifier.height(14.dp))
-            IosGroupedSection {
-                IosValueRow(
-                    label = "Battery Whitelist",
+            AetherSection(title = "Self-setup report") {
+                AetherValueRow(
+                    label = "Battery whitelist",
                     value = if (report.batteryWhitelistOk) "Active" else "Failed",
                     trailingDotColor = if (report.batteryWhitelistOk) AetherColors.Green else AetherColors.Red
                 )
-                HairlineDivider(startIndent = true)
-                IosValueRow(
+                AetherDivider(startIndent = true)
+                AetherValueRow(
                     label = "AppOps",
                     value = if (report.appOpsOk) "Active" else "Failed",
                     trailingDotColor = if (report.appOpsOk) AetherColors.Green else AetherColors.Red

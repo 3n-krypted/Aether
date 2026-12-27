@@ -30,6 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -48,7 +53,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.IosModalSheet
+import dev.aether.core.designsystem.components.AetherModalSheet
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
@@ -98,7 +103,7 @@ internal fun StudioAppPickerSheet(
         }
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = "Choose App",
         onDismiss = onDismiss
@@ -139,18 +144,14 @@ internal fun StudioAppPickerSheet(
                     )
                 }
                 if (query.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(AetherColors.SurfaceTertiary)
-                            .tactileClick { query = "" },
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = { query = "" },
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        AetherIcon(
+                        Icon(
                             imageVector = Icons.Rounded.Close,
-                            tint = AetherColors.LabelPrimary,
-                            modifier = Modifier.size(14.dp)
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
                         )
                     }
                 }
@@ -167,11 +168,18 @@ internal fun StudioAppPickerSheet(
             ) {
                 when {
                     isLoading -> {
-                        BasicText(
-                            text = "Loading apps…",
-                            style = AetherTypography.Caption,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                            Text(
+                                text = "Loading apps…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     filtered.isEmpty() -> {
                         BasicText(

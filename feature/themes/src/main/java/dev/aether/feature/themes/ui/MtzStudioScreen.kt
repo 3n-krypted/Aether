@@ -1,6 +1,6 @@
 package dev.aether.feature.themes.ui
 
-import dev.aether.core.designsystem.components.DiscardChangesSheet
+import dev.aether.core.designsystem.components.DiscardChangesDialog
 import androidx.compose.ui.unit.IntOffset
 import android.graphics.Bitmap
 import android.net.Uri
@@ -114,14 +114,15 @@ import dev.aether.core.designsystem.components.AetherFilePickerBackend
 import dev.aether.core.designsystem.components.AetherFilePickerSheet
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherConnectedButtonGroup
 import dev.aether.core.designsystem.components.SelectionCheckBadge
-import dev.aether.core.designsystem.components.IosSwitch
-import dev.aether.core.designsystem.components.IosToggleRow
+import dev.aether.core.designsystem.components.AetherSwitch
+import dev.aether.core.designsystem.components.AetherToggleRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -831,11 +832,11 @@ fun MtzStudioScreen(
                         verticalAlignment = Alignment.CenterVertically
                     ) {
                         val primaryLabel = when {
-                            isShizukuConnected -> if (ws.sourceTheme == null) "Save & Apply Pack" else "Save & Apply Theme"
-                            ws.sourceTheme == null -> "Save Icon Pack to Library"
-                            else -> "Save Changes"
+                            isShizukuConnected -> if (ws.sourceTheme == null) "Save & apply pack" else "Save & apply theme"
+                            ws.sourceTheme == null -> "Save pack to library"
+                            else -> "Save changes"
                         }
-                        IosPillButton(
+                        AetherButton(
                             label = primaryLabel,
                             containerColor = AetherColors.Accent,
                             contentColor = AetherColors.OnAccent,
@@ -1067,7 +1068,7 @@ fun MtzStudioScreen(
             onDismiss = { showAppPicker = false }
         )
 
-        IosModalSheet(
+        AetherModalSheet(
             visible = showMixThemePicker && mixTargetTheme == null,
             title = "Import Module From…",
             onDismiss = { showMixThemePicker = false }
@@ -1082,10 +1083,10 @@ fun MtzStudioScreen(
                     modifier = Modifier.padding(vertical = 12.dp)
                 )
             } else {
-                IosGroupedSection {
+                AetherSection {
                     LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
                         itemsIndexed(items = otherThemes, key = { _, item -> item.id }) { idx, candidate ->
-                            IosActionRow(
+                            AetherActionRow(
                                 label = candidate.title,
                                 labelColor = AetherColors.LabelPrimary,
                                 trailingText = "${candidate.modules.size} mod",
@@ -1100,7 +1101,7 @@ fun MtzStudioScreen(
                                 }
                             )
                             if (idx < otherThemes.lastIndex) {
-                                HairlineDivider(startIndent = true)
+                                AetherDivider(startIndent = true)
                             }
                         }
                     }
@@ -1108,7 +1109,7 @@ fun MtzStudioScreen(
             }
         }
 
-        IosModalSheet(
+        AetherModalSheet(
             visible = showWidgetAttachPicker,
             title = "Attach Widgets",
             onDismiss = {
@@ -1128,7 +1129,7 @@ fun MtzStudioScreen(
                     modifier = Modifier.padding(horizontal = 4.dp)
                 )
                 Spacer(modifier = Modifier.height(12.dp))
-                IosGroupedSection {
+                AetherSection {
                     LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
                         itemsIndexed(items = availableWidgets, key = { _, item -> item.id }) { idx, opt ->
                             val isSelected = opt.id in selectedAttachWidgetIds
@@ -1168,14 +1169,14 @@ fun MtzStudioScreen(
                                 SelectionCheckBadge(selected = isSelected)
                             }
                             if (idx < availableWidgets.lastIndex) {
-                                HairlineDivider(startIndent = true)
+                                AetherDivider(startIndent = true)
                             }
                         }
                     }
                 }
                 Spacer(modifier = Modifier.height(14.dp))
                 val count = selectedAttachWidgetIds.size
-                IosPillButton(
+                AetherButton(
                     label = when {
                         isAttachingWidgets -> "Bundling…"
                         count == 0 -> "Select Widgets"
@@ -1187,10 +1188,10 @@ fun MtzStudioScreen(
                     enabled = count > 0 && !isAttachingWidgets && onExportWidgetsForAttach != null,
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(46.dp),
+                        .heightIn(min = 48.dp),
                     onClick = {
-                        val curWs = workspace ?: return@IosPillButton
-                        val exportFn = onExportWidgetsForAttach ?: return@IosPillButton
+                        val curWs = workspace ?: return@AetherButton
+                        val exportFn = onExportWidgetsForAttach ?: return@AetherButton
                         val chosenIds = selectedAttachWidgetIds.toList()
                         scope.launch {
                             isAttachingWidgets = true
@@ -1248,7 +1249,7 @@ fun MtzStudioScreen(
             }
         }
 
-        IosModalSheet(
+        AetherModalSheet(
             visible = mixTargetTheme != null,
             title = mixTargetTheme?.title ?: "Pick Module",
             onDismiss = {
@@ -1272,15 +1273,15 @@ fun MtzStudioScreen(
                     )
                 }
                 else -> {
-                    IosGroupedSection(title = "Tap a module to mix in (byte-for-byte)") {
+                    AetherSection(title = "Tap a module to mix in (byte-for-byte)") {
                         LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
                             itemsIndexed(items = mixTargetModules, key = { _, item -> item.key }) { idx, extMod ->
-                                IosActionRow(
+                                AetherActionRow(
                                     label = extMod.displayName,
                                     labelColor = AetherColors.Accent,
                                     trailingText = MtzStudioEngine.formatBytes(extMod.sizeBytes),
                                     onClick = {
-                                        val curWs = workspace ?: return@IosActionRow
+                                        val curWs = workspace ?: return@AetherActionRow
                                         val updatedMods = curWs.modules.filterNot { it.key == extMod.key } + extMod
                                         workspace = curWs.copy(modules = updatedMods)
                                         hasChanges = true
@@ -1295,7 +1296,7 @@ fun MtzStudioScreen(
                                     }
                                 )
                                 if (idx < mixTargetModules.lastIndex) {
-                                    HairlineDivider(startIndent = true)
+                                    AetherDivider(startIndent = true)
                                 }
                             }
                         }
@@ -1304,14 +1305,14 @@ fun MtzStudioScreen(
             }
         }
 
-        IosModalSheet(
+        AetherModalSheet(
             visible = showOverflowSheet,
             title = ws?.metadata?.title ?: "MTZ Studio",
             onDismiss = { showOverflowSheet = false }
         ) {
-            IosGroupedSection {
+            AetherSection {
                 if (ws?.sourceTheme != null) {
-                    IosActionRow(
+                    AetherActionRow(
                         label = "Save Over Current .mtz",
                         labelColor = AetherColors.Accent,
                         onClick = {
@@ -1319,9 +1320,9 @@ fun MtzStudioScreen(
                             executeBuildAndSave(saveAsNew = false, applyAfterSave = false, exportOnly = false)
                         }
                     )
-                    HairlineDivider(startIndent = true)
+                    AetherDivider(startIndent = true)
                 }
-                IosActionRow(
+                AetherActionRow(
                     label = "Save As New .mtz in Library",
                     labelColor = AetherColors.LabelPrimary,
                     onClick = {
@@ -1329,8 +1330,8 @@ fun MtzStudioScreen(
                         executeBuildAndSave(saveAsNew = true, applyAfterSave = false, exportOnly = false)
                     }
                 )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Export .mtz to Downloads",
                     labelColor = AetherColors.LabelPrimary,
                     trailingText = "Downloads/Aether",
@@ -1339,8 +1340,8 @@ fun MtzStudioScreen(
                         executeBuildAndSave(saveAsNew = false, applyAfterSave = false, exportOnly = true)
                     }
                 )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Discard & Close",
                     labelColor = AetherColors.Red,
                     onClick = {
@@ -1391,7 +1392,7 @@ fun MtzStudioScreen(
             }
         }
 
-        DiscardChangesSheet(
+        DiscardChangesDialog(
             visible = showDiscard,
             onKeepEditing = { showDiscard = false },
             onDiscard = {
@@ -1563,7 +1564,7 @@ private fun MtzIconsTab(
                                 style = AetherTypography.BodyMedium
                             )
                             BasicText(
-                                text = "icon_pattern · 4 folder slots · ${workspace.transformConfig.scalePercent}% scale",
+                                text = "Icon mask · 4 folder slots · ${workspace.transformConfig.scalePercent}% scale",
                                 style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
                             )
                         }
@@ -1588,7 +1589,7 @@ private fun MtzIconsTab(
                                 .padding(bottom = 16.dp),
                             verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            HairlineDivider()
+                            AetherDivider()
 
                             Row(
                                 modifier = Modifier.fillMaxWidth(),
@@ -1624,7 +1625,7 @@ private fun MtzIconsTab(
                                     text = "Transform Unthemed Icons",
                                     style = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary)
                                 )
-                                IosSwitch(
+                                AetherSwitch(
                                     checked = tCfg.enabled,
                                     onCheckedChange = { onTransformChange(tCfg.copy(enabled = it)) }
                                 )
@@ -1666,7 +1667,7 @@ private fun MtzIconsTab(
                                         text = "Monochrome Glyph Filter",
                                         style = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary)
                                     )
-                                    IosSwitch(
+                                    AetherSwitch(
                                         checked = tCfg.monochromeGlyph,
                                         onCheckedChange = { onTransformChange(tCfg.copy(monochromeGlyph = it)) }
                                     )
@@ -1731,15 +1732,16 @@ private fun MtzIconsTab(
                                                 }
                                             }
                                         }
-                                        val draftPreviewColor = remember(customHexDraft) {
+                                        val fallbackDraftColor = AetherColors.LabelPrimary
+                                        val draftPreviewColor = remember(customHexDraft, fallbackDraftColor) {
                                             runCatching {
                                                 Color(android.graphics.Color.parseColor(MtzStudioEngine.normalizeArgbHex(customHexDraft)))
-                                            }.getOrDefault(AetherColors.LabelPrimary)
+                                            }.getOrDefault(fallbackDraftColor)
                                         }
                                         Row(
                                             modifier = Modifier
                                                 .fillMaxWidth()
-                                                .heightIn(min = 44.dp)
+                                                .heightIn(min = 48.dp)
                                                 .clip(RoundedCornerShape(16.dp))
                                                 .background(AetherColors.SurfaceSecondary)
                                                 .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
@@ -1809,7 +1811,7 @@ private fun MtzIconsTab(
                 ) {
                     BasicText(
                         text = if (trimmedQuery.isEmpty()) {
-                            "No App Icons Yet"
+                            "No app icons yet"
                         } else {
                             "No icons matching \"$trimmedQuery\""
                         },
@@ -1820,7 +1822,7 @@ private fun MtzIconsTab(
                     )
                     BasicText(
                         text = if (trimmedQuery.isEmpty()) {
-                            "Tap + Add above to map any installed app to a 512×512 PNG."
+                            "Tap + Add to map any installed app to a 512×512\u00A0PNG."
                         } else {
                             "Try a shorter package name or clear your search filter."
                         },
@@ -1828,8 +1830,8 @@ private fun MtzIconsTab(
                     )
                     if (trimmedQuery.isNotEmpty()) {
                         Spacer(modifier = Modifier.height(4.dp))
-                        IosPillButton(
-                            label = "Clear Search",
+                        AetherButton(
+                            label = "Clear search",
                             containerColor = AetherColors.SurfaceSecondary,
                             contentColor = AetherColors.LabelPrimary,
                             onClick = { onQueryChange("") }
@@ -2052,7 +2054,7 @@ private fun MtzIconEditorSheet(
         previewBmp = MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 256)
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = icon.packageKey.substringAfterLast('.'),
         onDismiss = onDismiss
@@ -2108,23 +2110,23 @@ private fun MtzIconEditorSheet(
                 }
             }
 
-            IosGroupedSection {
-                IosToggleRow(
+            AetherSection {
+                AetherToggleRow(
                     label = "Apply Squircle Mask on Replace",
                     checked = applySquircle,
                     onCheckedChange = onApplySquircleChange
                 )
                 if (icon.relatedActivityPaths.isNotEmpty()) {
-                    HairlineDivider(startIndent = true)
-                    IosToggleRow(
+                    AetherDivider(startIndent = true)
+                    AetherToggleRow(
                         label = "Sync ${icon.relatedActivityPaths.size} Activity Variant(s)",
                         checked = icon.updateRelatedActivities,
                         onCheckedChange = onToggleUpdateVariants
                     )
                 }
                 if (icon.hasAnimatedConflict) {
-                    HairlineDivider(startIndent = true)
-                    IosToggleRow(
+                    AetherDivider(startIndent = true)
+                    AetherToggleRow(
                         label = "Remove Animated Icon Conflict",
                         checked = icon.removeAnimatedConflict,
                         onCheckedChange = onToggleRemoveAnimated
@@ -2132,29 +2134,29 @@ private fun MtzIconEditorSheet(
                 }
             }
 
-            IosGroupedSection {
-                IosActionRow(
+            AetherSection {
+                AetherActionRow(
                     label = "Replace from Gallery",
                     labelColor = AetherColors.Accent,
                     showChevron = true,
                     onClick = onReplacePng
                 )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Choose from Files",
                     labelColor = AetherColors.LabelPrimary,
                     showChevron = true,
                     onClick = onReplaceFromFiles
                 )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Download PNG",
                     labelColor = AetherColors.LabelPrimary,
                     trailingText = "Downloads",
                     onClick = onDownloadPng
                 )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Remove Icon from Pack",
                     labelColor = AetherColors.Red,
                     onClick = onDeleteIcon
@@ -2192,7 +2194,7 @@ private fun MtzSpecialAssetSheet(
         !filePath.isNullOrBlank() && File(filePath).isFile
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = title,
         onDismiss = onDismiss
@@ -2254,31 +2256,31 @@ private fun MtzSpecialAssetSheet(
                 }
             }
 
-            IosGroupedSection {
-                IosToggleRow(
+            AetherSection {
+                AetherToggleRow(
                     label = maskLabel,
                     checked = applyMask,
                     onCheckedChange = onApplyMaskChange
                 )
             }
 
-            IosGroupedSection {
-                IosActionRow(
+            AetherSection {
+                AetherActionRow(
                     label = "Replace from Gallery",
                     labelColor = AetherColors.Accent,
                     showChevron = true,
                     onClick = onReplacePng
                 )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Choose from Files",
                     labelColor = AetherColors.LabelPrimary,
                     showChevron = true,
                     onClick = onReplaceFromFiles
                 )
                 if (hasFile) {
-                    HairlineDivider(startIndent = true)
-                    IosActionRow(
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
                         label = "Download PNG",
                         labelColor = AetherColors.LabelPrimary,
                         trailingText = "Downloads",
@@ -2306,7 +2308,7 @@ private fun MtzModulesTab(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        IosGroupedSection(title = "Included Modules (Toggle to Strip)") {
+        AetherSection(title = "Included Modules (Toggle to Strip)") {
             if (workspace.modules.isEmpty()) {
                 BasicText(
                     text = "No modules detected yet. Add icons or import a module below.",
@@ -2315,7 +2317,7 @@ private fun MtzModulesTab(
                 )
             } else {
                 workspace.modules.forEachIndexed { idx, mod ->
-                    if (idx > 0) HairlineDivider(startIndent = true)
+                    if (idx > 0) AetherDivider(startIndent = true)
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -2372,7 +2374,7 @@ private fun MtzModulesTab(
                             )
                         }
                         Spacer(modifier = Modifier.width(12.dp))
-                        IosSwitch(
+                        AetherSwitch(
                             checked = mod.included,
                             onCheckedChange = { onToggleModule(mod.key, it) }
                         )
@@ -2381,16 +2383,16 @@ private fun MtzModulesTab(
             }
         }
 
-        IosGroupedSection(title = "Module Mixer") {
-            IosActionRow(
+        AetherSection(title = "Module Mixer") {
+            AetherActionRow(
                 label = "Import Module from Another .mtz",
                 labelColor = if (canMixFromLibrary) AetherColors.Accent else AetherColors.LabelTertiary,
                 showChevron = canMixFromLibrary,
                 enabled = canMixFromLibrary,
                 onClick = onOpenMixPicker
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Attach Widgets from Library",
                 labelColor = if (canAttachWidgets) AetherColors.Accent else AetherColors.LabelTertiary,
                 trailingText = "aether_widgets",
@@ -2452,19 +2454,19 @@ private fun MtzInfoTab(
             .padding(horizontal = 16.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp)
     ) {
-        IosGroupedSection(title = "description.xml Metadata") {
+        AetherSection(title = "description.xml Metadata") {
             StudioTextFieldRow(
                 label = "Theme Title",
                 value = meta.title,
                 onValueChange = { onMetadataChange(meta.copy(title = it)) }
             )
-            HairlineDivider(startIndent = true)
+            AetherDivider(startIndent = true)
             StudioTextFieldRow(
                 label = "Author / Designer",
                 value = meta.author,
                 onValueChange = { onMetadataChange(meta.copy(author = it, designer = it)) }
             )
-            HairlineDivider(startIndent = true)
+            AetherDivider(startIndent = true)
             Row(modifier = Modifier.fillMaxWidth()) {
                 Box(modifier = Modifier.weight(1f)) {
                     StudioTextFieldRow(
@@ -2481,7 +2483,7 @@ private fun MtzInfoTab(
                     )
                 }
             }
-            HairlineDivider(startIndent = true)
+            AetherDivider(startIndent = true)
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2543,7 +2545,7 @@ private fun MtzInfoTab(
             }
         }
 
-        IosGroupedSection(title = "Preview & Wallpapers") {
+        AetherSection(title = "Preview & Wallpapers") {
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2570,24 +2572,24 @@ private fun MtzInfoTab(
                 )
             }
             if (!workspace.homeWallpaperFilePath.isNullOrBlank()) {
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Use Home Wallpaper for Lock Screen",
                     labelColor = AetherColors.LabelPrimary,
                     onClick = onMatchLockToHome
                 )
             }
             if (previewBmp != null) {
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Remove Launcher Preview",
                     labelColor = AetherColors.LabelSecondary,
                     onClick = onClearPreview
                 )
             }
             if (homeWpBmp != null || lockWpBmp != null) {
-                HairlineDivider(startIndent = true)
-                IosActionRow(
+                AetherDivider(startIndent = true)
+                AetherActionRow(
                     label = "Remove Bundled Wallpapers",
                     labelColor = AetherColors.Red,
                     onClick = onClearWallpapers
@@ -2730,63 +2732,10 @@ private fun MtzStudioSegmentedBar(
     selected: MtzStudioTab,
     onSelect: (MtzStudioTab) -> Unit
 ) {
-    val haptics = rememberAetherHaptics()
-    BoxWithConstraints(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(22.dp))
-            .background(AetherColors.SurfaceSecondary)
-            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
-            .padding(4.dp)
-    ) {
-        val count = tabs.size.coerceAtLeast(1)
-        val slotW = maxWidth / count
-        val idx = tabs.indexOf(selected).coerceAtLeast(0)
-        val pillOffset by animateDpAsState(
-            targetValue = slotW * idx,
-            animationSpec = AetherMotion.pillSpring(),
-            label = "mtzPillOffset"
-        )
-
-        Box(
-            modifier = Modifier
-                .offset { IntOffset(pillOffset.roundToPx(), 0) }
-                .width(slotW)
-                .height(36.dp)
-                .clip(RoundedCornerShape(18.dp))
-                .background(AetherColors.Accent)
-        )
-
-        Row(modifier = Modifier.fillMaxWidth()) {
-            tabs.forEach { tab ->
-                val isSelected = tab == selected
-                val fg by animateColorAsState(
-                    targetValue = if (isSelected) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                    animationSpec = AetherMotion.expressiveEffectsSpring(),
-                    label = "mtzTabFg"
-                )
-                Box(
-                    modifier = Modifier
-                        .weight(1f)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .tactileClick(pressedScale = 0.96f) {
-                            if (!isSelected) {
-                                haptics.tick()
-                                onSelect(tab)
-                            }
-                        },
-                    contentAlignment = Alignment.Center
-                ) {
-                    BasicText(
-                        text = tab.label,
-                        style = AetherTypography.Caption.copy(
-                            color = fg,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    )
-                }
-            }
-        }
-    }
+    AetherConnectedButtonGroup(
+        options = tabs.map { it to it.label },
+        selected = selected,
+        onSelect = onSelect,
+        modifier = Modifier.fillMaxWidth()
+    )
 }

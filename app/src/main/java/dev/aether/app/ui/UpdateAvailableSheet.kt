@@ -1,21 +1,23 @@
 package dev.aether.app.ui
 
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
-import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.verticalScroll
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
@@ -23,19 +25,17 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import dev.aether.app.update.ReleaseInfo
 import dev.aether.app.update.UpdateUiState
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
-import dev.aether.core.designsystem.components.IosValueRow
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherValueRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
-import dev.aether.core.designsystem.theme.AetherTypography
-import dev.aether.core.designsystem.theme.tactileClick
 import java.util.Locale
 
 @Composable
@@ -75,30 +75,30 @@ fun UpdateAvailableSheet(
     }
     val hasCachedApk = state is UpdateUiState.Available && !state.cachedApkPath.isNullOrBlank()
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible && release != null,
-        title = "Update Available",
+        title = "Update available",
         onDismiss = {
             if (!isBusy) onLater()
         }
     ) {
         if (release != null) {
-            IosGroupedSection {
-                IosValueRow(
+            AetherSection {
+                AetherValueRow(
                     label = "Version",
                     value = "v${currentVersionName.removePrefix("v")} → ${release.tagName}",
-                    valueColor = AetherColors.LabelPrimary
+                    valueColor = MaterialTheme.colorScheme.onSurface
                 )
-                HairlineDivider(startIndent = true)
-                IosValueRow(
-                    label = "Install Mode",
-                    value = if (isShizukuConnected) "Shizuku Auto-Install" else "Android Installer",
-                    valueColor = if (isShizukuConnected) AetherColors.Green else AetherColors.LabelSecondary,
-                    trailingDotColor = if (isShizukuConnected) AetherColors.Green else AetherColors.LabelTertiary
+                AetherDivider(startIndent = true)
+                AetherValueRow(
+                    label = "Install mode",
+                    value = if (isShizukuConnected) "Shizuku auto-install" else "Android installer",
+                    valueColor = if (isShizukuConnected) AetherColors.Green else MaterialTheme.colorScheme.onSurfaceVariant,
+                    trailingDotColor = if (isShizukuConnected) AetherColors.Green else MaterialTheme.colorScheme.outline
                 )
                 if (release.apkSizeBytes > 0L) {
-                    HairlineDivider(startIndent = true)
-                    IosValueRow(
+                    AetherDivider(startIndent = true)
+                    AetherValueRow(
                         label = "Size",
                         value = formatMegabytes(release.apkSizeBytes)
                     )
@@ -107,19 +107,18 @@ fun UpdateAvailableSheet(
 
             if (release.changelog.isNotBlank()) {
                 Spacer(modifier = Modifier.height(14.dp))
-                IosGroupedSection(title = "What's New") {
+                AetherSection(title = "What's new") {
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
                             .heightIn(min = 56.dp, max = 180.dp)
                             .verticalScroll(rememberScrollState())
-                            .padding(horizontal = 18.dp, vertical = 14.dp)
+                            .padding(horizontal = 16.dp, vertical = 14.dp)
                     ) {
-                        BasicText(
+                        Text(
                             text = release.changelog,
-                            style = AetherTypography.Caption.copy(
-                                color = AetherColors.LabelPrimary.copy(alpha = 0.88f)
-                            )
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurface
                         )
                     }
                 }
@@ -127,18 +126,18 @@ fun UpdateAvailableSheet(
 
             if (isDownloading || isVerifying || isInstalling || !errorMessage.isNullOrBlank()) {
                 Spacer(modifier = Modifier.height(14.dp))
-                IosGroupedSection {
+                AetherSection {
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 14.dp),
+                            .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalArrangement = Arrangement.spacedBy(10.dp)
                     ) {
                         when (state) {
                             is UpdateUiState.Downloading -> {
                                 val animatedProgress by animateFloatAsState(
                                     targetValue = state.progress.coerceIn(0f, 1f),
-                                    animationSpec = AetherMotion.expressiveEffectsSpring(),
+                                    animationSpec = AetherMotion.defaultEffectsSpring(),
                                     label = "otaDownloadProgress"
                                 )
                                 val percent = (state.progress * 100f).toInt().coerceIn(0, 100)
@@ -152,68 +151,59 @@ fun UpdateAvailableSheet(
                                     horizontalArrangement = Arrangement.SpaceBetween,
                                     verticalAlignment = Alignment.CenterVertically
                                 ) {
-                                    BasicText(
+                                    Text(
                                         text = "Downloading… $percent%",
-                                        style = AetherTypography.BodyMedium
+                                        style = MaterialTheme.typography.titleSmall
                                     )
-                                    BasicText(
+                                    Text(
                                         text = sizeLabel,
-                                        style = AetherTypography.Caption
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant
                                     )
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(10.dp)
-                                        .clip(CircleShape)
-                                        .background(AetherColors.SurfaceTertiary)
-                                ) {
-                                    Box(
-                                        modifier = Modifier
-                                            .fillMaxWidth(animatedProgress.coerceAtLeast(0.02f))
-                                            .fillMaxHeight()
-                                            .clip(CircleShape)
-                                            .background(AetherColors.Accent)
-                                    )
-                                }
+                                LinearProgressIndicator(
+                                    progress = { animatedProgress },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
                             }
 
                             is UpdateUiState.Verifying -> {
-                                BasicText(
+                                Text(
                                     text = "Verifying SHA-256 checksum…",
-                                    style = AetherTypography.BodyMedium
+                                    style = MaterialTheme.typography.titleSmall
                                 )
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .height(10.dp)
-                                        .clip(CircleShape)
-                                        .background(AetherColors.Accent.copy(alpha = 0.72f))
-                                )
+                                LinearProgressIndicator(modifier = Modifier.fillMaxWidth())
                             }
 
                             is UpdateUiState.Installing -> {
-                                BasicText(
-                                    text = if (state.viaShizuku) {
-                                        "Installing silently via Shizuku…"
-                                    } else {
-                                        "Opening Android installer…"
-                                    },
-                                    style = AetherTypography.BodyMedium.copy(
-                                        color = if (state.viaShizuku) AetherColors.Green else AetherColors.LabelPrimary
+                                Row(
+                                    verticalAlignment = Alignment.CenterVertically,
+                                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                ) {
+                                    CircularProgressIndicator(
+                                        modifier = Modifier.size(20.dp),
+                                        strokeWidth = 2.5.dp
                                     )
-                                )
+                                    Text(
+                                        text = if (state.viaShizuku) {
+                                            "Installing silently via Shizuku…"
+                                        } else {
+                                            "Opening Android installer…"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = if (state.viaShizuku) AetherColors.Green else MaterialTheme.colorScheme.onSurface
+                                    )
+                                }
                             }
 
                             else -> {
                                 if (!errorMessage.isNullOrBlank()) {
                                     val isPermissionHint = state is UpdateUiState.Available &&
                                         state.needsUnknownSourcesPermission
-                                    BasicText(
+                                    Text(
                                         text = errorMessage,
-                                        style = AetherTypography.Caption.copy(
-                                            color = if (isPermissionHint) AetherColors.Orange else AetherColors.Red
-                                        )
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = if (isPermissionHint) AetherColors.Orange else MaterialTheme.colorScheme.error
                                     )
                                 }
                             }
@@ -228,26 +218,24 @@ fun UpdateAvailableSheet(
                 modifier = Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                IosPillButton(
+                AetherButton(
                     label = if (isDownloading) "Cancel" else "Later",
-                    containerColor = AetherColors.SurfaceTertiary,
-                    contentColor = AetherColors.LabelPrimary,
+                    style = AetherButtonStyle.TONAL,
                     enabled = !isVerifying && !isInstalling,
                     onClick = {
                         if (isDownloading) onCancelDownload() else onLater()
                     },
                     modifier = Modifier.weight(1f)
                 )
-                IosPillButton(
+                AetherButton(
                     label = when {
                         isDownloading -> "Downloading…"
                         isVerifying -> "Verifying…"
                         isInstalling -> "Installing…"
-                        hasCachedApk -> "Install Update"
+                        hasCachedApk -> "Install update"
                         else -> "Update"
                     },
-                    containerColor = AetherColors.Accent,
-                    contentColor = AetherColors.OnAccent,
+                    style = AetherButtonStyle.FILLED,
                     enabled = !isBusy,
                     onClick = { onUpdate(release) },
                     modifier = Modifier.weight(1f)
@@ -255,19 +243,20 @@ fun UpdateAvailableSheet(
             }
 
             if (!isBusy) {
-                Spacer(modifier = Modifier.height(10.dp))
+                Spacer(modifier = Modifier.height(6.dp))
                 Box(
                     modifier = Modifier.fillMaxWidth(),
                     contentAlignment = Alignment.Center
                 ) {
-                    BasicText(
-                        text = "Skip this version",
-                        style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary),
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .tactileClick(pressedScale = 0.96f, onClick = onSkipVersion)
-                            .padding(horizontal = 16.dp, vertical = 12.dp)
-                    )
+                    TextButton(
+                        onClick = onSkipVersion,
+                        modifier = Modifier.heightIn(min = 48.dp)
+                    ) {
+                        Text(
+                            text = "Skip this version",
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
                 }
             }
         }

@@ -19,7 +19,6 @@ import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
@@ -27,14 +26,17 @@ import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Wallpaper
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -43,14 +45,19 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -59,31 +66,34 @@ import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
 import coil3.video.videoFrameMillis
 import dev.aether.core.designsystem.components.AetherBannerTone
-import dev.aether.core.designsystem.components.CompactFrostedTopBar
-import dev.aether.core.designsystem.components.ConfirmBatchDeleteSheet
-import dev.aether.core.designsystem.components.HeaderIconButton
-import dev.aether.core.designsystem.components.LargeHeaderTitle
+import dev.aether.core.designsystem.components.AetherLargeTopAppBar
+import dev.aether.core.designsystem.components.AetherTopBarIconButton
+import dev.aether.core.designsystem.components.ConfirmBatchDeleteDialog
+import dev.aether.core.designsystem.components.LocalAetherWindowMargin
 import dev.aether.core.designsystem.components.QuietEmptyState
 import dev.aether.core.designsystem.components.SelectionCheckBadge
 import dev.aether.core.designsystem.components.SelectionDeleteBar
 import dev.aether.core.designsystem.components.SelectionTopBar
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
-import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.tactileCombinedClick
 import dev.aether.feature.wallpapers.data.WallpaperRepository
 import dev.aether.feature.wallpapers.model.WallpaperAdjustments
 import dev.aether.feature.wallpapers.model.WallpaperItem
-import dev.aether.feature.wallpapers.render.WallpaperColorMath
 import dev.aether.feature.wallpapers.model.WallpaperType
+import dev.aether.feature.wallpapers.render.WallpaperColorMath
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun WallpapersScreen(
     repository: WallpaperRepository,
     onSelectWallpaper: (WallpaperItem) -> Unit,
+    onOpenSettings: () -> Unit = {},
+    settingsNeedsAttention: Boolean = false,
+    bottomContentPadding: Dp = 0.dp,
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     importEvents: SharedFlow<Unit>? = null,
     onSelectionModeChange: (Boolean) -> Unit = {}
@@ -100,9 +110,6 @@ fun WallpapersScreen(
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
                 isAetherWallpaperLive = repository.isSystemAetherWallpaperActive()
-                scope.launch {
-                    isAetherWallpaperLive = repository.syncActiveStateWithSystem()
-                }
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
@@ -151,7 +158,14 @@ fun WallpapersScreen(
         contract = ActivityResultContracts.PickVisualMedia()
     ) { uri ->
         if (uri != null) {
-            scope.launch { repository.importFromUri(uri) }
+            scope.launch {
+                val res = repository.importFromUri(uri)
+                res.onSuccess {
+                    onBanner("Wallpaper imported", AetherBannerTone.SUCCESS)
+                }.onFailure { err ->
+                    onBanner(err.message ?: "Failed to import wallpaper", AetherBannerTone.ERROR)
+                }
+            }
         }
     }
 
@@ -167,113 +181,110 @@ fun WallpapersScreen(
         }
     }
 
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val gridState = rememberLazyGridState()
-    val collapsePx = with(LocalDensity.current) { 56.dp.toPx() }
-    val collapseProgress by remember {
-        derivedStateOf {
-            if (gridState.firstVisibleItemIndex > 0) 1f
-            else (gridState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f)
-        }
-    }
+    val windowMargin = LocalAetherWindowMargin.current
 
     Box(modifier = Modifier.fillMaxSize()) {
-        LazyVerticalGrid(
-            state = gridState,
-            columns = GridCells.Fixed(2),
-            modifier = Modifier.fillMaxSize(),
-            contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                bottom = if (selectionMode) 108.dp else 116.dp
-            ),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp)
-        ) {
-            item(key = "header", span = { GridItemSpan(2) }) {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(top = 54.dp)
-                ) {
-                    LargeHeaderTitle(
-                        title = "Wallpapers",
-                        collapseProgress = { collapseProgress },
-                        horizontalPadding = 0.dp
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            containerColor = MaterialTheme.colorScheme.surface,
+            topBar = {
+                if (selectionMode) {
+                    val allSelected = items.isNotEmpty() && selectedIds.size == items.size
+                    SelectionTopBar(
+                        selectedCount = selectedIds.size,
+                        allSelected = allSelected,
+                        onToggleSelectAll = {
+                            selectedIds = if (allSelected) emptySet() else items.mapTo(mutableSetOf()) { it.id }
+                        },
+                        onDone = exitSelection
                     )
-                }
-            }
-
-            if (items.isEmpty()) {
-                item(key = "empty", span = { GridItemSpan(2) }) {
-                    val emptyHeight = (LocalConfiguration.current.screenHeightDp * 0.68f).dp
-                    Box(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(emptyHeight)
+                } else {
+                    AetherLargeTopAppBar(
+                        title = "Wallpapers",
+                        scrollBehavior = scrollBehavior
                     ) {
-                        QuietEmptyState(
-                            icon = Icons.Rounded.Wallpaper,
-                            title = "No Wallpapers",
-                            onAction = launchImport
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            showBadgeDot = settingsNeedsAttention,
+                            onClick = onOpenSettings
                         )
                     }
                 }
-            } else {
-                items(
-                    items = items,
-                    key = { it.id }
-                ) { item ->
-                    val isSelected = item.id in selectedIds
-                    WallpaperGridCard(
-                        item = item,
-                        adjustments = config?.adjustmentsFor(item.id) ?: WallpaperAdjustments(),
-                        isActive = isAetherWallpaperLive && config?.activeWallpaperId == item.id,
-                        selectionMode = selectionMode,
-                        isSelected = isSelected,
-                        imageLoader = imageLoader,
-                        onClick = {
-                            if (selectionMode) {
-                                toggleSelection(item.id)
-                            } else {
-                                onSelectWallpaper(item)
-                            }
-                        },
-                        onLongClick = {
-                            if (!selectionMode) {
-                                selectionMode = true
-                                selectedIds = setOf(item.id)
-                            } else {
-                                toggleSelection(item.id)
-                            }
-                        },
-                        modifier = Modifier.animateItem(
-                            fadeInSpec = AetherMotion.standardSpring(),
-                            placementSpec = AetherMotion.offsetSpring(),
-                            fadeOutSpec = AetherMotion.standardSpring()
+            }
+        ) { innerPadding ->
+            LazyVerticalGrid(
+                state = gridState,
+                columns = GridCells.Adaptive(minSize = 156.dp),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = innerPadding.calculateTopPadding()),
+                contentPadding = PaddingValues(
+                    start = windowMargin,
+                    end = windowMargin,
+                    top = 8.dp,
+                    bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
+                ),
+                horizontalArrangement = Arrangement.spacedBy(12.dp),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (items.isEmpty()) {
+                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
+                        val emptyHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(emptyHeight)
+                        ) {
+                            QuietEmptyState(
+                                icon = Icons.Rounded.Wallpaper,
+                                title = "No wallpapers",
+                                subtitle = "Import photos or videos to set as a live wallpaper.",
+                                onAction = launchImport
+                            )
+                        }
+                    }
+                } else {
+                    items(
+                        items = items,
+                        key = { it.id }
+                    ) { item ->
+                        val isSelected = item.id in selectedIds
+                        WallpaperGridCard(
+                            item = item,
+                            adjustments = config?.adjustmentsFor(item.id) ?: WallpaperAdjustments(),
+                            isActive = isAetherWallpaperLive && config?.activeWallpaperId == item.id,
+                            selectionMode = selectionMode,
+                            isSelected = isSelected,
+                            imageLoader = imageLoader,
+                            onClick = {
+                                if (selectionMode) {
+                                    toggleSelection(item.id)
+                                } else {
+                                    onSelectWallpaper(item)
+                                }
+                            },
+                            onLongClick = {
+                                if (!selectionMode) {
+                                    selectionMode = true
+                                    selectedIds = setOf(item.id)
+                                } else {
+                                    toggleSelection(item.id)
+                                }
+                            },
+                            modifier = Modifier.animateItem(
+                                fadeInSpec = AetherMotion.standardSpring(),
+                                placementSpec = AetherMotion.offsetSpring(),
+                                fadeOutSpec = AetherMotion.standardSpring()
+                            )
                         )
-                    )
+                    }
                 }
             }
-        }
-
-        if (selectionMode) {
-            val allSelected = items.isNotEmpty() && selectedIds.size == items.size
-            SelectionTopBar(
-                selectedCount = selectedIds.size,
-                allSelected = allSelected,
-                onToggleSelectAll = {
-                    selectedIds = if (allSelected) emptySet() else items.mapTo(mutableSetOf()) { it.id }
-                },
-                onDone = exitSelection,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-        } else {
-            CompactFrostedTopBar(
-                title = "Wallpapers",
-                collapseProgress = { collapseProgress },
-                modifier = Modifier.align(Alignment.TopCenter)
-            ) {}
         }
 
         AnimatedVisibility(
@@ -288,11 +299,11 @@ fun WallpapersScreen(
             )
         }
 
-        ConfirmBatchDeleteSheet(
+        ConfirmBatchDeleteDialog(
             visible = showDeleteConfirm,
             count = selectedIds.size,
-            singularLabel = "Wallpaper",
-            pluralLabel = "Wallpapers",
+            singularLabel = "wallpaper",
+            pluralLabel = "wallpapers",
             onConfirm = {
                 val idsToDelete = selectedIds.toList()
                 showDeleteConfirm = false
@@ -322,7 +333,14 @@ private fun WallpaperGridCard(
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
-    val shape = RoundedCornerShape(24.dp)
+    val shape = RoundedCornerShape(20.dp)
+    val typeLabel = if (item.type == WallpaperType.VIDEO) "Video wallpaper" else "Photo wallpaper"
+    val stateParts = buildList {
+        add(typeLabel)
+        if (item.badge.isNotBlank()) add(item.badge)
+        if (isActive) add("Active")
+        if (isSelected) add("Selected")
+    }.joinToString(", ")
 
     val request = remember(item.filePath, item.type) {
         ImageRequest.Builder(context)
@@ -341,12 +359,18 @@ private fun WallpaperGridCard(
             .fillMaxWidth()
             .aspectRatio(9f / 15.5f)
             .clip(shape)
-            .background(AetherColors.SurfaceElevated)
-            .border(
-                width = if (isSelected) 2.dp else 0.5.dp,
-                color = if (isSelected) AetherColors.Accent else AetherColors.Hairline,
-                shape = shape
+            .background(MaterialTheme.colorScheme.surfaceContainerLow)
+            .then(
+                if (isSelected) {
+                    Modifier.border(width = 2.5.dp, color = MaterialTheme.colorScheme.primary, shape = shape)
+                } else {
+                    Modifier.border(width = 0.5.dp, color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.6f), shape = shape)
+                }
             )
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                contentDescription = stateParts
+            }
             .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick)
     ) {
         val thumbColorFilter = remember(adjustments) {
@@ -359,6 +383,19 @@ private fun WallpaperGridCard(
             colorFilter = thumbColorFilter,
             contentScale = ContentScale.Crop,
             modifier = Modifier.fillMaxSize()
+        )
+
+        // Subtle scrims keep badges legible over bright or busy wallpapers
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(64.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(Color.Transparent, Color.Black.copy(alpha = 0.56f))
+                    )
+                )
         )
 
         if (selectionMode && isSelected) {
@@ -384,16 +421,12 @@ private fun WallpaperGridCard(
                 .padding(10.dp)
                 .clip(CircleShape)
                 .background(AetherColors.BadgeScrim)
-                .border(0.5.dp, AetherColors.Hairline, CircleShape)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {
-            BasicText(
+            Text(
                 text = item.badge,
-                style = AetherTypography.TabLabel.copy(
-                    color = AetherColors.LabelPrimary,
-                    fontWeight = FontWeight.Bold,
-                    letterSpacing = 0.4.sp
-                )
+                style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                color = Color.White
             )
         }
 
@@ -403,15 +436,13 @@ private fun WallpaperGridCard(
                     .align(Alignment.BottomStart)
                     .padding(10.dp)
                     .clip(CircleShape)
-                    .background(AetherColors.Accent)
+                    .background(MaterialTheme.colorScheme.primary)
                     .padding(horizontal = 10.dp, vertical = 4.dp)
             ) {
-                BasicText(
+                Text(
                     text = "Active",
-                    style = AetherTypography.TabLabel.copy(
-                        color = AetherColors.OnAccent,
-                        fontWeight = FontWeight.Bold
-                    )
+                    style = MaterialTheme.typography.labelSmall.copy(fontWeight = FontWeight.Bold),
+                    color = MaterialTheme.colorScheme.onPrimary
                 )
             }
         }

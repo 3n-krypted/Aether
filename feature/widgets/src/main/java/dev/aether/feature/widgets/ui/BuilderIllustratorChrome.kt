@@ -49,11 +49,12 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherButton
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
+import dev.aether.core.designsystem.theme.LocalAetherPalette
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.widgets.engine.SvgPathParser
@@ -165,7 +166,7 @@ internal fun VectorInsertSheet(
         )
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = "Insert Vector",
         onDismiss = onDismiss
@@ -184,7 +185,7 @@ internal fun VectorInsertSheet(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(34.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .background(if (sel) AetherColors.Accent else Color.Transparent)
                         .tactileClick(pressedScale = 0.95f) {
@@ -252,8 +253,8 @@ internal fun VectorInsertSheet(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(10.dp))
+                                .heightIn(min = 48.dp)
+                                .clip(RoundedCornerShape(12.dp))
                                 .background(if (sel) AetherColors.SelectionTint else AetherColors.SurfaceSecondary)
                                 .border(
                                     0.5.dp,
@@ -342,12 +343,13 @@ internal fun VectorInsertSheet(
                                     horizontalAlignment = Alignment.CenterHorizontally,
                                     verticalArrangement = Arrangement.spacedBy(4.dp)
                                 ) {
+                                    val iconColor = LocalAetherPalette.current.LabelPrimary
                                     Canvas(modifier = Modifier.size(22.dp)) {
                                         if (previewPath != null) {
                                             withTransform({
                                                 scale(size.width / 24f, size.height / 24f, Offset.Zero)
                                             }) {
-                                                drawPath(previewPath, color = AetherColors.LabelPrimary)
+                                                drawPath(previewPath, color = iconColor)
                                             }
                                         }
                                     }
@@ -392,12 +394,12 @@ internal fun VectorInsertSheet(
                         )
                     )
                     Spacer(modifier = Modifier.height(10.dp))
-                    IosPillButton(
+                    AetherButton(
                         label = "Add Vector Layer",
                         enabled = parsedPaste != null,
                         modifier = Modifier.fillMaxWidth(),
                         onClick = {
-                            val p = parsedPaste ?: return@IosPillButton
+                            val p = parsedPaste ?: return@AetherButton
                             haptics.confirm()
                             onAddSvg(p.pathData, p.viewBoxW, p.viewBoxH)
                             pasteInput = ""
@@ -477,8 +479,8 @@ internal fun LayerAlignBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(38.dp)
-                        .clip(RoundedCornerShape(10.dp))
+                        .heightIn(min = 48.dp)
+                        .clip(RoundedCornerShape(12.dp))
                         .background(AetherColors.SurfaceSecondary)
                         .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
                         .tactileClick(pressedScale = 0.92f) { haptics.tick(); act() },
@@ -504,8 +506,8 @@ internal fun LayerAlignBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(AetherColors.SurfaceSecondary)
                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
                     .tactileClick(pressedScale = 0.94f) { haptics.confirm(); state.fitTargetToCanvas(target) },
@@ -525,8 +527,8 @@ internal fun LayerAlignBar(
             Row(
                 modifier = Modifier
                     .weight(1f)
-                    .height(38.dp)
-                    .clip(RoundedCornerShape(10.dp))
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
                     .background(AetherColors.SurfaceSecondary)
                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
                     .tactileClick(pressedScale = 0.94f) { haptics.tick(); state.centerTarget(target) },

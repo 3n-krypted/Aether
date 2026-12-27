@@ -37,7 +37,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.IosModalSheet
+import dev.aether.core.designsystem.components.AetherModalSheet
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
@@ -267,7 +267,7 @@ internal fun TokenPickerSheet(
         }
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = "Insert Dynamic Token",
         onDismiss = onDismiss

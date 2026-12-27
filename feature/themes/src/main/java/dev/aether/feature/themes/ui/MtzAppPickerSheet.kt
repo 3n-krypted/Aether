@@ -30,7 +30,11 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
-import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
@@ -52,9 +56,9 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosModalSheet
+import androidx.compose.material.icons.rounded.Search
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherModalSheet
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
@@ -110,9 +114,9 @@ internal fun MtzAppPickerSheet(
         !trimmedQuery.contains("..") &&
         apps.none { it.packageName == trimmedQuery }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
-        title = "Select App to Theme",
+        title = "Select app to theme",
         onDismiss = onDismiss
     ) {
         Column(
@@ -130,9 +134,10 @@ internal fun MtzAppPickerSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
-                AetherIcon(
+                Icon(
                     imageVector = Icons.Rounded.Search,
-                    tint = AetherColors.LabelSecondary,
+                    contentDescription = null,
+                    tint = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.size(18.dp)
                 )
                 Box(modifier = Modifier.weight(1f)) {
@@ -154,29 +159,15 @@ internal fun MtzAppPickerSheet(
                     )
                 }
                 if (query.isNotEmpty()) {
-                    Box(
-                        modifier = Modifier
-                            .size(48.dp)
-                            .semantics {
-                                contentDescription = "Clear search"
-                                role = Role.Button
-                            }
-                            .tactileClick { query = "" },
-                        contentAlignment = Alignment.Center
+                    IconButton(
+                        onClick = { query = "" },
+                        modifier = Modifier.size(48.dp)
                     ) {
-                        Box(
-                            modifier = Modifier
-                                .size(24.dp)
-                                .clip(CircleShape)
-                                .background(AetherColors.SurfaceTertiary),
-                            contentAlignment = Alignment.Center
-                        ) {
-                            AetherIcon(
-                                imageVector = Icons.Rounded.Close,
-                                tint = AetherColors.LabelPrimary,
-                                modifier = Modifier.size(14.dp)
-                            )
-                        }
+                        Icon(
+                            imageVector = Icons.Rounded.Close,
+                            contentDescription = "Clear search",
+                            tint = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
                     }
                 }
             }
@@ -199,8 +190,9 @@ internal fun MtzAppPickerSheet(
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
-                    AetherIcon(
+                    Icon(
                         imageVector = Icons.Rounded.Add,
+                        contentDescription = null,
                         tint = AetherColors.Accent,
                         modifier = Modifier.size(18.dp)
                     )
@@ -230,11 +222,18 @@ internal fun MtzAppPickerSheet(
             ) {
                 when {
                     isLoading -> {
-                        BasicText(
-                            text = "Loading installed apps…",
-                            style = AetherTypography.Caption,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                            Text(
+                                text = "Loading installed apps…",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant
+                            )
+                        }
                     }
                     filtered.isEmpty() -> {
                         BasicText(
@@ -314,8 +313,9 @@ internal fun MtzAppPickerSheet(
                                                 verticalAlignment = Alignment.CenterVertically,
                                                 horizontalArrangement = Arrangement.spacedBy(3.dp)
                                             ) {
-                                                AetherIcon(
+                                                Icon(
                                                     imageVector = Icons.Rounded.Check,
+                                                    contentDescription = null,
                                                     tint = AetherColors.Accent,
                                                     modifier = Modifier.size(12.dp)
                                                 )
@@ -328,7 +328,7 @@ internal fun MtzAppPickerSheet(
                                     }
                                 }
                                 if (index < filtered.lastIndex) {
-                                    HairlineDivider(startIndent = true)
+                                    AetherDivider(startIndent = true)
                                 }
                             }
                         }

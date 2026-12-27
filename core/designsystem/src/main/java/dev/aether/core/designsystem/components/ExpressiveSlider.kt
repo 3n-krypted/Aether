@@ -36,6 +36,7 @@ import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
+import dev.aether.core.designsystem.theme.LocalAetherPalette
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import kotlin.math.abs
 import kotlin.math.roundToInt
@@ -231,6 +232,7 @@ fun ExpressiveSlider(
             },
         contentAlignment = Alignment.Center
     ) {
+        val palette = LocalAetherPalette.current
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -288,8 +290,8 @@ fun ExpressiveSlider(
                 }
             }
 
-            val inactiveColor = AetherColors.SurfaceTertiary
-            val activeColor = AetherColors.Accent
+            val inactiveColor = palette.SurfaceHighest
+            val activeColor = palette.Accent
 
             if (spectrumColors != null && spectrumColors.size >= 2) {
                 val spectrumBrush = Brush.horizontalGradient(
@@ -350,14 +352,14 @@ fun ExpressiveSlider(
                 val dotR = 2.dp.toPx()
                 if (gapLeft - trackStart > 10.dp.toPx()) {
                     drawCircle(
-                        color = AetherColors.SliderDotSubtle,
+                        color = palette.SliderDotSubtle,
                         radius = dotR,
                         center = Offset(trackStart + outerR, centerY)
                     )
                 }
                 if (trackEnd - gapRight > 10.dp.toPx()) {
                     drawCircle(
-                        color = AetherColors.SliderDotSubtle,
+                        color = palette.SliderDotSubtle,
                         radius = dotR,
                         center = Offset(trackEnd - outerR, centerY)
                     )
@@ -379,7 +381,7 @@ fun ExpressiveSlider(
                 )
                 if (trackEnd - gapRight > 10.dp.toPx()) {
                     drawCircle(
-                        color = AetherColors.SliderDot,
+                        color = palette.SliderDot,
                         radius = 2.dp.toPx(),
                         center = Offset(trackEnd - outerR, centerY)
                     )
@@ -388,17 +390,17 @@ fun ExpressiveSlider(
 
             if (centerZero && abs(thumbX - centerX) > hW + gap + 3.dp.toPx()) {
                 drawCircle(
-                    color = if (spectrumColors != null) AetherColors.OnAccent.copy(alpha = 0.80f) else AetherColors.LabelPrimary.copy(alpha = 0.72f),
+                    color = if (spectrumColors != null) palette.OnAccent.copy(alpha = 0.80f) else palette.LabelPrimary.copy(alpha = 0.72f),
                     radius = 2.dp.toPx(),
                     center = Offset(centerX, centerY)
                 )
             }
 
-            val handleColor = if (spectrumColors != null) AetherColors.LabelPrimary else AetherColors.Accent
+            val handleColor = if (spectrumColors != null) palette.LabelPrimary else palette.Accent
             val handleTop = centerY - hH * 0.5f
             val handleCorner = CornerRadius(hW * 0.5f, hW * 0.5f)
             drawRoundRect(
-                color = AetherColors.HandleShadow,
+                color = palette.HandleShadow,
                 topLeft = Offset(thumbX - hW * 0.5f - 1.dp.toPx(), handleTop - 1.dp.toPx()),
                 size = Size(hW + 2.dp.toPx(), hH + 2.dp.toPx()),
                 cornerRadius = CornerRadius(hW * 0.5f + 1.dp.toPx(), hW * 0.5f + 1.dp.toPx())

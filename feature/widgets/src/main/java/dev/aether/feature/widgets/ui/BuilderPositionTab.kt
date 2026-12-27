@@ -10,6 +10,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -56,8 +57,8 @@ import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosPillButton
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherButton
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -169,7 +170,7 @@ internal fun BuilderPositionTab(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(AetherColors.SurfaceSecondary)
                                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
@@ -199,7 +200,7 @@ internal fun BuilderPositionTab(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
+                                    .heightIn(min = 44.dp)
                                     .clip(RoundedCornerShape(10.dp))
                                     .background(AetherColors.SurfaceSecondary)
                                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
@@ -1346,7 +1347,7 @@ private fun BoundNumericSheet(
         runCatching { focusRequester.requestFocus() }
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = true,
         title = "Set ${axis.label} Value",
         onDismiss = onDismiss
@@ -1382,7 +1383,7 @@ private fun BoundNumericSheet(
                 .padding(horizontal = 16.dp, vertical = 14.dp)
         )
         Box(modifier = Modifier.height(12.dp))
-        IosPillButton(
+        AetherButton(
             label = "Apply",
             enabled = valid,
             modifier = Modifier.fillMaxWidth(),
@@ -1459,7 +1460,7 @@ private fun BoundStepperRow(
         Box(
             modifier = Modifier
                 .weight(1.25f)
-                .height(38.dp)
+                .heightIn(min = 44.dp)
                 .clip(RoundedCornerShape(10.dp))
                 .background(AetherColors.SurfaceSecondary)
                 .border(1.dp, AetherColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(10.dp))
@@ -1486,7 +1487,7 @@ private fun StepperButton(
 ) {
     Box(
         modifier = modifier
-            .height(38.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(AetherColors.SurfaceTertiary)
             .border(1.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
@@ -1559,7 +1560,7 @@ private fun PivotPresetPill(
 
     Box(
         modifier = modifier
-            .height(38.dp)
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(10.dp))
             .background(bgColor)
             .border(

@@ -5,12 +5,12 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosSegmentedRow
-import dev.aether.core.designsystem.components.IosToggleRow
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherConnectedRow
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherToggleRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.feature.wallpapers.model.ScaleMode
 import dev.aether.feature.wallpapers.model.WallpaperAdjustments
@@ -32,42 +32,41 @@ fun WallpaperSettingsSheet(
     onDelete: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = "Wallpaper",
         onDismiss = onDismiss
     ) {
-        IosGroupedSection {
-            IosActionRow(
-                label = "Color Adjustments",
-                labelColor = AetherColors.LabelPrimary,
+        AetherSection {
+            AetherActionRow(
+                label = "Color adjustments",
                 trailingText = if (adjustments.isDefault) "Default" else "Edited",
                 showChevron = true,
                 onClick = onOpenAdjustments
             )
-            HairlineDivider(startIndent = true)
-            IosSegmentedRow(
+            AetherDivider(startIndent = true)
+            AetherConnectedRow(
                 label = "Scale",
                 options = listOf(ScaleMode.CROP to "Crop", ScaleMode.FIT to "Fit"),
                 selected = config.scaleMode,
                 onSelect = onScaleModeChange
             )
             if (mediaType == WallpaperType.VIDEO) {
-                HairlineDivider(startIndent = true)
-                IosToggleRow(
+                AetherDivider(startIndent = true)
+                AetherToggleRow(
                     label = "Mute",
                     checked = config.muted,
                     onCheckedChange = onMutedChange
                 )
-                HairlineDivider(startIndent = true)
-                IosToggleRow(
-                    label = "Auto-Pause",
+                AetherDivider(startIndent = true)
+                AetherToggleRow(
+                    label = "Auto-pause",
                     checked = config.autoPause,
                     onCheckedChange = onAutoPauseChange
                 )
-                HairlineDivider(startIndent = true)
-                IosToggleRow(
-                    label = "Pause Playback",
+                AetherDivider(startIndent = true)
+                AetherToggleRow(
+                    label = "Pause playback",
                     checked = config.manuallyPaused,
                     onCheckedChange = onManualPauseChange
                 )
@@ -76,9 +75,9 @@ fun WallpaperSettingsSheet(
 
         if (mediaType == WallpaperType.VIDEO) {
             Spacer(modifier = Modifier.height(14.dp))
-            IosGroupedSection {
-                IosActionRow(
-                    label = "Add Control Center Tile",
+            AetherSection {
+                AetherActionRow(
+                    label = "Add Control Center tile",
                     labelColor = AetherColors.Accent,
                     onClick = onAddControlCenterTile
                 )
@@ -87,8 +86,8 @@ fun WallpaperSettingsSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        IosGroupedSection {
-            IosActionRow(
+        AetherSection {
+            AetherActionRow(
                 label = "Delete",
                 labelColor = AetherColors.Red,
                 onClick = onDelete

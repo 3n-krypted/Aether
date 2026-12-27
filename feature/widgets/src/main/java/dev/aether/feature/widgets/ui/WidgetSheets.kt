@@ -4,17 +4,17 @@ import android.os.Build
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
-import androidx.compose.foundation.text.BasicText
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
-import dev.aether.core.designsystem.components.IosToggleRow
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherModalSheet
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherToggleRow
 import dev.aether.core.designsystem.theme.AetherColors
-import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.feature.widgets.model.WidgetEngineConfig
 
 @Composable
@@ -34,14 +34,14 @@ fun WidgetEngineSheet(
     onRefreshAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
-        title = "Widgets",
+        title = "Widget settings",
         onDismiss = onDismiss
     ) {
-        IosGroupedSection(title = "Widget Studio") {
-            IosActionRow(
-                label = "Create New Widget",
+        AetherSection(title = "Widget Studio") {
+            AetherActionRow(
+                label = "Create new widget",
                 labelColor = AetherColors.Accent,
                 showChevron = true,
                 onClick = onCreateNewWidget
@@ -50,40 +50,37 @@ fun WidgetEngineSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        IosGroupedSection(title = "Sync & Permissions") {
-            IosToggleRow(
-                label = "Live 1-Min Clock Sync",
+        AetherSection(title = "Sync & permissions") {
+            AetherToggleRow(
+                label = "Live 1-min clock sync",
                 checked = config.liveTickEnabled,
                 onCheckedChange = onLiveTickChange
             )
-            HairlineDivider(startIndent = true)
-            IosToggleRow(
-                label = "Tap Animations",
+            AetherDivider(startIndent = true)
+            AetherToggleRow(
+                label = "Tap animations",
                 checked = config.tapAnimationsEnabled,
                 onCheckedChange = onTapAnimationsChange
             )
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Exact Clock Alarm",
-                    labelColor = AetherColors.LabelPrimary,
+                AetherDivider(startIndent = true)
+                AetherActionRow(
+                    label = "Exact clock alarm",
                     trailingText = if (exactAlarmEnabled) "Enabled" else "Enable",
                     showChevron = true,
                     onClick = onOpenExactAlarm
                 )
             }
-            HairlineDivider(startIndent = true)
-            IosActionRow(
-                label = "Now Playing Access",
-                labelColor = AetherColors.LabelPrimary,
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = "Now Playing access",
                 trailingText = if (mediaAccessEnabled) "Enabled" else "Enable",
                 showChevron = true,
                 onClick = onOpenMediaAccess
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
-                label = "Background Autostart",
-                labelColor = AetherColors.LabelPrimary,
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = "Background autostart",
                 showChevron = true,
                 onClick = onOpenAutostart
             )
@@ -91,16 +88,16 @@ fun WidgetEngineSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        IosGroupedSection(title = "Import Tools") {
-            IosActionRow(
-                label = "Smart Paste JSON from Clipboard",
+        AetherSection(title = "Import tools") {
+            AetherActionRow(
+                label = "Smart paste JSON from clipboard",
                 labelColor = AetherColors.Accent,
+                showChevron = true,
                 onClick = onPasteJson
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Download SKILL.md",
-                labelColor = AetherColors.LabelPrimary,
                 trailingText = "Downloads",
                 onClick = onExportAiSkill
             )
@@ -108,9 +105,9 @@ fun WidgetEngineSheet(
 
         Spacer(modifier = Modifier.height(14.dp))
 
-        IosGroupedSection {
-            IosActionRow(
-                label = "Refresh All",
+        AetherSection {
+            AetherActionRow(
+                label = "Refresh all",
                 onClick = onRefreshAll
             )
         }
@@ -127,29 +124,31 @@ fun NotificationAccessGuideSheet(
 ) {
     val showRestrictedStep = Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU && !mediaAccessEnabled
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
-        title = "Notification Access",
+        title = "Notification access",
         onDismiss = onDismiss
     ) {
-        BasicText(
+        Text(
             text = "Used only for Now Playing controls, album art, and notif_* widget tokens.",
-            style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+            style = MaterialTheme.typography.bodySmall,
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
             modifier = Modifier.padding(horizontal = 4.dp)
         )
 
         Spacer(modifier = Modifier.height(14.dp))
 
         if (showRestrictedStep) {
-            IosGroupedSection(title = "1. Allow Restricted Settings") {
-                BasicText(
+            AetherSection(title = "1. Allow restricted settings") {
+                Text(
                     text = "If Aether is grayed out, tap ⋮ (top right) → Allow restricted settings.",
-                    style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Open App Info",
+                AetherDivider(startIndent = true)
+                AetherActionRow(
+                    label = "Open app info",
                     labelColor = AetherColors.Accent,
                     showChevron = true,
                     onClick = onOpenAppInfo
@@ -159,20 +158,21 @@ fun NotificationAccessGuideSheet(
             Spacer(modifier = Modifier.height(14.dp))
         }
 
-        IosGroupedSection(
-            title = if (showRestrictedStep) "2. Enable Notification Access" else "Enable Notification Access"
+        AetherSection(
+            title = if (showRestrictedStep) "2. Enable notification access" else "Enable notification access"
         ) {
             if (!mediaAccessEnabled) {
-                BasicText(
+                Text(
                     text = "Select Aether, wait for the system prompt, then tap OK.",
-                    style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                     modifier = Modifier.padding(horizontal = 16.dp, vertical = 12.dp)
                 )
-                HairlineDivider(startIndent = true)
+                AetherDivider(startIndent = true)
             }
-            IosActionRow(
-                label = "Open Notification Access",
-                labelColor = if (mediaAccessEnabled) AetherColors.LabelPrimary else AetherColors.Accent,
+            AetherActionRow(
+                label = "Open notification access",
+                labelColor = if (mediaAccessEnabled) MaterialTheme.colorScheme.onSurface else AetherColors.Accent,
                 trailingText = if (mediaAccessEnabled) "Enabled" else null,
                 showChevron = true,
                 onClick = onOpenNotificationAccess

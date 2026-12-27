@@ -39,6 +39,7 @@ import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.ime
 import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBars
@@ -107,12 +108,12 @@ import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherFilePickerBackend
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.AetherModalSheetState
-import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
-import dev.aether.core.designsystem.components.DiscardChangesSheet
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosActionRow
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosModalSheet
+import dev.aether.core.designsystem.components.ConfirmDestructiveDialog
+import dev.aether.core.designsystem.components.DiscardChangesDialog
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherModalSheet
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -1462,7 +1463,7 @@ fun WidgetStudioScreen(
             )
         }
 
-        DiscardChangesSheet(
+        DiscardChangesDialog(
             visible = showDiscardStudio,
             onKeepEditing = { showDiscardStudio = false },
             onDiscard = {
@@ -1470,7 +1471,7 @@ fun WidgetStudioScreen(
                 onClose()
             }
         )
-        DiscardChangesSheet(
+        DiscardChangesDialog(
             visible = showDiscardJson,
             onKeepEditing = { showDiscardJson = false },
             onDiscard = {
@@ -1478,7 +1479,7 @@ fun WidgetStudioScreen(
                 showJsonEditor = false
             }
         )
-        ConfirmDestructiveSheet(
+        ConfirmDestructiveDialog(
             visible = showDeleteWidgetConfirm,
             title = "Delete widget?",
             message = "'$displayName' will be permanently removed from Aether.",
@@ -1568,7 +1569,7 @@ private fun StudioTargetPillRow(
                 }
                 Row(
                     modifier = Modifier
-                        .height(34.dp)
+                        .heightIn(min = 44.dp)
                         .clip(CircleShape)
                         .background(AetherColors.SelectionTint)
                         .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.5f), CircleShape)
@@ -1601,7 +1602,7 @@ private fun StudioTargetPillRow(
                 val count = target.paths.size
                 Row(
                     modifier = Modifier
-                        .height(34.dp)
+                        .heightIn(min = 44.dp)
                         .clip(CircleShape)
                         .background(AetherColors.SelectionTint)
                         .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.5f), CircleShape)
@@ -1793,6 +1794,7 @@ private fun StudioStageSection(
         ) {
             StudioCircleButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
                 onClick = onClose
             )
 
@@ -1801,7 +1803,7 @@ private fun StudioStageSection(
                     .weight(1f, fill = false)
                     .padding(horizontal = 10.dp)
                     .clip(CircleShape)
-                    .background(AetherColors.BadgeScrim)
+                    .background(AetherColors.OverlayPill)
                     .border(0.5.dp, AetherColors.Outline, CircleShape)
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
@@ -1821,42 +1823,44 @@ private fun StudioStageSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val ctaBg by animateColorAsState(
-                    targetValue = if (hasUnsavedChanges) AetherColors.Accent else AetherColors.OverlayPill,
+                    targetValue = AetherColors.Accent,
                     animationSpec = AetherMotion.expressiveEffectsSpring(),
                     label = "studioCtaBg"
                 )
                 val ctaFg by animateColorAsState(
-                    targetValue = if (hasUnsavedChanges) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                    targetValue = AetherColors.OnAccent,
                     animationSpec = AetherMotion.expressiveEffectsSpring(),
                     label = "studioCtaFg"
                 )
                 Box(
                     modifier = Modifier
-                        .height(38.dp)
-                        .clip(CircleShape)
-                        .background(ctaBg)
-                        .border(
-                            width = 0.5.dp,
-                            color = if (hasUnsavedChanges) Color.Transparent else AetherColors.Hairline,
-                            shape = CircleShape
-                        )
-                        .tactileClick(onClick = if (hasUnsavedChanges) onSave else onPin)
-                        .padding(horizontal = 14.dp),
+                        .heightIn(min = 48.dp)
+                        .tactileClick(onClick = if (hasUnsavedChanges) onSave else onPin),
                     contentAlignment = Alignment.Center
                 ) {
-                    BasicText(
-                        text = if (hasUnsavedChanges) "Save" else "Pin ${selectedPinSlot.label}",
-                        maxLines = 1,
-                        softWrap = false,
-                        style = AetherTypography.Caption.copy(
-                            color = ctaFg,
-                            fontWeight = FontWeight.Bold
+                    Box(
+                        modifier = Modifier
+                            .height(38.dp)
+                            .clip(CircleShape)
+                            .background(ctaBg)
+                            .padding(horizontal = 14.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = if (hasUnsavedChanges) "Save" else "Pin ${selectedPinSlot.label}",
+                            maxLines = 1,
+                            softWrap = false,
+                            style = AetherTypography.Caption.copy(
+                                color = ctaFg,
+                                fontWeight = FontWeight.Bold
+                            )
                         )
-                    )
+                    }
                 }
 
                 StudioCircleButton(
                     icon = Icons.Rounded.MoreHoriz,
+                    contentDescription = "More options",
                     onClick = onOpenOverflow
                 )
             }
@@ -1883,19 +1887,19 @@ private fun StudioOverflowMenuSheet(
     val scope = rememberCoroutineScope()
     val haptics = rememberAetherHaptics()
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = displayName,
         onDismiss = onDismiss
     ) {
-        IosGroupedSection {
-            IosActionRow(
+        AetherSection {
+            AetherActionRow(
                 label = "Edit JSON",
                 labelColor = AetherColors.LabelPrimary,
                 onClick = onOpenJsonEditor
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Copy Preset JSON",
                 labelColor = AetherColors.LabelPrimary,
                 onClick = {
@@ -1910,8 +1914,8 @@ private fun StudioOverflowMenuSheet(
                     }
                 }
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Rename",
                 labelColor = AetherColors.LabelPrimary,
                 onClick = {
@@ -1919,8 +1923,8 @@ private fun StudioOverflowMenuSheet(
                     onOpenRename()
                 }
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Duplicate",
                 labelColor = AetherColors.LabelPrimary,
                 onClick = {
@@ -1937,8 +1941,8 @@ private fun StudioOverflowMenuSheet(
                     }
                 }
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Download .aether",
                 labelColor = AetherColors.LabelPrimary,
                 trailingText = "Downloads",
@@ -1956,16 +1960,16 @@ private fun StudioOverflowMenuSheet(
                     }
                 }
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Refresh",
                 onClick = {
                     onDismiss()
                     onRefresh()
                 }
             )
-            HairlineDivider(startIndent = true)
-            IosActionRow(
+            AetherDivider(startIndent = true)
+            AetherActionRow(
                 label = "Delete Widget",
                 labelColor = AetherColors.Red,
                 onClick = {
@@ -1995,12 +1999,12 @@ private fun StudioRenameSheet(
         if (visible) renameDraft = initialName
     }
 
-    IosModalSheet(
+    AetherModalSheet(
         visible = visible,
         title = "Rename Widget",
         onDismiss = onDismiss
     ) {
-        IosGroupedSection {
+        AetherSection {
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
@@ -2023,8 +2027,8 @@ private fun StudioRenameSheet(
             }
         }
         Spacer(modifier = Modifier.height(14.dp))
-        IosGroupedSection {
-            IosActionRow(
+        AetherSection {
+            AetherActionRow(
                 label = "Save Name",
                 labelColor = AetherColors.Accent,
                 onClick = {
@@ -2156,7 +2160,7 @@ private fun WidgetJsonEditorOverlay(
 
             Box(
                 modifier = Modifier
-                    .height(38.dp)
+                    .heightIn(min = 44.dp)
                     .clip(CircleShape)
                     .background(if (canSave) AetherColors.Accent else AetherColors.SurfaceSecondary)
                     .tactileClick(enabled = canSave) {
@@ -2336,7 +2340,7 @@ private fun WidgetJsonEditorOverlay(
             }
         }
 
-        ConfirmDestructiveSheet(
+        ConfirmDestructiveDialog(
             visible = showRevertConfirm,
             title = "Revert JSON edits?",
             message = "Your unsaved JSON changes will be replaced with the last saved version.",
@@ -2405,10 +2409,13 @@ private fun StageBackdropCanvas(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(100.dp)
+                    .height(108.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(AetherColors.Canvas.copy(alpha = 0.53f), Color.Transparent)
+                            listOf(
+                                AetherColors.Canvas.copy(alpha = if (AetherColors.IsDark) 0.58f else 0.80f),
+                                Color.Transparent
+                            )
                         )
                     )
             )
@@ -2418,10 +2425,13 @@ private fun StageBackdropCanvas(
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(100.dp)
+                    .height(108.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(AetherColors.Canvas.copy(alpha = 0.44f), Color.Transparent)
+                            listOf(
+                                AetherColors.Canvas.copy(alpha = if (AetherColors.IsDark) 0.52f else 0.78f),
+                                Color.Transparent
+                            )
                         )
                     )
             )
@@ -2440,12 +2450,13 @@ private fun StageBackdropCanvas(
 @Composable
 private fun StudioCircleButton(
     icon: ImageVector,
+    contentDescription: String? = null,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
     val pressed by interactionSource.collectIsPressedAsState()
     val corner by animateDpAsState(
-        targetValue = if (pressed) 11.dp else 19.dp,
+        targetValue = if (pressed) 12.dp else 20.dp,
         animationSpec = AetherMotion.expressiveSpatialSpring(),
         label = "studioBtnCorner"
     )
@@ -2458,26 +2469,34 @@ private fun StudioCircleButton(
 
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(AetherColors.OverlayPill)
-            .border(0.5.dp, AetherColors.Hairline, shape)
+            .size(48.dp)
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = AetherColors.LabelPrimary),
+                indication = null,
+                role = androidx.compose.ui.semantics.Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
-        AetherIcon(
-            imageVector = icon,
-            tint = AetherColors.LabelPrimary,
-            modifier = Modifier.size(19.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(shape)
+                .background(AetherColors.OverlayPill)
+                .border(1.dp, AetherColors.Outline.copy(alpha = 0.5f), shape),
+            contentAlignment = Alignment.Center
+        ) {
+            AetherIcon(
+                imageVector = icon,
+                tint = AetherColors.LabelPrimary,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(20.dp)
+            )
+        }
     }
 }
 
@@ -2574,7 +2593,7 @@ private fun StudioMiniToolbar(
 ) {
     Row(
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(3.dp)
+        horizontalArrangement = Arrangement.spacedBy(0.dp)
     ) {
         StudioMiniIconButton(
             icon = Icons.AutoMirrored.Rounded.Undo,
@@ -2606,23 +2625,29 @@ private fun StudioMiniToolbar(
         )
         Box(
             modifier = Modifier
-                .height(34.dp)
-                .clip(RoundedCornerShape(10.dp))
-                .background(AetherColors.SurfaceSecondary)
-                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
-                .tactileClick(pressedScale = 0.94f, onClick = onOpenJson)
-                .padding(horizontal = 7.dp),
+                .heightIn(min = 48.dp)
+                .tactileClick(pressedScale = 0.94f, onClick = onOpenJson),
             contentAlignment = Alignment.Center
         ) {
-            BasicText(
-                text = "JSON",
-                maxLines = 1,
-                style = AetherTypography.TabLabel.copy(
-                    color = AetherColors.LabelPrimary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold
+            Box(
+                modifier = Modifier
+                    .height(34.dp)
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(AetherColors.SurfaceSecondary)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(10.dp))
+                    .padding(horizontal = 8.dp),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = "JSON",
+                    maxLines = 1,
+                    style = AetherTypography.TabLabel.copy(
+                        color = AetherColors.LabelPrimary,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.Bold
+                    )
                 )
-            )
+            }
         }
     }
 }
@@ -2643,23 +2668,29 @@ private fun StudioMiniIconButton(
     }
     Box(
         modifier = Modifier
-            .size(34.dp)
-            .clip(RoundedCornerShape(10.dp))
-            .background(bg)
-            .border(
-                width = 0.5.dp,
-                color = if (active) Color.Transparent else AetherColors.Hairline,
-                shape = RoundedCornerShape(10.dp)
-            )
+            .size(width = 40.dp, height = 48.dp)
             .tactileClick(enabled = enabled, pressedScale = 0.92f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        AetherIcon(
-            imageVector = icon,
-            tint = tint,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(16.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(34.dp)
+                .clip(RoundedCornerShape(10.dp))
+                .background(bg)
+                .border(
+                    width = 0.5.dp,
+                    color = if (active) Color.Transparent else AetherColors.Hairline,
+                    shape = RoundedCornerShape(10.dp)
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            AetherIcon(
+                imageVector = icon,
+                tint = tint,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(17.dp)
+            )
+        }
     }
 }
 

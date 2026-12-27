@@ -56,7 +56,7 @@ import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
-import dev.aether.core.designsystem.components.IosSwitch
+import dev.aether.core.designsystem.components.AetherSwitch
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -218,7 +218,7 @@ internal fun UnifiedWidgetStyleTab(
             }
 
             StudioColorRowSection(
-                label = "Surface Tint",
+                label = "Surface tint",
                 swatches = CURATED_SURFACE_TINTS,
                 wallpaperSwatches = wallpaperPalette.surfaceTints,
                 selectedHex = detectedTintHex,
@@ -251,7 +251,7 @@ internal fun UnifiedWidgetStyleTab(
 
             val liveBgOpacity = bgOpacity
             StudioSliderRow(
-                label = "Background Opacity",
+                label = "Background opacity",
                 valueLabel = "${(liveBgOpacity * 100f).roundToInt()}%",
                 value = liveBgOpacity,
                 valueRange = 0f..1f,
@@ -507,7 +507,7 @@ internal fun UnifiedWidgetStyleTab(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .height(38.dp)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(11.dp))
                         .background(AetherColors.SurfaceSecondary)
                         .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(11.dp))
@@ -700,7 +700,7 @@ internal fun UnifiedWidgetStyleTab(
                         fontWeight = FontWeight.Medium
                     )
                 )
-                IosSwitch(
+                AetherSwitch(
                     checked = gradEnabled,
                     onCheckedChange = { enabled ->
                         state.updateCanvas { current ->
@@ -1025,7 +1025,7 @@ internal fun WallpaperAutoMatchCard(
     ) {
         Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
             BasicText(
-                text = "Wallpaper Palette",
+                text = "Wallpaper palette",
                 style = AetherTypography.Caption.copy(
                     color = AetherColors.LabelPrimary,
                     fontWeight = FontWeight.SemiBold
@@ -1099,13 +1099,16 @@ internal fun StudioColorRowSection(
         label = label,
         trailing = selectedHex?.uppercase() ?: "Preset"
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
-        ) {
+        val scrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(scrollState)
+                    .padding(end = 14.dp),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
             swatches.forEach { swatch ->
                 val isSelected = if (swatch.hex == null) {
                     selectedHex.isNullOrBlank()
@@ -1141,24 +1144,44 @@ internal fun StudioColorRowSection(
             val hexActive = showHexInput || isCustomHexSelected
             Box(
                 modifier = Modifier
-                    .height(30.dp)
-                    .clip(CircleShape)
-                    .background(
-                        if (hexActive) AetherColors.Accent
-                        else AetherColors.SurfaceSecondary
-                    )
-                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                    .tactileClick(onClick = onToggleHexInput)
-                    .padding(horizontal = 11.dp),
+                    .heightIn(min = 48.dp)
+                    .tactileClick(onClick = onToggleHexInput),
                 contentAlignment = Alignment.Center
             ) {
-                BasicText(
-                    text = "#HEX",
-                    style = AetherTypography.TabLabel.copy(
-                        color = if (hexActive) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                        fontSize = 11.sp,
-                        fontWeight = if (hexActive) FontWeight.Bold else FontWeight.SemiBold
+                Box(
+                    modifier = Modifier
+                        .height(32.dp)
+                        .clip(CircleShape)
+                        .background(
+                            if (hexActive) AetherColors.Accent
+                            else AetherColors.SurfaceSecondary
+                        )
+                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                        .padding(horizontal = 12.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "#HEX",
+                        style = AetherTypography.TabLabel.copy(
+                            color = if (hexActive) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                            fontSize = 11.sp,
+                            fontWeight = if (hexActive) FontWeight.Bold else FontWeight.SemiBold
+                        )
                     )
+                }
+            }
+        }
+            if (scrollState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.CenterEnd)
+                        .width(24.dp)
+                        .height(48.dp)
+                        .background(
+                            androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                listOf(Color.Transparent, AetherColors.SurfaceElevated)
+                            )
+                        )
                 )
             }
         }
@@ -1273,7 +1296,7 @@ internal fun StudioChip(
 
     Box(
         modifier = modifier
-            .height(38.dp)
+            .heightIn(min = 44.dp)
             .clip(shape)
             .background(bg)
             .border(

@@ -65,9 +65,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosSwitch
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherSwitch
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -314,7 +314,7 @@ internal fun InlineLayerTapSection(
                 }
             }
 
-            IosGroupedSection(title = "On Tap") {
+            AetherSection(title = "On Tap") {
                 val subtitle = when {
                     !hasSelection -> "Select a layer first"
                     isLinked && linkedZone != null -> linkedZone.action.displayLabel(selectedAppLabels)
@@ -351,7 +351,7 @@ internal fun InlineLayerTapSection(
                         )
                     }
 
-                    IosSwitch(
+                    AetherSwitch(
                         checked = isLinked,
                         enabled = hasSelection,
                         onCheckedChange = { checked ->
@@ -366,7 +366,7 @@ internal fun InlineLayerTapSection(
                     val zone = linkedZone
                     val activeKind = zone.action.toKind()
 
-                    HairlineDivider(startIndent = false)
+                    AetherDivider(startIndent = false)
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

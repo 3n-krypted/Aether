@@ -99,10 +99,11 @@ import androidx.compose.ui.window.DialogWindowProvider
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
-import dev.aether.core.designsystem.components.HairlineDivider
-import dev.aether.core.designsystem.components.IosGroupedSection
-import dev.aether.core.designsystem.components.IosSwitch
+import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherSwitch
 import dev.aether.core.designsystem.theme.AetherColors
+import dev.aether.core.designsystem.theme.LocalAetherPalette
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
@@ -3326,9 +3327,10 @@ private fun BuilderSwatchDot(
                 )
             )
         } else if (swatch.isTransparent) {
+            val palette = LocalAetherPalette.current
             Canvas(modifier = Modifier.size(22.dp)) {
                 drawLine(
-                    color = AetherColors.Red.copy(alpha = 0.85f),
+                    color = palette.Red.copy(alpha = 0.85f),
                     start = Offset(4f, size.height - 4f),
                     end = Offset(size.width - 4f, 4f),
                     strokeWidth = 2.dp.toPx(),
@@ -3724,7 +3726,7 @@ private fun BuilderToggleRow(
                 fontWeight = FontWeight.Medium
             )
         )
-        IosSwitch(
+        AetherSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange
         )
@@ -3817,7 +3819,7 @@ private fun BuilderChip(
 
     Box(
         modifier = modifier
-            .height(36.dp)
+            .heightIn(min = 44.dp)
             .widthIn(min = 52.dp)
             .clip(shape)
             .background(bg)
@@ -3859,7 +3861,7 @@ private fun BuilderActionChip(
     val shape = RoundedCornerShape(13.dp)
     Row(
         modifier = modifier
-            .height(36.dp)
+            .heightIn(min = 44.dp)
             .clip(shape)
             .background(AetherColors.SurfaceSecondary)
             .border(0.5.dp, AetherColors.Hairline, shape)

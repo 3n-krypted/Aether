@@ -1,6 +1,5 @@
 package dev.aether.core.designsystem.components
 
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.interaction.MutableInteractionSource
@@ -9,19 +8,20 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.Row
-import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.ChevronRight
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.Icon
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
@@ -35,44 +35,41 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import dev.aether.core.designsystem.theme.AetherColors
-import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 
 @Composable
-fun HairlineDivider(
+fun AetherDivider(
     modifier: Modifier = Modifier,
     startIndent: Boolean = false
 ) {
-    Box(
-        modifier = modifier
-            .fillMaxWidth()
-            .padding(horizontal = if (startIndent) 12.dp else 0.dp)
-            .height(2.dp)
-            .background(AetherColors.SeamDivider)
+    HorizontalDivider(
+        modifier = modifier.padding(horizontal = if (startIndent) 16.dp else 0.dp),
+        thickness = 1.dp,
+        color = MaterialTheme.colorScheme.outlineVariant.copy(alpha = 0.55f)
     )
 }
 
 @Composable
-fun IosGroupedSection(
+fun AetherSection(
     modifier: Modifier = Modifier,
     title: String? = null,
-    containerColor: Color = AetherColors.SurfaceSecondary,
+    containerColor: Color = MaterialTheme.colorScheme.surfaceContainerHigh,
     content: @Composable ColumnScope.() -> Unit
 ) {
     Column(modifier = modifier.fillMaxWidth()) {
         if (!title.isNullOrBlank()) {
-            BasicText(
-                text = title.uppercase(),
-                style = AetherTypography.SectionTitle,
+            Text(
+                text = title,
+                style = MaterialTheme.typography.labelLarge,
+                color = MaterialTheme.colorScheme.primary,
                 modifier = Modifier.padding(start = 16.dp, bottom = 8.dp)
             )
         }
         Surface(
             modifier = Modifier.fillMaxWidth(),
-            shape = RoundedCornerShape(24.dp),
+            shape = RoundedCornerShape(20.dp),
             color = containerColor,
-            border = BorderStroke(0.5.dp, AetherColors.Hairline)
+            tonalElevation = 0.dp
         ) {
             Column(
                 modifier = Modifier.fillMaxWidth(),
@@ -83,28 +80,29 @@ fun IosGroupedSection(
 }
 
 @Composable
-fun IosValueRow(
+fun AetherValueRow(
     label: String,
     value: String,
     modifier: Modifier = Modifier,
-    valueColor: Color = AetherColors.LabelSecondary,
+    valueColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     trailingDotColor: Color? = null
 ) {
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 56.dp)
             .semantics(mergeDescendants = true) {}
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        BasicText(
+        Text(
             text = label,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
-            style = AetherTypography.Body
+            style = MaterialTheme.typography.bodyLarge,
+            color = MaterialTheme.colorScheme.onSurface
         )
         Row(
             verticalAlignment = Alignment.CenterVertically,
@@ -118,25 +116,26 @@ fun IosValueRow(
                         .background(trailingDotColor)
                 )
             }
-            BasicText(
+            Text(
                 text = value,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.Body.copy(
-                    color = valueColor,
-                    fontWeight = FontWeight.Medium
-                )
+                style = MaterialTheme.typography.bodyMedium.copy(
+                    fontWeight = FontWeight.Medium,
+                    fontFeatureSettings = "tnum"
+                ),
+                color = valueColor
             )
         }
     }
 }
 
 @Composable
-fun IosActionRow(
+fun AetherActionRow(
     label: String,
     onClick: () -> Unit,
     modifier: Modifier = Modifier,
-    labelColor: Color = AetherColors.Accent,
+    labelColor: Color = MaterialTheme.colorScheme.onSurface,
     trailingText: String? = null,
     showChevron: Boolean = false,
     enabled: Boolean = true,
@@ -146,57 +145,58 @@ fun IosActionRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .heightIn(min = 54.dp)
+            .heightIn(min = 56.dp)
             .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = AetherColors.LabelPrimary),
+                indication = ripple(color = MaterialTheme.colorScheme.onSurface),
                 enabled = enabled,
                 role = Role.Button,
                 onClick = onClick
             )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        BasicText(
+        Text(
             text = label,
             maxLines = 2,
             overflow = TextOverflow.Ellipsis,
             modifier = Modifier.weight(1f),
-            style = AetherTypography.BodyMedium.copy(
-                color = labelColor.copy(alpha = if (enabled) 1f else 0.42f)
-            )
+            style = MaterialTheme.typography.bodyLarge.copy(fontWeight = FontWeight.Medium),
+            color = labelColor.copy(alpha = if (enabled) 1f else 0.38f)
         )
         if (!trailingText.isNullOrBlank() || trailingDotColor != null || showChevron) {
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp)
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 if (trailingDotColor != null) {
                     Box(
                         modifier = Modifier
-                            .size(7.dp)
+                            .size(8.dp)
                             .clip(CircleShape)
                             .background(trailingDotColor)
                     )
                 }
                 if (!trailingText.isNullOrBlank()) {
-                    BasicText(
+                    Text(
                         text = trailingText,
                         maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.Caption.copy(
-                            color = AetherColors.LabelSecondary,
+                        style = MaterialTheme.typography.bodySmall.copy(
+                            fontWeight = FontWeight.Medium,
                             fontFeatureSettings = "tnum"
-                        )
+                        ),
+                        color = MaterialTheme.colorScheme.onSurfaceVariant
                     )
                 }
                 if (showChevron) {
-                    AetherIcon(
+                    Icon(
                         imageVector = Icons.Rounded.ChevronRight,
-                        tint = AetherColors.LabelSecondary,
-                        modifier = Modifier.size(18.dp)
+                        contentDescription = null,
+                        tint = MaterialTheme.colorScheme.onSurfaceVariant,
+                        modifier = Modifier.size(20.dp)
                     )
                 }
             }
@@ -205,14 +205,14 @@ fun IosActionRow(
 }
 
 @Composable
-fun IosToggleRow(
+fun AetherToggleRow(
     label: String,
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
     enabled: Boolean = true,
     subtitle: String? = null,
-    subtitleColor: Color = AetherColors.LabelSecondary,
+    subtitleColor: Color = MaterialTheme.colorScheme.onSurfaceVariant,
     statusDotColor: Color? = null
 ) {
     val haptics = rememberAetherHaptics()
@@ -227,13 +227,13 @@ fun IosToggleRow(
                 enabled = enabled,
                 role = Role.Switch,
                 interactionSource = interactionSource,
-                indication = ripple(color = AetherColors.LabelPrimary),
+                indication = ripple(color = MaterialTheme.colorScheme.onSurface),
                 onValueChange = { next ->
                     haptics.toggle(next)
                     onCheckedChange(next)
                 }
             )
-            .padding(horizontal = 18.dp, vertical = 12.dp),
+            .padding(horizontal = 16.dp, vertical = 12.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
@@ -241,13 +241,12 @@ fun IosToggleRow(
             modifier = Modifier.weight(1f),
             verticalArrangement = Arrangement.spacedBy(2.dp)
         ) {
-            BasicText(
+            Text(
                 text = label,
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.Body.copy(
-                    color = AetherColors.LabelPrimary.copy(alpha = if (enabled) 1f else 0.42f)
-                )
+                style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface.copy(alpha = if (enabled) 1f else 0.38f)
             )
             if (!subtitle.isNullOrBlank()) {
                 Row(
@@ -262,18 +261,17 @@ fun IosToggleRow(
                                 .background(statusDotColor)
                         )
                     }
-                    BasicText(
+                    Text(
                         text = subtitle,
-                        maxLines = 1,
+                        maxLines = 2,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.Caption.copy(
-                            color = subtitleColor.copy(alpha = if (enabled) 1f else 0.42f)
-                        )
+                        style = MaterialTheme.typography.bodySmall,
+                        color = subtitleColor.copy(alpha = if (enabled) 1f else 0.38f)
                     )
                 }
             }
         }
-        IosSwitch(
+        AetherSwitch(
             checked = checked,
             onCheckedChange = onCheckedChange,
             enabled = enabled,

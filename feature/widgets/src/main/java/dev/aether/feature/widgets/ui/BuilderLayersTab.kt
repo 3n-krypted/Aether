@@ -65,7 +65,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherIcon
-import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
+import dev.aether.core.designsystem.components.ConfirmDestructiveDialog
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -477,8 +477,8 @@ internal fun BuilderLayersTab(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(AetherColors.SurfaceSecondary)
                                     .tactileClick(pressedScale = 0.92f) {
                                         haptics.tick()
@@ -505,8 +505,8 @@ internal fun BuilderLayersTab(
                             Box(
                                 modifier = Modifier
                                     .weight(1f)
-                                    .height(38.dp)
-                                    .clip(RoundedCornerShape(9.dp))
+                                    .heightIn(min = 44.dp)
+                                    .clip(RoundedCornerShape(10.dp))
                                     .background(AetherColors.SurfaceSecondary)
                                     .alpha(if (canDistribute) 1f else 0.35f)
                                     .tactileClick(enabled = canDistribute, pressedScale = 0.94f) {
@@ -684,7 +684,7 @@ internal fun BuilderLayersTab(
             2 -> "${droppedParts[0]} and ${droppedParts[1]}"
             else -> droppedParts.dropLast(1).joinToString(", ") + ", and " + droppedParts.last()
         }
-        ConfirmDestructiveSheet(
+        ConfirmDestructiveDialog(
             visible = true,
             title = "Drop group transforms?",
             message = "This group has $droppedSummary that can't be transferred directly to ungrouped layers. Ungroup anyway?",

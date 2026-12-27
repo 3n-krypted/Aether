@@ -1,6 +1,7 @@
 package dev.aether.app
 
 import android.content.Context
+import dev.aether.app.ui.AppearanceStore
 import dev.aether.app.update.AppUpdateManager
 import dev.aether.core.shizuku.ShizukuBridge
 import dev.aether.core.storage.AppDirectories
@@ -12,6 +13,7 @@ import dev.aether.feature.widgets.data.WidgetRepository
 class AppContainer(context: Context) {
     val directories = AppDirectories(context)
     val preferences = PreferencesStore(context)
+    val appearanceStore = AppearanceStore(preferences)
     val shizuku = ShizukuBridge(
         context = context,
         isDebuggable = BuildConfig.DEBUG,

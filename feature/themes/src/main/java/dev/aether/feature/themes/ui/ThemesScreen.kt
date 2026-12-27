@@ -47,7 +47,16 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Brush
 import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Scaffold
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TopAppBarDefaults
+import androidx.compose.ui.input.nestedscroll.nestedScroll
+import androidx.compose.ui.unit.Dp
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
@@ -73,13 +82,15 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
 import dev.aether.core.designsystem.components.AetherFilePickerBackend
 import dev.aether.core.designsystem.components.AetherFilePickerSheet
-import dev.aether.core.designsystem.components.CompactFrostedTopBar
-import dev.aether.core.designsystem.components.ConfirmBatchDeleteSheet
-import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
-import dev.aether.core.designsystem.components.HeaderIconButton
-import dev.aether.core.designsystem.components.LargeHeaderTitle
+import dev.aether.core.designsystem.components.AetherLargeTopAppBar
+import dev.aether.core.designsystem.components.AetherTopBarIconButton
+import dev.aether.core.designsystem.components.ConfirmBatchDeleteDialog
+import dev.aether.core.designsystem.components.ConfirmDestructiveDialog
+import dev.aether.core.designsystem.components.LocalAetherWindowMargin
 import dev.aether.core.designsystem.components.QuietEmptyState
 import dev.aether.core.designsystem.components.SelectionCheckBadge
 import dev.aether.core.designsystem.components.SelectionDeleteBar
@@ -100,22 +111,17 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThemesScreen(
     repository: ThemeRepository,
     shizukuTone: ShizukuPillTone,
     onShizukuClick: () -> Unit,
     showShizukuPill: Boolean = shizukuTone != ShizukuPillTone.Connected,
-    shizukuStatusLabel: String = when (shizukuTone) {
-        ShizukuPillTone.Connected -> "Connected"
-        ShizukuPillTone.Attention -> "Attention"
-        ShizukuPillTone.Offline -> "Inactive"
-    },
+    onOpenSettings: () -> Unit = {},
+    settingsNeedsAttention: Boolean = false,
+    bottomContentPadding: Dp = 0.dp,
     onOpenMtzStudio: (ThemePackage?) -> Unit = {},
-    updateStatusLabel: String = "",
-    hasAvailableUpdate: Boolean = false,
-    isCheckingUpdates: Boolean = false,
-    onCheckForUpdates: () -> Unit = {},
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     onThemeImported: suspend (ThemePackage) -> Pair<String, AetherBannerTone>? = { null },
     onRestoreThemeWidgets: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
@@ -327,98 +333,137 @@ fun ThemesScreen(
         Unit
     }
 
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
     val listState = rememberLazyListState()
-    val collapsePx = with(LocalDensity.current) { 56.dp.toPx() }
-    val collapseProgress by remember {
-        derivedStateOf {
-            if (listState.firstVisibleItemIndex > 0) 1f
-            else (listState.firstVisibleItemScrollOffset / collapsePx).coerceIn(0f, 1f)
-        }
-    }
+    val windowMargin = LocalAetherWindowMargin.current
 
     Box(modifier = Modifier.fillMaxSize()) {
+        Scaffold(
+            modifier = Modifier
+                .fillMaxSize()
+                .nestedScroll(scrollBehavior.nestedScrollConnection),
+            containerColor = MaterialTheme.colorScheme.surface,
+            topBar = {
+                if (selectionMode) {
+                    val allSelected = themes.isNotEmpty() && selectedIds.size == themes.size
+                    SelectionTopBar(
+                        selectedCount = selectedIds.size,
+                        allSelected = allSelected,
+                        onToggleSelectAll = {
+                            selectedIds = if (allSelected) emptySet() else themes.mapTo(mutableSetOf()) { it.id }
+                        },
+                        onDone = exitSelection
+                    )
+                } else {
+                    AetherLargeTopAppBar(
+                        title = "Themes",
+                        scrollBehavior = scrollBehavior
+                    ) {
+                        AnimatedVisibility(
+                            visible = showShizukuPill,
+                            enter = fadeIn(AetherMotion.defaultEffectsSpring()) +
+                                expandHorizontally(
+                                    animationSpec = AetherMotion.pillSpring(),
+                                    expandFrom = Alignment.End
+                                ),
+                            exit = fadeOut(AetherMotion.fastEffectsSpring()) +
+                                shrinkHorizontally(
+                                    animationSpec = AetherMotion.pillSpring(),
+                                    shrinkTowards = Alignment.End
+                                )
+                        ) {
+                            ShizukuStatusPill(tone = shizukuTone, onClick = onShizukuClick)
+                        }
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.CloudDownload,
+                            contentDescription = "Extract store theme",
+                            onClick = openStoreThemes
+                        )
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.Brush,
+                            contentDescription = "New icon pack in MTZ Studio",
+                            onClick = { onOpenMtzStudio(null) }
+                        )
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.Tune,
+                            contentDescription = "Guard and staging settings",
+                            onClick = { showConsoleSheet = true }
+                        )
+                        AetherTopBarIconButton(
+                            icon = Icons.Rounded.Settings,
+                            contentDescription = "Settings",
+                            showBadgeDot = settingsNeedsAttention,
+                            onClick = onOpenSettings
+                        )
+                    }
+                }
+            }
+        ) { innerPadding ->
         LazyColumn(
             state = listState,
-            modifier = Modifier.fillMaxSize(),
+            modifier = Modifier
+                .fillMaxSize()
+                .padding(top = innerPadding.calculateTopPadding()),
             contentPadding = PaddingValues(
-                start = 16.dp,
-                end = 16.dp,
-                bottom = if (selectionMode) 108.dp else 116.dp
+                start = windowMargin,
+                end = windowMargin,
+                top = 8.dp,
+                bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
             ),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            item(key = "header") {
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .statusBarsPadding()
-                        .padding(top = 54.dp)
-                ) {
-                    LargeHeaderTitle(
-                        title = "Themes",
-                        collapseProgress = { collapseProgress },
-                        horizontalPadding = 0.dp
-                    )
-                }
-            }
-
             if (!guardState.isActive && themes.isNotEmpty() && !selectionMode) {
                 item(key = "theme_guard_banner") {
-                    Row(
+                    Surface(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 48.dp)
-                            .clip(RoundedCornerShape(22.dp))
-                            .background(AetherColors.SurfaceSecondary)
-                            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
-                            .semantics(mergeDescendants = true) { role = Role.Button }
+                            .clip(RoundedCornerShape(20.dp))
                             .tactileClick(enabled = !isGuardToggling) {
                                 handleToggleGuard(true)
-                            }
-                            .padding(horizontal = 16.dp, vertical = 14.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            },
+                        shape = RoundedCornerShape(20.dp),
+                        color = MaterialTheme.colorScheme.secondaryContainer
                     ) {
-                        Column(
-                            modifier = Modifier.weight(1f),
-                            verticalArrangement = Arrangement.spacedBy(2.dp)
-                        ) {
-                            BasicText(
-                                text = if (guardState.isPausedBySystem) {
-                                    "Theme Guard Paused by OS"
-                                } else {
-                                    "Theme Guard Inactive"
-                                },
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontWeight = FontWeight.SemiBold
-                                )
-                            )
-                            BasicText(
-                                text = if (guardState.isPausedBySystem) {
-                                    "Tap to restart Guard & keep Battery set to No restrictions"
-                                } else {
-                                    "Tap to start silent background Guard (no Accessibility needed)"
-                                },
-                                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
-                            )
-                        }
-                        Box(
+                        Row(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(if (isGuardToggling) AetherColors.SurfaceSecondary else AetherColors.Accent)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .fillMaxWidth()
+                                .padding(horizontal = 16.dp, vertical = 14.dp),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
-                            BasicText(
-                                text = when {
+                            Column(
+                                modifier = Modifier.weight(1f),
+                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            ) {
+                                Text(
+                                    text = if (guardState.isPausedBySystem) {
+                                        "Theme Guard paused by OS"
+                                    } else {
+                                        "Theme Guard inactive"
+                                    },
+                                    style = MaterialTheme.typography.titleSmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer
+                                )
+                                Text(
+                                    text = if (guardState.isPausedBySystem) {
+                                        "Tap to restart Guard & keep Battery set to No restrictions"
+                                    } else {
+                                        "Start silent background Guard (no Accessibility needed)"
+                                    },
+                                    style = MaterialTheme.typography.bodySmall,
+                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                )
+                            }
+                            AetherButton(
+                                label = when {
                                     isGuardToggling -> "Enabling…"
                                     guardState.isPausedBySystem -> "Fix"
                                     else -> "Enable"
                                 },
-                                style = AetherTypography.Caption.copy(
-                                    color = if (isGuardToggling) AetherColors.LabelSecondary else AetherColors.OnAccent,
-                                    fontWeight = FontWeight.Bold
-                                )
+                                style = AetherButtonStyle.FILLED,
+                                compact = true,
+                                enabled = !isGuardToggling,
+                                onClick = { handleToggleGuard(true) }
                             )
                         }
                     }
@@ -429,12 +474,13 @@ fun ThemesScreen(
                 item(key = "empty") {
                     Box(
                         modifier = Modifier
-                            .fillParentMaxHeight(0.68f)
+                            .fillParentMaxHeight(0.64f)
                             .fillParentMaxWidth()
                     ) {
                         QuietEmptyState(
                             icon = Icons.Rounded.Layers,
-                            title = "No Themes",
+                            title = "No themes",
+                            subtitle = "Import .mtz themes or build a custom icon pack in MTZ Studio.",
                             onAction = launchImport
                         )
                     }
@@ -478,60 +524,6 @@ fun ThemesScreen(
                 }
             }
         }
-
-        if (selectionMode) {
-            val allSelected = themes.isNotEmpty() && selectedIds.size == themes.size
-            SelectionTopBar(
-                selectedCount = selectedIds.size,
-                allSelected = allSelected,
-                onToggleSelectAll = {
-                    selectedIds = if (allSelected) emptySet() else themes.mapTo(mutableSetOf()) { it.id }
-                },
-                onDone = exitSelection,
-                modifier = Modifier.align(Alignment.TopCenter)
-            )
-        } else {
-            CompactFrostedTopBar(
-                title = "Themes",
-                collapseProgress = { collapseProgress },
-                modifier = Modifier.align(Alignment.TopCenter)
-            ) {
-                // Single Row wrapper keeps spacing smooth when the pill collapses (no 8.dp snap)
-                Row(verticalAlignment = Alignment.CenterVertically) {
-                    AnimatedVisibility(
-                        visible = showShizukuPill,
-                        enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
-                            expandHorizontally(
-                                animationSpec = AetherMotion.pillSpring(),
-                                expandFrom = Alignment.End
-                            ),
-                        exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
-                            shrinkHorizontally(
-                                animationSpec = AetherMotion.pillSpring(),
-                                shrinkTowards = Alignment.End
-                            )
-                    ) {
-                        Row(verticalAlignment = Alignment.CenterVertically) {
-                            ShizukuStatusPill(tone = shizukuTone, onClick = onShizukuClick)
-                        }
-                    }
-                    HeaderIconButton(
-                        icon = Icons.Rounded.CloudDownload,
-                        contentDescription = "Extract Store Theme",
-                        onClick = openStoreThemes
-                    )
-                    HeaderIconButton(
-                        icon = Icons.Rounded.Brush,
-                        contentDescription = "New Icon Pack in MTZ Studio",
-                        onClick = { onOpenMtzStudio(null) }
-                    )
-                    HeaderIconButton(
-                        icon = Icons.Rounded.Tune,
-                        contentDescription = "Themes & Guard settings",
-                        onClick = { showConsoleSheet = true }
-                    )
-                }
-            }
         }
 
         AnimatedVisibility(
@@ -639,18 +631,6 @@ fun ThemesScreen(
             isGuardToggling = isGuardToggling,
             consoleEntries = consoleEntries,
             isBusy = isBusy,
-            shizukuStatusLabel = shizukuStatusLabel,
-            onOpenShizuku = {
-                showConsoleSheet = false
-                onShizukuClick()
-            },
-            updateStatusLabel = updateStatusLabel,
-            hasAvailableUpdate = hasAvailableUpdate,
-            isCheckingUpdates = isCheckingUpdates,
-            onCheckForUpdates = {
-                showConsoleSheet = false
-                onCheckForUpdates()
-            },
             onToggleGuard = handleToggleGuard,
             onOpenGuardSettings = {
                 showConsoleSheet = false
@@ -681,11 +661,11 @@ fun ThemesScreen(
             onDismiss = { showConsoleSheet = false }
         )
 
-        ConfirmBatchDeleteSheet(
+        ConfirmBatchDeleteDialog(
             visible = showDeleteConfirm,
             count = selectedIds.size,
-            singularLabel = "Theme",
-            pluralLabel = "Themes",
+            singularLabel = "theme",
+            pluralLabel = "themes",
             onConfirm = {
                 val idsToDelete = selectedIds.toList()
                 showDeleteConfirm = false
@@ -702,14 +682,14 @@ fun ThemesScreen(
 
         var lastDeleteThemeTitle by remember { mutableStateOf("") }
         pendingDeleteTheme?.title?.let { lastDeleteThemeTitle = it }
-        ConfirmDestructiveSheet(
+        ConfirmDestructiveDialog(
             visible = pendingDeleteTheme != null,
             title = "Delete theme?",
             message = if (lastDeleteThemeTitle.isNotBlank()) "'$lastDeleteThemeTitle' will be permanently removed from Aether." else "",
-            confirmLabel = "Delete Theme",
+            confirmLabel = "Delete",
             onCancel = { pendingDeleteTheme = null },
             onConfirm = {
-                val target = pendingDeleteTheme ?: return@ConfirmDestructiveSheet
+                val target = pendingDeleteTheme ?: return@ConfirmDestructiveDialog
                 pendingDeleteTheme = null
                 scope.launch {
                     repository.delete(target.id)
@@ -718,11 +698,11 @@ fun ThemesScreen(
             }
         )
 
-        ConfirmDestructiveSheet(
+        ConfirmDestructiveDialog(
             visible = showCleanConfirm,
             title = "Clean Aether themes?",
             message = "Removes all Aether-staged themes from Xiaomi Themes Manager.",
-            confirmLabel = "Clean Staged Themes",
+            confirmLabel = "Clean staged",
             onCancel = { showCleanConfirm = false },
             onConfirm = {
                 showCleanConfirm = false
@@ -758,22 +738,33 @@ private fun ThemePreviewCard(
     onApply: () -> Unit,
     modifier: Modifier = Modifier
 ) {
-    val shape = RoundedCornerShape(26.dp)
+    val shape = RoundedCornerShape(20.dp)
 
-    Column(
+    Surface(
         modifier = modifier
             .fillMaxWidth()
             .clip(shape)
-            .background(if (selectionMode && isSelected) AetherColors.SurfaceTertiary else AetherColors.SurfaceElevated)
-            .border(
-                width = if (isSelected) 2.dp else 0.5.dp,
-                color = if (isSelected) AetherColors.Accent else AetherColors.Hairline,
-                shape = shape
+            .then(
+                if (isSelected) {
+                    Modifier.border(width = 2.5.dp, color = MaterialTheme.colorScheme.primary, shape = shape)
+                } else {
+                    Modifier
+                }
             )
-            .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick)
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(12.dp)
+            .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick),
+        shape = shape,
+        color = if (selectionMode && isSelected) {
+            MaterialTheme.colorScheme.surfaceContainerHighest
+        } else {
+            MaterialTheme.colorScheme.surfaceContainerLow
+        }
     ) {
+        Column(
+            modifier = Modifier
+                .fillMaxWidth()
+                .padding(16.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)
+        ) {
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
@@ -801,43 +792,13 @@ private fun ThemePreviewCard(
             if (selectionMode) {
                 SelectionCheckBadge(selected = isSelected)
             } else {
-                val applyInteraction = remember { MutableInteractionSource() }
-                val applyPressed by applyInteraction.collectIsPressedAsState()
-                val applyCorner by animateDpAsState(
-                    targetValue = if (applyPressed && !isApplying) 10.dp else 18.dp,
-                    animationSpec = AetherMotion.expressiveSpatialSpring(),
-                    label = "applyBtnCorner"
+                AetherButton(
+                    label = if (isApplying) "Applying…" else "Apply",
+                    style = AetherButtonStyle.FILLED,
+                    compact = true,
+                    enabled = !isApplying,
+                    onClick = onApply
                 )
-                val applyShape = RoundedCornerShape(applyCorner)
-                Box(
-                    modifier = Modifier
-                        .heightIn(min = 48.dp)
-                        .clickable(
-                            interactionSource = applyInteraction,
-                            indication = null,
-                            enabled = !isApplying,
-                            role = Role.Button,
-                            onClick = onApply
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(
-                        modifier = Modifier
-                            .clip(applyShape)
-                            .background(if (isApplying) AetherColors.SurfaceSecondary else AetherColors.Accent)
-                            .indication(applyInteraction, ripple(color = AetherColors.OnAccent))
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
-                        contentAlignment = Alignment.Center
-                    ) {
-                        BasicText(
-                            text = if (isApplying) "Applying…" else "Apply",
-                            style = AetherTypography.Caption.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = if (isApplying) AetherColors.LabelSecondary else AetherColors.OnAccent
-                            )
-                        )
-                    }
-                }
             }
         }
 
@@ -846,7 +807,7 @@ private fun ThemePreviewCard(
                 previewPaths = theme.previewPaths,
                 itemWidth = 78.dp,
                 itemHeight = 150.dp,
-                cornerRadius = 16.dp
+                cornerRadius = 12.dp
             )
         }
 
@@ -864,15 +825,15 @@ private fun ThemePreviewCard(
                     }.thenBy { it }
                 )
             }
-            BasicText(
+            Text(
                 text = sortedModules.joinToString(" · "),
                 maxLines = 2,
                 overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.Caption.copy(
-                    color = AetherColors.LabelSecondary
-                ),
+                style = MaterialTheme.typography.bodySmall,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
+        }
         }
     }
 }

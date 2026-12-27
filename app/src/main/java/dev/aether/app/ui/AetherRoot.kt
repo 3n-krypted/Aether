@@ -1,7 +1,5 @@
 package dev.aether.app.ui
 
-import dev.aether.core.designsystem.components.DiscardChangesSheet
-import kotlinx.coroutines.flow.first
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -9,55 +7,57 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
-import androidx.compose.animation.slideInVertically
 import androidx.compose.animation.slideOutHorizontally
-import androidx.compose.animation.slideOutVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.GridView
+import androidx.compose.material.icons.outlined.Layers
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.unit.dp
-import java.io.File
-import androidx.lifecycle.compose.collectAsStateWithLifecycle
-import dev.aether.app.AppContainer
-import androidx.compose.runtime.DisposableEffect
-import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.ui.graphics.graphicsLayer
-import androidx.compose.ui.input.pointer.pointerInput
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import androidx.compose.runtime.mutableLongStateOf
-import androidx.compose.runtime.rememberCoroutineScope
-import kotlinx.coroutines.launch
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.aether.app.AppContainer
 import dev.aether.app.BuildConfig
 import dev.aether.app.update.UpdateCheckOutcome
 import dev.aether.app.update.UpdateUiState
 import dev.aether.core.designsystem.components.AetherBannerState
 import dev.aether.core.designsystem.components.AetherBannerTone
-import dev.aether.core.designsystem.components.BottomTabItem
-import dev.aether.core.designsystem.components.FrostedStatusBanner
-import kotlinx.coroutines.delay
-import kotlinx.coroutines.flow.MutableSharedFlow
-import dev.aether.core.designsystem.components.FrostedBottomBar
+import dev.aether.core.designsystem.components.AetherNavItem
+import dev.aether.core.designsystem.components.AetherNavigationScaffold
+import dev.aether.core.designsystem.components.AetherStatusBanner
+import dev.aether.core.designsystem.components.DiscardChangesDialog
 import dev.aether.core.designsystem.components.ShizukuPillTone
+import dev.aether.core.designsystem.theme.AetherAppearanceConfig
+import dev.aether.core.designsystem.theme.AetherColorSource
 import dev.aether.core.designsystem.theme.AetherMotion
+import dev.aether.core.designsystem.theme.AetherThemeMode
+import dev.aether.core.designsystem.theme.rememberReducedMotion
 import dev.aether.core.shizuku.ShizukuState
 import dev.aether.feature.themes.model.ThemePackage
 import dev.aether.feature.themes.studio.AttachableWidgetOption
@@ -72,11 +72,20 @@ import dev.aether.feature.wallpapers.ui.WallpapersScreen
 import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.ui.WidgetStudioScreen
 import dev.aether.feature.widgets.ui.WidgetsScreen
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.MutableSharedFlow
+import kotlinx.coroutines.flow.first
+import kotlinx.coroutines.launch
+import java.io.File
 
-private enum class AetherTab(val label: String, val icon: ImageVector) {
-    Wallpapers("Wallpapers", Icons.Rounded.Wallpaper),
-    Widgets("Widgets", Icons.Rounded.GridView),
-    Themes("Themes", Icons.Rounded.Layers)
+private enum class AetherTab(
+    val label: String,
+    val icon: ImageVector,
+    val selectedIcon: ImageVector
+) {
+    Wallpapers("Wallpapers", Icons.Outlined.Wallpaper, Icons.Rounded.Wallpaper),
+    Widgets("Widgets", Icons.Outlined.GridView, Icons.Rounded.GridView),
+    Themes("Themes", Icons.Outlined.Layers, Icons.Rounded.Layers)
 }
 
 private sealed interface MtzStudioTarget {
@@ -87,6 +96,9 @@ private sealed interface MtzStudioTarget {
 @Composable
 fun AetherRoot(
     container: AppContainer,
+    appearance: AetherAppearanceConfig = AetherAppearanceConfig(),
+    onThemeModeChange: (AetherThemeMode) -> Unit = {},
+    onColorSourceChange: (AetherColorSource) -> Unit = {},
     routeRequestSeq: Long = 0L,
     routeTargetTab: Int = 0,
     externalBannerSeq: Long = 0L,
@@ -97,7 +109,9 @@ fun AetherRoot(
     onClearReplaceTarget: () -> Unit = {},
     onRevealSystemWallpaperChange: (Boolean) -> Unit = {}
 ) {
+    val reducedMotion = rememberReducedMotion()
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
+    var showSettingsSheet by remember { mutableStateOf(false) }
     var showShizukuSheet by remember { mutableStateOf(false) }
     var previewWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
     var lastPreviewWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
@@ -109,6 +123,7 @@ fun AetherRoot(
     var lastMtzStudioTarget by remember { mutableStateOf<MtzStudioTarget?>(null) }
     if (mtzStudioTarget != null) lastMtzStudioTarget = mtzStudioTarget
     var isSelectionModeActive by remember { mutableStateOf(false) }
+    var revealSystemWallpaper by remember { mutableStateOf(false) }
     val wallpaperImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val widgetImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val themeImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
@@ -122,7 +137,12 @@ fun AetherRoot(
         studioWidget = null
         mtzStudioTarget = null
         showShizukuSheet = false
+        showSettingsSheet = false
         isSelectionModeActive = false
+        if (revealSystemWallpaper) {
+            revealSystemWallpaper = false
+            onRevealSystemWallpaperChange(false)
+        }
     }
     var banner by remember { mutableStateOf<AetherBannerState?>(null) }
     var bannerSeq by remember { mutableLongStateOf(1L) }
@@ -155,6 +175,7 @@ fun AetherRoot(
         container.widgets.config.first()
         container.themes.themes.first()
         container.themes.config.first()
+        container.updater.cleanupOldApks()
     }
 
     val lifecycleOwner = LocalLifecycleOwner.current
@@ -166,11 +187,6 @@ fun AetherRoot(
     val wallpaperConfig by container.wallpapers.config.collectAsStateWithLifecycle(
         initialValue = WallpaperConfig()
     )
-
-    LaunchedEffect(Unit) {
-        container.updater.cleanupOldApks()
-        container.updater.checkForUpdates(manual = false)
-    }
 
     LaunchedEffect(shizukuState) {
         if (shizukuState is ShizukuState.Connected) {
@@ -195,8 +211,8 @@ fun AetherRoot(
     var isAetherWallpaperLive by remember {
         mutableStateOf(container.wallpapers.isSystemAetherWallpaperActive())
     }
-    var revealSystemWallpaper by remember { mutableStateOf(false) }
 
+    // Single lifecycle-scoped update check (deduplicates cold-start double call)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
@@ -253,6 +269,31 @@ fun AetherRoot(
         ShizukuState.Unauthorized -> "Unauthorized"
         ShizukuState.Unavailable -> "Inactive"
     }
+    val settingsNeedsAttention = hasAvailableUpdate || showShizukuPill
+
+    val handleOpenShizuku: () -> Unit = {
+        container.shizuku.refreshStatus(showToastOnCheck = true)
+        showShizukuSheet = true
+    }
+
+    val handleCheckForUpdates: () -> Unit = {
+        if (!container.updater.openUpdateSheetIfAvailable()) {
+            scope.launch {
+                when (val outcome = container.updater.checkForUpdates(manual = true)) {
+                    is UpdateCheckOutcome.UpdateAvailable -> Unit
+                    UpdateCheckOutcome.UpToDate,
+                    UpdateCheckOutcome.NoReleasesYet ->
+                        showBanner(
+                            "Aether v${BuildConfig.VERSION_NAME} is up to date",
+                            AetherBannerTone.SUCCESS
+                        )
+                    is UpdateCheckOutcome.Failed ->
+                        showBanner(outcome.message, AetherBannerTone.ERROR)
+                    UpdateCheckOutcome.SkippedCooldown -> Unit
+                }
+            }
+        }
+    }
 
     val rootAppContext = LocalContext.current.applicationContext
     val isShizukuConnected = shizukuState is ShizukuState.Connected
@@ -265,150 +306,131 @@ fun AetherRoot(
     }
 
     val tabs = remember { AetherTab.entries }
+    val navItems = remember { tabs.map { AetherNavItem(it.label, it.icon, it.selectedIcon) } }
+    val hasOpenOverlay = previewWallpaper != null || studioWidget != null || mtzStudioTarget != null
+    val showNavChrome = !isSelectionModeActive && !hasOpenOverlay
 
     Box(modifier = Modifier.fillMaxSize()) {
-        AnimatedContent(
-            targetState = tabs[selectedTabIndex],
+        AetherNavigationScaffold(
+            items = navItems,
+            selectedIndex = selectedTabIndex,
+            onSelect = {
+                isSelectionModeActive = false
+                selectedTabIndex = it
+            },
+            showChrome = showNavChrome,
+            fabIcon = if (tabs[selectedTabIndex] == AetherTab.Widgets) null else Icons.Rounded.Add,
+            fabContentDescription = when (tabs[selectedTabIndex]) {
+                AetherTab.Wallpapers -> "Import wallpaper"
+                AetherTab.Widgets -> "Add widget"
+                AetherTab.Themes -> "Import theme"
+            },
+            onFabClick = {
+                if (!hasOpenOverlay && !isSelectionModeActive) {
+                    when (tabs[selectedTabIndex]) {
+                        AetherTab.Wallpapers -> wallpaperImportEvents.tryEmit(Unit)
+                        AetherTab.Widgets -> widgetImportEvents.tryEmit(Unit)
+                        AetherTab.Themes -> themeImportEvents.tryEmit(Unit)
+                    }
+                }
+            },
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = if (revealSystemWallpaper) 0f else 1f },
-            transitionSpec = {
-                val forward = targetState.ordinal >= initialState.ordinal
-                val enterSlide = slideInHorizontally(AetherMotion.tabSlide()) { w ->
-                    if (forward) (w * 0.06f).toInt() else -(w * 0.06f).toInt()
-                }
-                val exitSlide = slideOutHorizontally(AetherMotion.tabSlide()) { w ->
-                    if (forward) -(w * 0.04f).toInt() else (w * 0.04f).toInt()
-                }
-                (fadeIn(animationSpec = AetherMotion.tabFadeIn()) + enterSlide) togetherWith
-                    (fadeOut(animationSpec = AetherMotion.tabFadeOut()) + exitSlide)
-            },
-            label = "tabContent"
-        ) { tab ->
-            tabStateHolder.SaveableStateProvider(key = tab.name) {
-                when (tab) {
-                    AetherTab.Wallpapers -> WallpapersScreen(
-                        repository = container.wallpapers,
-                        onSelectWallpaper = { previewWallpaper = it },
-                        onBanner = showBanner,
-                        importEvents = wallpaperImportEvents,
-                        onSelectionModeChange = { isSelectionModeActive = it }
-                    )
+                .graphicsLayer { alpha = if (revealSystemWallpaper) 0f else 1f }
+        ) { navPadding ->
+            val bottomPadding = navPadding.calculateBottomPadding()
+            AnimatedContent(
+                targetState = tabs[selectedTabIndex],
+                modifier = Modifier.fillMaxSize(),
+                transitionSpec = {
+                    if (reducedMotion) {
+                        fadeIn() togetherWith fadeOut()
+                    } else {
+                        val forward = targetState.ordinal >= initialState.ordinal
+                        val enterSlide = slideInHorizontally(AetherMotion.tabSlide()) { w ->
+                            if (forward) (w * 0.05f).toInt() else -(w * 0.05f).toInt()
+                        }
+                        val exitSlide = slideOutHorizontally(AetherMotion.tabSlide()) { w ->
+                            if (forward) -(w * 0.03f).toInt() else (w * 0.03f).toInt()
+                        }
+                        (fadeIn(animationSpec = AetherMotion.tabFadeIn()) + enterSlide) togetherWith
+                            (fadeOut(animationSpec = AetherMotion.tabFadeOut()) + exitSlide)
+                    }
+                },
+                label = "tabContent"
+            ) { tab ->
+                tabStateHolder.SaveableStateProvider(key = tab.name) {
+                    when (tab) {
+                        AetherTab.Wallpapers -> WallpapersScreen(
+                            repository = container.wallpapers,
+                            onSelectWallpaper = { previewWallpaper = it },
+                            onOpenSettings = { showSettingsSheet = true },
+                            settingsNeedsAttention = settingsNeedsAttention,
+                            bottomContentPadding = bottomPadding,
+                            onBanner = showBanner,
+                            importEvents = wallpaperImportEvents,
+                            onSelectionModeChange = { isSelectionModeActive = it }
+                        )
 
-                    AetherTab.Widgets -> WidgetsScreen(
-                        repository = container.widgets,
-                        onSelectWidget = { studioWidget = it },
-                        onBanner = showBanner,
-                        importEvents = widgetImportEvents,
-                        filePickerBackend = filePickerBackend,
-                        onSelectionModeChange = { isSelectionModeActive = it },
-                        replaceAppWidgetId = replaceAppWidgetId,
-                        replaceSlotName = replaceSlotName,
-                        onClearReplaceTarget = onClearReplaceTarget
-                    )
+                        AetherTab.Widgets -> WidgetsScreen(
+                            repository = container.widgets,
+                            onSelectWidget = { studioWidget = it },
+                            onOpenSettings = { showSettingsSheet = true },
+                            settingsNeedsAttention = settingsNeedsAttention,
+                            bottomContentPadding = bottomPadding,
+                            onBanner = showBanner,
+                            importEvents = widgetImportEvents,
+                            filePickerBackend = filePickerBackend,
+                            onSelectionModeChange = { isSelectionModeActive = it },
+                            replaceAppWidgetId = replaceAppWidgetId,
+                            replaceSlotName = replaceSlotName,
+                            onClearReplaceTarget = onClearReplaceTarget
+                        )
 
-                    AetherTab.Themes -> ThemesScreen(
-                        repository = container.themes,
-                        shizukuTone = pillTone,
-                        showShizukuPill = showShizukuPill,
-                        shizukuStatusLabel = shizukuStatusLabel,
-                        onShizukuClick = {
-                            container.shizuku.refreshStatus(showToastOnCheck = true)
-                            showShizukuSheet = true
-                        },
-                        onOpenMtzStudio = { pkg ->
-                            mtzStudioTarget = if (pkg == null) {
-                                MtzStudioTarget.CreateNew
-                            } else {
-                                MtzStudioTarget.Edit(pkg)
-                            }
-                        },
-                        updateStatusLabel = updateStatusLabel,
-                        hasAvailableUpdate = hasAvailableUpdate,
-                        isCheckingUpdates = isCheckingUpdates,
-                        onCheckForUpdates = {
-                            if (container.updater.openUpdateSheetIfAvailable()) {
-                                return@ThemesScreen
-                            }
-                            scope.launch {
-                                when (val outcome = container.updater.checkForUpdates(manual = true)) {
-                                    is UpdateCheckOutcome.UpdateAvailable -> Unit
-                                    UpdateCheckOutcome.UpToDate,
-                                    UpdateCheckOutcome.NoReleasesYet ->
-                                        showBanner(
-                                            "Aether v${BuildConfig.VERSION_NAME} is up to date",
-                                            AetherBannerTone.SUCCESS
-                                        )
-                                    is UpdateCheckOutcome.Failed ->
-                                        showBanner(outcome.message, AetherBannerTone.ERROR)
-                                    UpdateCheckOutcome.SkippedCooldown -> Unit
+                        AetherTab.Themes -> ThemesScreen(
+                            repository = container.themes,
+                            shizukuTone = pillTone,
+                            showShizukuPill = showShizukuPill,
+                            onShizukuClick = handleOpenShizuku,
+                            onOpenSettings = { showSettingsSheet = true },
+                            settingsNeedsAttention = settingsNeedsAttention,
+                            bottomContentPadding = bottomPadding,
+                            onOpenMtzStudio = { pkg ->
+                                mtzStudioTarget = if (pkg == null) {
+                                    MtzStudioTarget.CreateNew
+                                } else {
+                                    MtzStudioTarget.Edit(pkg)
                                 }
-                            }
-                        },
-                        onBanner = showBanner,
-                        onThemeImported = { theme ->
-                            importBundledThemeWidgetsBanner(container, theme.title, File(theme.filePath))
-                        },
-                        onRestoreThemeWidgets = { theme ->
-                            importBundledThemeWidgetsBanner(
-                                container = container,
-                                themeTitle = theme.title,
-                                mtzFile = File(theme.filePath),
-                                isRestore = true
-                            )
-                        },
-                        importEvents = themeImportEvents,
-                        filePickerBackend = filePickerBackend,
-                        onSelectionModeChange = { isSelectionModeActive = it }
-                    )
+                            },
+                            onBanner = showBanner,
+                            onThemeImported = { theme ->
+                                importBundledThemeWidgetsBanner(container, theme.title, File(theme.filePath))
+                            },
+                            onRestoreThemeWidgets = { theme ->
+                                importBundledThemeWidgetsBanner(
+                                    container = container,
+                                    themeTitle = theme.title,
+                                    mtzFile = File(theme.filePath),
+                                    isRestore = true
+                                )
+                            },
+                            importEvents = themeImportEvents,
+                            filePickerBackend = filePickerBackend,
+                            onSelectionModeChange = { isSelectionModeActive = it }
+                        )
+                    }
                 }
             }
         }
 
         AnimatedVisibility(
-            visible = !isSelectionModeActive,
-            modifier = Modifier
-                .align(Alignment.BottomCenter)
-                .graphicsLayer { alpha = if (revealSystemWallpaper) 0f else 1f },
-            enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
-                slideInVertically(AetherMotion.offsetSpring()) { it / 2 },
-            exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
-                slideOutVertically(AetherMotion.offsetSpring()) { it / 2 }
-        ) {
-            FrostedBottomBar(
-                items = remember { tabs.map { BottomTabItem(it.label, it.icon) } },
-                selectedIndex = selectedTabIndex,
-                onSelect = {
-                    isSelectionModeActive = false
-                    selectedTabIndex = it
-                },
-                fabIcon = Icons.Rounded.Add,
-                fabContentDescription = when (tabs[selectedTabIndex]) {
-                    AetherTab.Wallpapers -> "Import Wallpaper"
-                    AetherTab.Widgets -> "Import Widget"
-                    AetherTab.Themes -> "Import Theme"
-                },
-                onFabClick = {
-                    if (previewWallpaper == null && studioWidget == null && mtzStudioTarget == null && !isSelectionModeActive) {
-                        when (tabs[selectedTabIndex]) {
-                            AetherTab.Wallpapers -> wallpaperImportEvents.tryEmit(Unit)
-                            AetherTab.Widgets -> widgetImportEvents.tryEmit(Unit)
-                            AetherTab.Themes -> themeImportEvents.tryEmit(Unit)
-                        }
-                    }
-                }
-            )
-        }
-
-        AnimatedVisibility(
             visible = previewWallpaper != null,
-            // Full-screen overlay: stop taps in empty areas from reaching the screen behind it
             modifier = Modifier.pointerInput(Unit) {},
-            enter = fadeIn(AetherMotion.standardSpring()) + scaleIn(
+            enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.standardSpring()) + scaleIn(
                 initialScale = 0.96f,
                 animationSpec = AetherMotion.standardSpring()
             ),
-            exit = fadeOut(AetherMotion.standardSpring()) + scaleOut(
+            exit = if (reducedMotion) fadeOut() else fadeOut(AetherMotion.standardSpring()) + scaleOut(
                 targetScale = 0.96f,
                 animationSpec = AetherMotion.standardSpring()
             )
@@ -426,13 +448,12 @@ fun AetherRoot(
 
         AnimatedVisibility(
             visible = studioWidget != null,
-            // Full-screen overlay: stop taps in empty areas from reaching the screen behind it
             modifier = Modifier.pointerInput(Unit) {},
-            enter = fadeIn(AetherMotion.standardSpring()) + scaleIn(
+            enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.standardSpring()) + scaleIn(
                 initialScale = 0.96f,
                 animationSpec = AetherMotion.standardSpring()
             ),
-            exit = fadeOut(AetherMotion.standardSpring()) + scaleOut(
+            exit = if (reducedMotion) fadeOut() else fadeOut(AetherMotion.standardSpring()) + scaleOut(
                 targetScale = 0.96f,
                 animationSpec = AetherMotion.standardSpring()
             )
@@ -483,13 +504,12 @@ fun AetherRoot(
 
         AnimatedVisibility(
             visible = mtzStudioTarget != null,
-            // Full-screen overlay: stop taps in empty areas from reaching the screen behind it
             modifier = Modifier.pointerInput(Unit) {},
-            enter = fadeIn(AetherMotion.standardSpring()) + scaleIn(
+            enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.standardSpring()) + scaleIn(
                 initialScale = 0.96f,
                 animationSpec = AetherMotion.standardSpring()
             ),
-            exit = fadeOut(AetherMotion.standardSpring()) + scaleOut(
+            exit = if (reducedMotion) fadeOut() else fadeOut(AetherMotion.standardSpring()) + scaleOut(
                 targetScale = 0.96f,
                 animationSpec = AetherMotion.standardSpring()
             )
@@ -524,34 +544,48 @@ fun AetherRoot(
 
         val bannerBottomOffset = when {
             mtzStudioTarget != null -> 88.dp
-            previewWallpaper != null -> 84.dp
+            previewWallpaper != null -> 92.dp
             studioWidget != null -> 24.dp
-            else -> 90.dp
+            isSelectionModeActive -> 92.dp
+            else -> 104.dp
         }
-        FrostedStatusBanner(
+        AetherStatusBanner(
             banner = banner,
             bottomOffset = bannerBottomOffset,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
 
-        DiscardChangesSheet(
+        DiscardChangesDialog(
             visible = pendingRouteTab != null,
             onKeepEditing = { pendingRouteTab = null },
             onDiscard = {
                 if (studioBusy) {
                     pendingRouteTab = null
                     showBanner("Wait for .mtz build to finish", AetherBannerTone.INFO)
-                    return@DiscardChangesSheet
+                    return@DiscardChangesDialog
                 }
                 val tab = pendingRouteTab
                 pendingRouteTab = null
                 studioDirty = false
                 if (tab != null) {
-                    onRevealSystemWallpaperChange(false)
-                    revealSystemWallpaper = false
                     applyRoute(tab)
                 }
             }
+        )
+
+        AetherSettingsSheet(
+            visible = showSettingsSheet,
+            appearance = appearance,
+            shizukuStatusLabel = shizukuStatusLabel,
+            shizukuNeedsAttention = showShizukuPill,
+            updateStatusLabel = updateStatusLabel,
+            hasAvailableUpdate = hasAvailableUpdate,
+            isCheckingUpdates = isCheckingUpdates,
+            onThemeModeChange = onThemeModeChange,
+            onColorSourceChange = onColorSourceChange,
+            onOpenShizuku = handleOpenShizuku,
+            onCheckForUpdates = handleCheckForUpdates,
+            onDismiss = { showSettingsSheet = false }
         )
 
         ShizukuSheet(
