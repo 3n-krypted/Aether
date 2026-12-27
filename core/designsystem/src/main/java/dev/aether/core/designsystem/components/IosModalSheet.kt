@@ -56,6 +56,11 @@ import androidx.compose.ui.layout.onSizeChanged
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.platform.LocalView
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.compose.ui.window.Dialog
@@ -63,6 +68,7 @@ import androidx.compose.ui.window.DialogProperties
 import androidx.compose.ui.window.DialogWindowProvider
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
+import dev.aether.core.designsystem.theme.rememberReducedMotion
 import dev.aether.core.designsystem.theme.tactileClick
 import kotlinx.coroutines.launch
 
@@ -87,44 +93,57 @@ fun IosModalSheet(
     var sheetHeightPx by remember { mutableFloatStateOf(0f) }
     var displayTitle by remember { mutableStateOf(title) }
     val scope = rememberCoroutineScope()
+    val reducedMotion = rememberReducedMotion()
 
     if (visible && title.isNotBlank()) {
         displayTitle = title
     }
 
-    LaunchedEffect(visible) {
+    LaunchedEffect(visible, reducedMotion) {
         if (visible) {
             if (!mounted) {
                 dragOffsetY.snapTo(0f)
                 progress.snapTo(0f)
                 mounted = true
             } else {
-                launch {
-                    dragOffsetY.animateTo(
-                        targetValue = 0f,
-                        animationSpec = spring(
-                            dampingRatio = Spring.DampingRatioNoBouncy,
-                            stiffness = 520f
+                if (reducedMotion) {
+                    dragOffsetY.snapTo(0f)
+                } else {
+                    launch {
+                        dragOffsetY.animateTo(
+                            targetValue = 0f,
+                            animationSpec = spring(
+                                dampingRatio = Spring.DampingRatioNoBouncy,
+                                stiffness = 520f
+                            )
                         )
-                    )
+                    }
                 }
             }
-            progress.animateTo(
-                targetValue = 1f,
-                animationSpec = spring(
-                    dampingRatio = Spring.DampingRatioNoBouncy,
-                    stiffness = 460f,
-                    visibilityThreshold = 0.0002f
+            if (reducedMotion) {
+                progress.snapTo(1f)
+            } else {
+                progress.animateTo(
+                    targetValue = 1f,
+                    animationSpec = spring(
+                        dampingRatio = Spring.DampingRatioNoBouncy,
+                        stiffness = 460f,
+                        visibilityThreshold = 0.0002f
+                    )
                 )
-            )
+            }
         } else if (mounted) {
-            progress.animateTo(
-                targetValue = 0f,
-                animationSpec = tween(
-                    durationMillis = 190,
-                    easing = FastOutSlowInEasing
+            if (reducedMotion) {
+                progress.snapTo(0f)
+            } else {
+                progress.animateTo(
+                    targetValue = 0f,
+                    animationSpec = tween(
+                        durationMillis = 190,
+                        easing = FastOutSlowInEasing
+                    )
                 )
-            )
+            }
             dragOffsetY.snapTo(0f)
             mounted = false
         }
@@ -259,32 +278,45 @@ fun IosModalSheet(
                             .clip(CircleShape)
                             .background(AetherColors.LabelTertiary)
                     )
-                    Spacer(modifier = Modifier.height(if (isImeVisible) 10.dp else 16.dp))
+                    Spacer(modifier = Modifier.height(if (isImeVisible) 4.dp else 10.dp))
                     Row(
                         modifier = Modifier.fillMaxWidth(),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         BasicText(
                             text = displayTitle,
+                            maxLines = 2,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f),
                             style = AetherTypography.NavTitle.copy(fontSize = 20.sp, lineHeight = 25.sp)
                         )
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(CircleShape)
-                                .background(AetherColors.SurfaceSecondary)
+                                .size(48.dp)
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "Close"
+                                }
                                 .tactileClick(enabled = visible, onClick = onDismiss),
-                            contentAlignment = Alignment.Center
+                            contentAlignment = Alignment.CenterEnd
                         ) {
-                            AetherIcon(
-                                imageVector = Icons.Rounded.Close,
-                                tint = AetherColors.LabelSecondary,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(CircleShape)
+                                    .background(AetherColors.SurfaceSecondary),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AetherIcon(
+                                    imageVector = Icons.Rounded.Close,
+                                    tint = AetherColors.LabelSecondary,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
-                    Spacer(modifier = Modifier.height(if (isImeVisible) 12.dp else 18.dp))
+                    Spacer(modifier = Modifier.height(if (isImeVisible) 8.dp else 12.dp))
                     Column(
                         modifier = Modifier
                             .fillMaxWidth()

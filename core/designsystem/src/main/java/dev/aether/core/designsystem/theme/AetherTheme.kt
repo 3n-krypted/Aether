@@ -56,8 +56,8 @@ object AetherTypography {
         fontWeight = FontWeight.Medium
     )
     val TabLabel = TextStyle(
-        fontSize = 10.5.sp,
-        lineHeight = 13.sp,
+        fontSize = 11.5.sp,
+        lineHeight = 14.sp,
         fontWeight = FontWeight.SemiBold,
         letterSpacing = 0.1.sp
     )
@@ -65,7 +65,8 @@ object AetherTypography {
         color = AetherColors.LabelPrimary,
         fontSize = 12.sp,
         lineHeight = 17.sp,
-        fontFamily = FontFamily.Monospace
+        fontFamily = FontFamily.Monospace,
+        fontFeatureSettings = "tnum"
     )
 }
 
@@ -94,7 +95,7 @@ private val AetherDarkColorScheme = darkColorScheme(
     outline = AetherColors.Outline,
     outlineVariant = AetherColors.Hairline,
     error = AetherColors.Red,
-    onError = Color(0xFF1A0808)
+    onError = AetherColors.OnError
 )
 
 private val AetherM3Typography = Typography(

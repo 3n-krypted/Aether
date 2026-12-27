@@ -29,6 +29,10 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.onSizeChanged
+import androidx.compose.ui.semantics.ProgressBarRangeInfo
+import androidx.compose.ui.semantics.progressBarRangeInfo
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.setProgress
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -90,7 +94,19 @@ fun ExpressiveSlider(
     Box(
         modifier = modifier
             .fillMaxWidth()
-            .height(34.dp)
+            .height(48.dp)
+            .semantics {
+                progressBarRangeInfo = ProgressBarRangeInfo(
+                    current = value.coerceIn(valueRange),
+                    range = valueRange
+                )
+                setProgress { target ->
+                    val clamped = target.coerceIn(valueRange)
+                    latestOnChange(clamped)
+                    latestOnFinished()
+                    true
+                }
+            }
             .onSizeChanged { trackWidthPx = it.width.coerceAtLeast(1) }
             .pointerInput(valueRange, centerZero, hapticDetents) {
                 awaitEachGesture {
@@ -272,7 +288,7 @@ fun ExpressiveSlider(
                 }
             }
 
-            val inactiveColor = Color(0xFF28282E)
+            val inactiveColor = AetherColors.SurfaceTertiary
             val activeColor = AetherColors.Accent
 
             if (spectrumColors != null && spectrumColors.size >= 2) {
@@ -334,14 +350,14 @@ fun ExpressiveSlider(
                 val dotR = 2.dp.toPx()
                 if (gapLeft - trackStart > 10.dp.toPx()) {
                     drawCircle(
-                        color = Color(0x40F4F3EF),
+                        color = AetherColors.SliderDotSubtle,
                         radius = dotR,
                         center = Offset(trackStart + outerR, centerY)
                     )
                 }
                 if (trackEnd - gapRight > 10.dp.toPx()) {
                     drawCircle(
-                        color = Color(0x40F4F3EF),
+                        color = AetherColors.SliderDotSubtle,
                         radius = dotR,
                         center = Offset(trackEnd - outerR, centerY)
                     )
@@ -363,7 +379,7 @@ fun ExpressiveSlider(
                 )
                 if (trackEnd - gapRight > 10.dp.toPx()) {
                     drawCircle(
-                        color = Color(0x4DF4F3EF),
+                        color = AetherColors.SliderDot,
                         radius = 2.dp.toPx(),
                         center = Offset(trackEnd - outerR, centerY)
                     )
@@ -372,17 +388,17 @@ fun ExpressiveSlider(
 
             if (centerZero && abs(thumbX - centerX) > hW + gap + 3.dp.toPx()) {
                 drawCircle(
-                    color = if (spectrumColors != null) Color(0xCC0B0B0D) else AetherColors.LabelPrimary.copy(alpha = 0.72f),
+                    color = if (spectrumColors != null) AetherColors.OnAccent.copy(alpha = 0.80f) else AetherColors.LabelPrimary.copy(alpha = 0.72f),
                     radius = 2.dp.toPx(),
                     center = Offset(centerX, centerY)
                 )
             }
 
-            val handleColor = if (spectrumColors != null) Color.White else AetherColors.Accent
+            val handleColor = if (spectrumColors != null) AetherColors.LabelPrimary else AetherColors.Accent
             val handleTop = centerY - hH * 0.5f
             val handleCorner = CornerRadius(hW * 0.5f, hW * 0.5f)
             drawRoundRect(
-                color = Color(0x55000000),
+                color = AetherColors.HandleShadow,
                 topLeft = Offset(thumbX - hW * 0.5f - 1.dp.toPx(), handleTop - 1.dp.toPx()),
                 size = Size(hW + 2.dp.toPx(), hH + 2.dp.toPx()),
                 cornerRadius = CornerRadius(hW * 0.5f + 1.dp.toPx(), hW * 0.5f + 1.dp.toPx())

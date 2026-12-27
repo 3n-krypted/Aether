@@ -14,6 +14,7 @@ import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.indication
 import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.material3.ripple
@@ -32,6 +33,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.layout.width
@@ -58,10 +60,13 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -352,7 +357,7 @@ fun ThemesScreen(
                     LargeHeaderTitle(
                         title = "Themes",
                         collapseProgress = { collapseProgress },
-                        modifier = Modifier.padding(horizontal = 0.dp)
+                        horizontalPadding = 0.dp
                     )
                 }
             }
@@ -362,15 +367,17 @@ fun ThemesScreen(
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
+                            .heightIn(min = 48.dp)
                             .clip(RoundedCornerShape(22.dp))
                             .background(AetherColors.SurfaceSecondary)
                             .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(22.dp))
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .tactileClick(enabled = !isGuardToggling) {
                                 handleToggleGuard(true)
                             }
                             .padding(horizontal = 16.dp, vertical = 14.dp),
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.SpaceBetween
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)
                     ) {
                         Column(
                             modifier = Modifier.weight(1f),
@@ -383,7 +390,7 @@ fun ThemesScreen(
                                     "Theme Guard Inactive"
                                 },
                                 style = AetherTypography.Caption.copy(
-                                    color = Color.White,
+                                    color = AetherColors.LabelPrimary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             )
@@ -506,7 +513,6 @@ fun ThemesScreen(
                     ) {
                         Row(verticalAlignment = Alignment.CenterVertically) {
                             ShizukuStatusPill(tone = shizukuTone, onClick = onShizukuClick)
-                            Spacer(modifier = Modifier.width(8.dp))
                         }
                     }
                     HeaderIconButton(
@@ -514,14 +520,16 @@ fun ThemesScreen(
                         contentDescription = "Extract Store Theme",
                         onClick = openStoreThemes
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
                     HeaderIconButton(
                         icon = Icons.Rounded.Brush,
                         contentDescription = "New Icon Pack in MTZ Studio",
                         onClick = { onOpenMtzStudio(null) }
                     )
-                    Spacer(modifier = Modifier.width(8.dp))
-                    HeaderIconButton(icon = Icons.Rounded.Tune, onClick = { showConsoleSheet = true })
+                    HeaderIconButton(
+                        icon = Icons.Rounded.Tune,
+                        contentDescription = "Themes & Guard settings",
+                        onClick = { showConsoleSheet = true }
+                    )
                 }
             }
         }
@@ -769,15 +777,23 @@ private fun ThemePreviewCard(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            Column(modifier = Modifier.weight(1f)) {
+            Column(
+                modifier = Modifier
+                    .weight(1f)
+                    .semantics(mergeDescendants = true) {}
+            ) {
                 BasicText(
                     text = theme.title,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
                     style = AetherTypography.BodyMedium.copy(fontWeight = FontWeight.SemiBold)
                 )
                 BasicText(
                     text = theme.author.ifBlank { "Unknown Author" },
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = AetherTypography.Caption
                 )
             }
@@ -795,24 +811,32 @@ private fun ThemePreviewCard(
                 val applyShape = RoundedCornerShape(applyCorner)
                 Box(
                     modifier = Modifier
-                        .clip(applyShape)
-                        .background(if (isApplying) AetherColors.SurfaceSecondary else AetherColors.Accent)
+                        .heightIn(min = 48.dp)
                         .clickable(
                             interactionSource = applyInteraction,
-                            indication = ripple(color = AetherColors.OnAccent),
+                            indication = null,
                             enabled = !isApplying,
+                            role = Role.Button,
                             onClick = onApply
-                        )
-                        .padding(horizontal = 16.dp, vertical = 8.dp),
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
-                    BasicText(
-                        text = if (isApplying) "Applying…" else "Apply",
-                        style = AetherTypography.Caption.copy(
-                            fontWeight = FontWeight.Bold,
-                            color = if (isApplying) AetherColors.LabelSecondary else AetherColors.OnAccent
+                    Box(
+                        modifier = Modifier
+                            .clip(applyShape)
+                            .background(if (isApplying) AetherColors.SurfaceSecondary else AetherColors.Accent)
+                            .indication(applyInteraction, ripple(color = AetherColors.OnAccent))
+                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = if (isApplying) "Applying…" else "Apply",
+                            style = AetherTypography.Caption.copy(
+                                fontWeight = FontWeight.Bold,
+                                color = if (isApplying) AetherColors.LabelSecondary else AetherColors.OnAccent
+                            )
                         )
-                    )
+                    }
                 }
             }
         }
@@ -827,27 +851,28 @@ private fun ThemePreviewCard(
         }
 
         if (theme.modules.isNotEmpty()) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                theme.modules.forEach { chip ->
-                    Box(
-                        modifier = Modifier
-                            .clip(CircleShape)
-                            .background(AetherColors.SurfaceSecondary)
-                            .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                            .padding(horizontal = 10.dp, vertical = 4.dp)
-                    ) {
-                        BasicText(
-                            text = chip,
-                            style = AetherTypography.Caption.copy(
-                                color = Color.White.copy(alpha = 0.86f)
-                            )
-                        )
-                    }
-                }
+            val sortedModules = remember(theme.modules) {
+                val order = listOf(
+                    "Icons", "Wallpaper", "Lockscreen", "Widgets", "Clock",
+                    "SystemUI", "Launcher", "Fonts", "Settings", "Dialer",
+                    "Messages", "Framework", "Boot"
+                )
+                theme.modules.sortedWith(
+                    compareBy<String> {
+                        val idx = order.indexOf(it)
+                        if (idx >= 0) idx else order.size
+                    }.thenBy { it }
+                )
             }
+            BasicText(
+                text = sortedModules.joinToString(" · "),
+                maxLines = 2,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.Caption.copy(
+                    color = AetherColors.LabelSecondary
+                ),
+                modifier = Modifier.padding(horizontal = 2.dp)
+            )
         }
     }
 }

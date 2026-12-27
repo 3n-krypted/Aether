@@ -22,7 +22,7 @@ object AetherColors {
     // Warm ivory / monochrome ink scale
     val LabelPrimary = Color(0xFFF4F3EF)
     val LabelSecondary = Color(0xFF989792)
-    val LabelTertiary = Color(0xFF636368)
+    val LabelTertiary = Color(0xFF8A8A8F)
 
     // Primary Monochrome Expressive accent (Warm Ivory #E1E0DC + Obsidian ink)
     val Accent = Color(0xFFE1E0DC)
@@ -33,5 +33,20 @@ object AetherColors {
     val Green = Color(0xFF7FD99B)
     val Orange = Color(0xFFE5B567)
     val Red = Color(0xFFE56B6F)
+    val OnError = Color(0xFF1A0808)
     val SwitchOff = Color(0xFF28282E)
+
+    // Floating chrome, overlays, badges & slider accents
+    val FloatingChrome = Color(0xF5151519)
+    val FloatingBorder = Color(0x20F4F3EF)
+    val FabBorder = Color(0x33FFFFFF)
+    val OverlayPill = Color(0xCC16161A)
+    val OverlayPanel = Color(0xEB131316)
+    val BadgeScrim = Color(0xA60B0B0D)
+    val SliderDot = Color(0x4DF4F3EF)
+    val SliderDotSubtle = Color(0x40F4F3EF)
+    val HandleShadow = Color(0x55000000)
+    val LightPreviewBackdrop = Color(0xFFE8E7E3)
+    val LightPreviewBorder = Color(0x24000000)
+    val DarkSwatchRim = Color(0x55FFFFFF)
 }

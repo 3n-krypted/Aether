@@ -23,6 +23,9 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.semantics.LiveRegionMode
+import androidx.compose.ui.semantics.liveRegion
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.Dp
@@ -73,6 +76,7 @@ fun FrostedStatusBanner(
         ) {
             val current = banner ?: return@AnimatedVisibility
             Surface(
+                modifier = Modifier.semantics { liveRegion = LiveRegionMode.Polite },
                 shape = RoundedCornerShape(24.dp),
                 color = AetherColors.SurfaceSecondary,
                 border = BorderStroke(1.dp, AetherColors.Hairline),

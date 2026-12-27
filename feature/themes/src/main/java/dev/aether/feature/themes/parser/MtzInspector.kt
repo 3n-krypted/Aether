@@ -33,6 +33,22 @@ object MtzInspector {
     private const val TARGET_PREVIEW_MAX_DIM = 640
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
+    private val MODULE_ORDER = listOf(
+        "Icons",
+        "Wallpaper",
+        "Lockscreen",
+        "Widgets",
+        "Clock",
+        "SystemUI",
+        "Launcher",
+        "Fonts",
+        "Settings",
+        "Dialer",
+        "Messages",
+        "Framework",
+        "Boot"
+    )
+
     fun inspect(mtzFile: File, fallbackName: String): MtzInspectionResult {
         var descriptionXml: String? = null
         val detectedModules = linkedSetOf<String>()
@@ -60,7 +76,12 @@ object MtzInspector {
             author = parsed?.author?.takeIf { it.isNotBlank() } ?: "Unknown",
             version = parsed?.version.orEmpty(),
             uiVersion = parsed?.uiVersion.orEmpty(),
-            modules = detectedModules.toList()
+            modules = detectedModules.sortedWith(
+                compareBy<String> {
+                    val idx = MODULE_ORDER.indexOf(it)
+                    if (idx >= 0) idx else MODULE_ORDER.size
+                }.thenBy { it }
+            )
         )
     }
 

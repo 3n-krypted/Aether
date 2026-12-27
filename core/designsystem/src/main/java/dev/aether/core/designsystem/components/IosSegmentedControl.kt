@@ -8,7 +8,7 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -18,7 +18,12 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -39,12 +44,18 @@ fun <T> IosSegmentedRow(
     Row(
         modifier = modifier
             .fillMaxWidth()
-            .height(56.dp)
-            .padding(horizontal = 18.dp),
+            .heightIn(min = 56.dp)
+            .padding(horizontal = 18.dp, vertical = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
     ) {
-        BasicText(text = label, style = AetherTypography.Body)
+        BasicText(
+            text = label,
+            maxLines = 2,
+            overflow = TextOverflow.Ellipsis,
+            modifier = Modifier.weight(1f),
+            style = AetherTypography.Body
+        )
         Row(
             modifier = Modifier
                 .clip(RoundedCornerShape(18.dp))
@@ -72,8 +83,13 @@ fun <T> IosSegmentedRow(
                 )
                 Box(
                     modifier = Modifier
+                        .heightIn(min = 38.dp)
                         .clip(RoundedCornerShape(segCorner))
                         .background(bg)
+                        .semantics {
+                            role = Role.RadioButton
+                            this.selected = isSelected
+                        }
                         .tactileClick(pressedScale = 0.95f) {
                             if (!isSelected) {
                                 haptics.tick()
@@ -85,6 +101,8 @@ fun <T> IosSegmentedRow(
                 ) {
                     BasicText(
                         text = text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
                         style = AetherTypography.Caption.copy(
                             color = fg,
                             fontWeight = FontWeight.SemiBold

@@ -3,8 +3,10 @@ package dev.aether.feature.themes.ui
 import dev.aether.core.designsystem.components.DiscardChangesSheet
 import androidx.compose.ui.unit.IntOffset
 import android.graphics.Bitmap
+import android.net.Uri
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
@@ -48,7 +50,7 @@ import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -83,20 +85,33 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Outline
+import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.graphics.asComposePath
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
+import androidx.compose.ui.unit.LayoutDirection
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherFilePickerBackend
+import dev.aether.core.designsystem.components.AetherFilePickerSheet
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.ExpressiveSlider
 import dev.aether.core.designsystem.components.HairlineDivider
@@ -147,11 +162,32 @@ private enum class SpecialAssetTarget {
 }
 
 private val GLYPH_COLOR_PRESETS = listOf(
-    "Paper White" to "#FFF2F4F4",
+    "White" to "#FFFFFFFF",
     "Warm Ivory" to "#FFE1E0DC",
-    "Pure White" to "#FFFFFFFF",
-    "Silver" to "#FFC7C7CC",
-    "Obsidian" to "#FF141416"
+    "Ash" to "#FFB8B7B2",
+    "Slate" to "#FF636368",
+    "Black" to "#FF000000"
+)
+
+private class AppleG2SquircleShape(
+    private val radiusRatio: Float,
+    private val smoothing: Float
+) : Shape {
+    override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
+        val side = minOf(size.width, size.height).coerceAtLeast(1f)
+        val path = MtzStudioEngine.buildAppleG2SquirclePath(side, radiusRatio, smoothing).asComposePath()
+        return Outline.Generic(path)
+    }
+}
+
+private val IconSquirclePreviewShape: Shape = AppleG2SquircleShape(
+    radiusRatio = MtzStudioEngine.ICON_SQUIRCLE_RADIUS_RATIO,
+    smoothing = MtzStudioEngine.ICON_SQUIRCLE_SMOOTHING
+)
+
+private val FolderMaskPreviewShape: Shape = AppleG2SquircleShape(
+    radiusRatio = MtzStudioEngine.FOLDER_SQUIRCLE_RADIUS_RATIO,
+    smoothing = MtzStudioEngine.FOLDER_SQUIRCLE_SMOOTHING
 )
 
 @Composable
@@ -163,6 +199,7 @@ fun MtzStudioScreen(
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     onDirtyChange: (Boolean) -> Unit = {},
     onBusyChange: (Boolean) -> Unit = {},
+    filePickerBackend: AetherFilePickerBackend? = null,
     availableWidgets: List<AttachableWidgetOption> = emptyList(),
     onExportWidgetsForAttach: (suspend (List<String>, File) -> Result<List<Pair<String, String>>>)? = null
 ) {
@@ -215,6 +252,7 @@ fun MtzStudioScreen(
     var isLoadingMixModules by remember { mutableStateOf(false) }
 
     var pendingImageTarget by remember { mutableStateOf<PendingImageTarget?>(null) }
+    var filePickerImageTarget by remember { mutableStateOf<PendingImageTarget?>(null) }
     var imageVersionTick by remember { mutableIntStateOf(0) }
 
     val workDir = remember(sourceTheme?.id) {
@@ -248,195 +286,222 @@ fun MtzStudioScreen(
         }
     }
 
-    val imagePicker = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.OpenDocument()
-    ) { uri ->
-        val target = pendingImageTarget
-        pendingImageTarget = null
+    val handlePickedImageUri: (Uri, PendingImageTarget) -> Unit = { uri, target ->
         val ws = workspace
-        if (uri == null || target == null || ws == null) return@rememberLauncherForActivityResult
-
-        scope.launch {
-            val stamp = System.currentTimeMillis()
-            when (target) {
-                is PendingImageTarget.ReplaceOrAddIcon -> {
-                    val outFile = File(ws.workDir, "staged_icon_${target.packageKey}_$stamp.png")
-                    val res = MtzStudioEngine.prepareIconPng(
-                        context = context,
-                        sourceUri = uri,
-                        destFile = outFile,
-                        targetSizePx = 512,
-                        applySquircleMask = applySquircleOnPick
-                    )
-                    res.onSuccess { saved ->
-                        val entryPath = target.existingEntryPath ?: "${ws.drawableDir}/${target.packageKey}.png"
-                        val existingIdx = ws.icons.indexOfFirst { it.entryPath == entryPath }
-                        val updatedIcons = if (existingIdx >= 0) {
-                            ws.icons.toMutableList().apply {
-                                val cur = this[existingIdx]
-                                this[existingIdx] = cur.copy(
-                                    overrideFilePath = saved.absolutePath,
-                                    deleted = false
-                                )
-                            }
-                        } else {
-                            (ws.icons + MtzIconEntry(
-                                entryPath = entryPath,
-                                packageKey = target.packageKey,
-                                sizeBytes = saved.length(),
-                                overrideFilePath = saved.absolutePath,
-                                deleted = false,
-                                isNew = true,
-                                hasAnimatedConflict = target.packageKey in ws.animatedPackages,
-                                removeAnimatedConflict = target.packageKey in ws.animatedPackages
-                            )).sortedBy { it.packageKey.lowercase(Locale.US) }
-                        }
-
-                        val hasIconsMod = ws.modules.any { it.key == "icons" }
-                        val updatedMods = if (hasIconsMod) {
-                            ws.modules.map { if (it.key == "icons") it.copy(included = true) else it }
-                        } else {
-                            listOf(
-                                MtzModuleItem(
-                                    key = "icons",
-                                    displayName = "Icons",
-                                    isNestedZip = true,
-                                    isFolderPrefix = false,
+        if (ws != null) {
+            scope.launch {
+                val stamp = System.currentTimeMillis()
+                when (target) {
+                    is PendingImageTarget.ReplaceOrAddIcon -> {
+                        val outFile = File(ws.workDir, "staged_icon_${target.packageKey}_$stamp.png")
+                        val res = MtzStudioEngine.prepareIconPng(
+                            context = context,
+                            sourceUri = uri,
+                            destFile = outFile,
+                            targetSizePx = 512,
+                            applySquircleMask = applySquircleOnPick
+                        )
+                        res.onSuccess { saved ->
+                            val entryPath = target.existingEntryPath ?: "${ws.drawableDir}/${target.packageKey}.png"
+                            val existingIdx = ws.icons.indexOfFirst { it.entryPath == entryPath }
+                            val updatedIcons = if (existingIdx >= 0) {
+                                ws.icons.toMutableList().apply {
+                                    val cur = this[existingIdx]
+                                    this[existingIdx] = cur.copy(
+                                        overrideFilePath = saved.absolutePath,
+                                        deleted = false
+                                    )
+                                }
+                            } else {
+                                (ws.icons + MtzIconEntry(
+                                    entryPath = entryPath,
+                                    packageKey = target.packageKey,
                                     sizeBytes = saved.length(),
-                                    included = true
-                                )
-                            ) + ws.modules
+                                    overrideFilePath = saved.absolutePath,
+                                    deleted = false,
+                                    isNew = true,
+                                    hasAnimatedConflict = target.packageKey in ws.animatedPackages,
+                                    removeAnimatedConflict = target.packageKey in ws.animatedPackages
+                                )).sortedBy { it.packageKey.lowercase(Locale.US) }
+                            }
+
+                            val hasIconsMod = ws.modules.any { it.key == "icons" }
+                            val updatedMods = if (hasIconsMod) {
+                                ws.modules.map { if (it.key == "icons") it.copy(included = true) else it }
+                            } else {
+                                listOf(
+                                    MtzModuleItem(
+                                        key = "icons",
+                                        displayName = "Icons",
+                                        isNestedZip = true,
+                                        isFolderPrefix = false,
+                                        sizeBytes = saved.length(),
+                                        included = true
+                                    )
+                                ) + ws.modules
+                            }
+
+                            workspace = ws.copy(icons = updatedIcons, modules = updatedMods)
+                            hasChanges = true
+                            imageVersionTick++
+                            haptics.confirm()
+                            onBanner("Updated ${target.packageKey}.png (512×512)", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to process icon PNG", AetherBannerTone.ERROR)
                         }
-
-                        workspace = ws.copy(icons = updatedIcons, modules = updatedMods)
-                        hasChanges = true
-                        imageVersionTick++
-                        haptics.confirm()
-                        onBanner("Updated ${target.packageKey}.png (512×512)", AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Failed to process icon PNG", AetherBannerTone.ERROR)
                     }
-                }
 
-                PendingImageTarget.IconPattern -> {
-                    val outFile = File(ws.workDir, "staged_pattern_$stamp.png")
-                    val res = MtzStudioEngine.prepareIconPng(
-                        context = context,
-                        sourceUri = uri,
-                        destFile = outFile,
-                        targetSizePx = 512,
-                        applySquircleMask = applyPatternSquircleOnPick
-                    )
-                    res.onSuccess { saved ->
-                        workspace = ws.copy(
-                            iconPatternFilePath = saved.absolutePath,
-                            iconPatternModified = true
+                    PendingImageTarget.IconPattern -> {
+                        val outFile = File(ws.workDir, "staged_pattern_$stamp.png")
+                        val res = MtzStudioEngine.prepareIconPng(
+                            context = context,
+                            sourceUri = uri,
+                            destFile = outFile,
+                            targetSizePx = 512,
+                            applySquircleMask = applyPatternSquircleOnPick
                         )
-                        hasChanges = true
-                        imageVersionTick++
-                        haptics.confirm()
-                        onBanner("Updated icon_pattern.png (512×512)", AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Failed to update icon pattern", AetherBannerTone.ERROR)
-                    }
-                }
-
-                PendingImageTarget.FolderBackground -> {
-                    val outFile = File(ws.workDir, "staged_folder_$stamp.png")
-                    val res = MtzStudioEngine.prepareIconPng(
-                        context = context,
-                        sourceUri = uri,
-                        destFile = outFile,
-                        targetSizePx = 900,
-                        applySquircleMask = applyFolderMaskOnPick,
-                        squircleRadiusRatio = MtzStudioEngine.FOLDER_SQUIRCLE_RADIUS_RATIO,
-                        squircleSmoothing = MtzStudioEngine.FOLDER_SQUIRCLE_SMOOTHING
-                    )
-                    res.onSuccess { saved ->
-                        workspace = ws.copy(
-                            folderBgFilePath = saved.absolutePath,
-                            folderBgModified = true
-                        )
-                        hasChanges = true
-                        imageVersionTick++
-                        haptics.confirm()
-                        onBanner("Updated all 4 folder slots (900×900)", AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Failed to update folder background", AetherBannerTone.ERROR)
-                    }
-                }
-
-                PendingImageTarget.PreviewLauncher -> {
-                    val outFile = File(ws.workDir, "staged_preview_$stamp.jpg")
-                    val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1080, 2400)
-                    res.onSuccess { saved ->
-                        workspace = ws.copy(
-                            previewFilePath = saved.absolutePath,
-                            previewModified = true,
-                            previewCleared = false
-                        )
-                        hasChanges = true
-                        imageVersionTick++
-                        onBanner("Updated launcher preview", AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Failed to update preview", AetherBannerTone.ERROR)
-                    }
-                }
-
-                PendingImageTarget.HomeWallpaper -> {
-                    val outFile = File(ws.workDir, "staged_home_wp_$stamp.jpg")
-                    val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
-                    res.onSuccess { saved ->
-                        val hasWpMod = ws.modules.any { it.key == "wallpaper" }
-                        val updatedMods = if (hasWpMod) {
-                            ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
-                        } else {
-                            ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
+                        res.onSuccess { saved ->
+                            workspace = ws.copy(
+                                iconPatternFilePath = saved.absolutePath,
+                                iconPatternModified = true
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            haptics.confirm()
+                            onBanner("Updated icon_pattern.png (512×512)", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to update icon pattern", AetherBannerTone.ERROR)
                         }
-                        workspace = ws.copy(
-                            homeWallpaperFilePath = saved.absolutePath,
-                            homeWallpaperModified = true,
-                            homeWallpaperCleared = false,
-                            modules = updatedMods
-                        )
-                        hasChanges = true
-                        imageVersionTick++
-                        onBanner("Updated home wallpaper", AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Failed to update wallpaper", AetherBannerTone.ERROR)
                     }
-                }
 
-                PendingImageTarget.LockWallpaper -> {
-                    val outFile = File(ws.workDir, "staged_lock_wp_$stamp.jpg")
-                    val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
-                    res.onSuccess { saved ->
-                        val hasWpMod = ws.modules.any { it.key == "wallpaper" }
-                        val updatedMods = if (hasWpMod) {
-                            ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
-                        } else {
-                            ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
-                        }
-                        workspace = ws.copy(
-                            lockWallpaperFilePath = saved.absolutePath,
-                            lockWallpaperModified = true,
-                            lockWallpaperCleared = false,
-                            modules = updatedMods
+                    PendingImageTarget.FolderBackground -> {
+                        val outFile = File(ws.workDir, "staged_folder_$stamp.png")
+                        val res = MtzStudioEngine.prepareIconPng(
+                            context = context,
+                            sourceUri = uri,
+                            destFile = outFile,
+                            targetSizePx = 900,
+                            applySquircleMask = applyFolderMaskOnPick,
+                            squircleRadiusRatio = MtzStudioEngine.FOLDER_SQUIRCLE_RADIUS_RATIO,
+                            squircleSmoothing = MtzStudioEngine.FOLDER_SQUIRCLE_SMOOTHING
                         )
-                        hasChanges = true
-                        imageVersionTick++
-                        onBanner("Updated lock wallpaper", AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Failed to update lock wallpaper", AetherBannerTone.ERROR)
+                        res.onSuccess { saved ->
+                            workspace = ws.copy(
+                                folderBgFilePath = saved.absolutePath,
+                                folderBgModified = true
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            haptics.confirm()
+                            onBanner("Updated all 4 folder slots (900×900)", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to update folder background", AetherBannerTone.ERROR)
+                        }
+                    }
+
+                    PendingImageTarget.PreviewLauncher -> {
+                        val outFile = File(ws.workDir, "staged_preview_$stamp.jpg")
+                        val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1080, 2400)
+                        res.onSuccess { saved ->
+                            workspace = ws.copy(
+                                previewFilePath = saved.absolutePath,
+                                previewModified = true,
+                                previewCleared = false
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            onBanner("Updated launcher preview", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to update preview", AetherBannerTone.ERROR)
+                        }
+                    }
+
+                    PendingImageTarget.HomeWallpaper -> {
+                        val outFile = File(ws.workDir, "staged_home_wp_$stamp.jpg")
+                        val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
+                        res.onSuccess { saved ->
+                            val hasWpMod = ws.modules.any { it.key == "wallpaper" }
+                            val updatedMods = if (hasWpMod) {
+                                ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
+                            } else {
+                                ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
+                            }
+                            workspace = ws.copy(
+                                homeWallpaperFilePath = saved.absolutePath,
+                                homeWallpaperModified = true,
+                                homeWallpaperCleared = false,
+                                modules = updatedMods
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            onBanner("Updated home wallpaper", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to update wallpaper", AetherBannerTone.ERROR)
+                        }
+                    }
+
+                    PendingImageTarget.LockWallpaper -> {
+                        val outFile = File(ws.workDir, "staged_lock_wp_$stamp.jpg")
+                        val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
+                        res.onSuccess { saved ->
+                            val hasWpMod = ws.modules.any { it.key == "wallpaper" }
+                            val updatedMods = if (hasWpMod) {
+                                ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
+                            } else {
+                                ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
+                            }
+                            workspace = ws.copy(
+                                lockWallpaperFilePath = saved.absolutePath,
+                                lockWallpaperModified = true,
+                                lockWallpaperCleared = false,
+                                modules = updatedMods
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            onBanner("Updated lock wallpaper", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to update lock wallpaper", AetherBannerTone.ERROR)
+                        }
                     }
                 }
             }
         }
     }
 
+    val galleryImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri ->
+        val target = pendingImageTarget
+        pendingImageTarget = null
+        if (uri != null && target != null) {
+            handlePickedImageUri(uri, target)
+        }
+    }
+
+    val systemDocumentImagePicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val target = pendingImageTarget
+        pendingImageTarget = null
+        if (uri != null && target != null) {
+            handlePickedImageUri(uri, target)
+        }
+    }
+
     val launchImagePick: (PendingImageTarget) -> Unit = { target ->
         pendingImageTarget = target
-        imagePicker.launch(arrayOf("image/png", "image/webp", "image/jpeg"))
+        galleryImagePicker.launch(
+            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly)
+        )
+    }
+
+    val launchFileImagePick: (PendingImageTarget) -> Unit = { target ->
+        if (filePickerBackend != null) {
+            filePickerImageTarget = target
+        } else {
+            pendingImageTarget = target
+            systemDocumentImagePicker.launch(arrayOf("image/png", "image/webp", "image/jpeg"))
+        }
     }
 
     fun executeBuildAndSave(saveAsNew: Boolean, applyAfterSave: Boolean, exportOnly: Boolean) {
@@ -506,14 +571,18 @@ fun MtzStudioScreen(
     BackHandler {
         when {
             isBuilding -> Unit
+            filePickerImageTarget != null -> filePickerImageTarget = null
+            showDiscard -> showDiscard = false
+            showOverflowSheet -> showOverflowSheet = false
+            showWidgetAttachPicker -> if (!isAttachingWidgets) showWidgetAttachPicker = false
             mixTargetTheme != null -> {
                 mixTargetTheme = null
                 mixTargetModules = emptyList()
             }
             showMixThemePicker -> showMixThemePicker = false
-            showAppPicker -> showAppPicker = false
+            selectedSpecialAsset != null -> selectedSpecialAsset = null
             selectedIconKey != null -> selectedIconKey = null
-            showOverflowSheet -> showOverflowSheet = false
+            showAppPicker -> showAppPicker = false
             else -> requestClose()
         }
     }
@@ -530,36 +599,31 @@ fun MtzStudioScreen(
                 modifier = Modifier
                     .fillMaxWidth()
                     .statusBarsPadding()
-                    .padding(horizontal = 16.dp, vertical = 10.dp),
+                    .padding(start = 10.dp, end = 10.dp, top = 6.dp, bottom = 6.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp)
+                horizontalArrangement = Arrangement.spacedBy(4.dp)
             ) {
                 MtzStudioIconButton(
                     icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                    contentDescription = "Back",
                     onClick = { if (!isBuilding) requestClose() }
                 )
 
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .clip(CircleShape)
-                        .background(AetherColors.SurfaceElevated)
-                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                        .padding(horizontal = 14.dp, vertical = 9.dp),
+                        .padding(horizontal = 6.dp),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(7.dp)
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
                     BasicText(
                         text = ws?.metadata?.title?.ifBlank { "MTZ Studio" } ?: "MTZ Studio",
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.Caption.copy(
-                            color = AetherColors.LabelPrimary,
-                            fontWeight = FontWeight.Bold
-                        ),
+                        style = AetherTypography.NavTitle,
                         modifier = Modifier.weight(1f, fill = false)
                     )
-                    if (hasChanges) {
+                    if (isDirty) {
                         Box(
                             modifier = Modifier
                                 .size(6.dp)
@@ -571,32 +635,40 @@ fun MtzStudioScreen(
 
                 MtzStudioIconButton(
                     icon = Icons.Rounded.MoreHoriz,
+                    contentDescription = "More options",
                     onClick = { if (!isBuilding) showOverflowSheet = true }
                 )
 
-                if (ws != null && hasChanges) {
+                if (ws != null && isDirty) {
                     Box(
                         modifier = Modifier
-                            .height(38.dp)
-                            .clip(CircleShape)
-                            .background(AetherColors.Accent)
+                            .heightIn(min = 48.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .tactileClick(enabled = !isBuilding) {
                                 executeBuildAndSave(
                                     saveAsNew = ws.sourceTheme == null,
                                     applyAfterSave = false,
                                     exportOnly = false
                                 )
-                            }
-                            .padding(horizontal = 15.dp),
+                            },
                         contentAlignment = Alignment.Center
                     ) {
-                        BasicText(
-                            text = "Save",
-                            style = AetherTypography.Caption.copy(
-                                color = AetherColors.OnAccent,
-                                fontWeight = FontWeight.Bold
+                        Box(
+                            modifier = Modifier
+                                .height(38.dp)
+                                .clip(CircleShape)
+                                .background(AetherColors.Accent)
+                                .padding(horizontal = 15.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = "Save",
+                                style = AetherTypography.Caption.copy(
+                                    color = AetherColors.OnAccent,
+                                    fontWeight = FontWeight.Bold
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -770,7 +842,7 @@ fun MtzStudioScreen(
                             enabled = !isBuilding,
                             modifier = Modifier
                                 .weight(1f)
-                                .height(46.dp),
+                                .heightIn(min = 48.dp),
                             onClick = {
                                 executeBuildAndSave(
                                     saveAsNew = ws.sourceTheme == null,
@@ -782,10 +854,14 @@ fun MtzStudioScreen(
 
                         Box(
                             modifier = Modifier
-                                .size(46.dp)
+                                .size(48.dp)
                                 .clip(RoundedCornerShape(18.dp))
                                 .background(AetherColors.SurfaceTertiary)
                                 .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                                .semantics {
+                                    role = Role.Button
+                                    contentDescription = "Export .mtz"
+                                }
                                 .tactileClick(enabled = !isBuilding) {
                                     executeBuildAndSave(
                                         saveAsNew = false,
@@ -798,7 +874,7 @@ fun MtzStudioScreen(
                             AetherIcon(
                                 imageVector = Icons.Rounded.Download,
                                 tint = AetherColors.LabelPrimary,
-                                contentDescription = "Export .mtz",
+                                contentDescription = null,
                                 modifier = Modifier.size(20.dp)
                             )
                         }
@@ -808,17 +884,22 @@ fun MtzStudioScreen(
         }
 
         val selectedIcon = ws?.icons?.firstOrNull { it.entryPath == selectedIconKey }
-        if (ws != null && selectedIcon != null) {
+        var lastSelectedIcon by remember(sourceTheme?.id) { mutableStateOf<MtzIconEntry?>(null) }
+        if (selectedIcon != null) {
+            lastSelectedIcon = selectedIcon
+        }
+        val displayIcon = selectedIcon ?: lastSelectedIcon
+        if (ws != null && displayIcon != null) {
             MtzIconEditorSheet(
-                visible = true,
+                visible = selectedIcon != null,
                 sourceIconsZip = ws.sourceIconsZipFile,
-                icon = selectedIcon,
+                icon = displayIcon,
                 applySquircle = applySquircleOnPick,
                 onApplySquircleChange = { applySquircleOnPick = it },
                 onToggleUpdateVariants = { enabled ->
                     workspace = ws.copy(
                         icons = ws.icons.map {
-                            if (it.entryPath == selectedIcon.entryPath) it.copy(updateRelatedActivities = enabled) else it
+                            if (it.entryPath == displayIcon.entryPath) it.copy(updateRelatedActivities = enabled) else it
                         }
                     )
                     hasChanges = true
@@ -826,19 +907,25 @@ fun MtzStudioScreen(
                 onToggleRemoveAnimated = { enabled ->
                     workspace = ws.copy(
                         icons = ws.icons.map {
-                            if (it.entryPath == selectedIcon.entryPath) it.copy(removeAnimatedConflict = enabled) else it
+                            if (it.entryPath == displayIcon.entryPath) it.copy(removeAnimatedConflict = enabled) else it
                         }
                     )
                     hasChanges = true
                 },
                 onReplacePng = {
-                    val pkg = selectedIcon.packageKey
-                    val path = selectedIcon.entryPath
+                    val pkg = displayIcon.packageKey
+                    val path = displayIcon.entryPath
                     selectedIconKey = null
                     launchImagePick(PendingImageTarget.ReplaceOrAddIcon(pkg, path))
                 },
+                onReplaceFromFiles = {
+                    val pkg = displayIcon.packageKey
+                    val path = displayIcon.entryPath
+                    selectedIconKey = null
+                    launchFileImagePick(PendingImageTarget.ReplaceOrAddIcon(pkg, path))
+                },
                 onDownloadPng = {
-                    val targetIcon = selectedIcon
+                    val targetIcon = displayIcon
                     val themeTitle = ws.metadata.title
                     val sourceZip = ws.sourceIconsZipFile
                     selectedIconKey = null
@@ -860,20 +947,25 @@ fun MtzStudioScreen(
                 onDeleteIcon = {
                     workspace = ws.copy(
                         icons = ws.icons.map {
-                            if (it.entryPath == selectedIcon.entryPath) it.copy(deleted = true) else it
+                            if (it.entryPath == displayIcon.entryPath) it.copy(deleted = true) else it
                         }
                     )
                     hasChanges = true
                     selectedIconKey = null
-                    onBanner("Marked ${selectedIcon.packageKey}.png for removal", AetherBannerTone.INFO)
+                    onBanner("Marked ${displayIcon.packageKey}.png for removal", AetherBannerTone.INFO)
                 },
                 onDismiss = { selectedIconKey = null }
             )
         }
 
         val activeSpecialAsset = selectedSpecialAsset
-        if (ws != null && activeSpecialAsset != null) {
-            val isPattern = activeSpecialAsset == SpecialAssetTarget.ICON_PATTERN
+        var lastSpecialAsset by remember(sourceTheme?.id) { mutableStateOf<SpecialAssetTarget?>(null) }
+        if (activeSpecialAsset != null) {
+            lastSpecialAsset = activeSpecialAsset
+        }
+        val displaySpecialAsset = activeSpecialAsset ?: lastSpecialAsset
+        if (ws != null && displaySpecialAsset != null) {
+            val isPattern = displaySpecialAsset == SpecialAssetTarget.ICON_PATTERN
             val assetTitle = if (isPattern) "Unthemed Base" else "Folder BG (×4)"
             val assetFileName = if (isPattern) "icon_pattern.png" else "icon_folder.png"
             val assetFilePath = if (isPattern) ws.iconPatternFilePath else ws.folderBgFilePath
@@ -883,12 +975,13 @@ fun MtzStudioScreen(
                 else -> "900×900 PNG · synced to 4 folder slots"
             }
             MtzSpecialAssetSheet(
-                visible = true,
+                visible = activeSpecialAsset != null,
                 title = assetTitle,
                 fileName = assetFileName,
                 subtitle = assetSubtitle,
                 filePath = assetFilePath,
                 placeholderIcon = if (isPattern) Icons.Rounded.Layers else Icons.Rounded.Folder,
+                previewShape = if (isPattern) IconSquirclePreviewShape else FolderMaskPreviewShape,
                 imageVersionTick = imageVersionTick,
                 maskLabel = if (isPattern) "Apply Squircle Mask on Replace" else "Apply Folder Mask on Replace",
                 applyMask = if (isPattern) applyPatternSquircleOnPick else applyFolderMaskOnPick,
@@ -902,6 +995,12 @@ fun MtzStudioScreen(
                 onReplacePng = {
                     selectedSpecialAsset = null
                     launchImagePick(
+                        if (isPattern) PendingImageTarget.IconPattern else PendingImageTarget.FolderBackground
+                    )
+                },
+                onReplaceFromFiles = {
+                    selectedSpecialAsset = null
+                    launchFileImagePick(
                         if (isPattern) PendingImageTarget.IconPattern else PendingImageTarget.FolderBackground
                     )
                 },
@@ -931,6 +1030,29 @@ fun MtzStudioScreen(
                 onDismiss = { selectedSpecialAsset = null }
             )
         }
+
+        val activeFilePickerTarget = filePickerImageTarget
+        AetherFilePickerSheet(
+            visible = activeFilePickerTarget != null,
+            title = "Choose Image File",
+            allowedExtensions = setOf("png", "webp", "jpg", "jpeg"),
+            backend = filePickerBackend,
+            onFileSelected = { uri ->
+                val target = filePickerImageTarget
+                filePickerImageTarget = null
+                if (target != null) handlePickedImageUri(uri, target)
+            },
+            onOpenSystemPicker = {
+                val target = filePickerImageTarget
+                filePickerImageTarget = null
+                if (target != null) {
+                    pendingImageTarget = target
+                    systemDocumentImagePicker.launch(arrayOf("image/png", "image/webp", "image/jpeg"))
+                }
+            },
+            onError = { msg -> onBanner(msg, AetherBannerTone.ERROR) },
+            onDismiss = { filePickerImageTarget = null }
+        )
 
         MtzAppPickerSheet(
             visible = showAppPicker,
@@ -962,7 +1084,7 @@ fun MtzStudioScreen(
             } else {
                 IosGroupedSection {
                     LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        items(items = otherThemes, key = { it.id }) { candidate ->
+                        itemsIndexed(items = otherThemes, key = { _, item -> item.id }) { idx, candidate ->
                             IosActionRow(
                                 label = candidate.title,
                                 labelColor = AetherColors.LabelPrimary,
@@ -977,7 +1099,9 @@ fun MtzStudioScreen(
                                     }
                                 }
                             )
-                            HairlineDivider(startIndent = true)
+                            if (idx < otherThemes.lastIndex) {
+                                HairlineDivider(startIndent = true)
+                            }
                         }
                     }
                 }
@@ -1006,7 +1130,7 @@ fun MtzStudioScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 IosGroupedSection {
                     LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        items(items = availableWidgets, key = { it.id }) { opt ->
+                        itemsIndexed(items = availableWidgets, key = { _, item -> item.id }) { idx, opt ->
                             val isSelected = opt.id in selectedAttachWidgetIds
                             Row(
                                 modifier = Modifier
@@ -1043,7 +1167,9 @@ fun MtzStudioScreen(
                                 }
                                 SelectionCheckBadge(selected = isSelected)
                             }
-                            HairlineDivider(startIndent = true)
+                            if (idx < availableWidgets.lastIndex) {
+                                HairlineDivider(startIndent = true)
+                            }
                         }
                     }
                 }
@@ -1148,7 +1274,7 @@ fun MtzStudioScreen(
                 else -> {
                     IosGroupedSection(title = "Tap a module to mix in (byte-for-byte)") {
                         LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
-                            items(items = mixTargetModules, key = { it.key }) { extMod ->
+                            itemsIndexed(items = mixTargetModules, key = { _, item -> item.key }) { idx, extMod ->
                                 IosActionRow(
                                     label = extMod.displayName,
                                     labelColor = AetherColors.Accent,
@@ -1168,7 +1294,9 @@ fun MtzStudioScreen(
                                         )
                                     }
                                 )
-                                HairlineDivider(startIndent = true)
+                                if (idx < mixTargetModules.lastIndex) {
+                                    HairlineDivider(startIndent = true)
+                                }
                             }
                         }
                     }
@@ -1332,11 +1460,11 @@ private fun MtzIconsTab(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .height(42.dp)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(AetherColors.SurfaceSecondary)
                         .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
-                        .padding(horizontal = 12.dp),
+                        .padding(start = 12.dp, end = if (query.isNotEmpty()) 2.dp else 12.dp),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(8.dp)
                 ) {
@@ -1351,7 +1479,10 @@ private fun MtzIconsTab(
                                 text = "Search ${workspace.icons.count { !it.deleted }} icons…",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary)
+                                style = AetherTypography.Caption.copy(
+                                    color = AetherColors.LabelTertiary,
+                                    fontFeatureSettings = "tnum"
+                                )
                             )
                         }
                         BasicTextField(
@@ -1364,21 +1495,31 @@ private fun MtzIconsTab(
                         )
                     }
                     if (query.isNotEmpty()) {
-                        AetherIcon(
-                            imageVector = Icons.Rounded.Close,
-                            tint = AetherColors.LabelSecondary,
+                        Box(
                             modifier = Modifier
-                                .size(16.dp)
-                                .tactileClick { onQueryChange("") }
-                        )
+                                .size(40.dp)
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "Clear search"
+                                }
+                                .tactileClick { onQueryChange("") },
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AetherIcon(
+                                imageVector = Icons.Rounded.Close,
+                                tint = AetherColors.LabelSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                        }
                     }
                 }
 
                 Row(
                     modifier = Modifier
-                        .height(42.dp)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(AetherColors.Accent)
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .tactileClick(pressedScale = 0.95f, onClick = onAddIconClick)
                         .padding(horizontal = 14.dp),
                     verticalAlignment = Alignment.CenterVertically,
@@ -1455,17 +1596,19 @@ private fun MtzIconsTab(
                             ) {
                                 SpecialAssetTile(
                                     title = "Unthemed Base",
-                                    subtitle = "icon_pattern 512",
+                                    subtitle = "512×512 PNG",
                                     bitmap = patternThumb,
                                     placeholderIcon = Icons.Rounded.Layers,
+                                    previewShape = IconSquirclePreviewShape,
                                     onClick = onReplacePattern,
                                     modifier = Modifier.weight(1f)
                                 )
                                 SpecialAssetTile(
                                     title = "Folder BG (×4)",
-                                    subtitle = "900×900 synced",
+                                    subtitle = "900×900 PNG",
                                     bitmap = folderThumb,
                                     placeholderIcon = Icons.Rounded.Folder,
+                                    previewShape = FolderMaskPreviewShape,
                                     onClick = onReplaceFolder,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -1478,7 +1621,7 @@ private fun MtzIconsTab(
                                 horizontalArrangement = Arrangement.SpaceBetween
                             ) {
                                 BasicText(
-                                    text = "Enable transform_config.xml",
+                                    text = "Transform Unthemed Icons",
                                     style = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary)
                                 )
                                 IosSwitch(
@@ -1530,10 +1673,11 @@ private fun MtzIconsTab(
                                 }
 
                                 if (tCfg.monochromeGlyph) {
-                                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                                    Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                                         Row(
                                             modifier = Modifier.fillMaxWidth(),
-                                            horizontalArrangement = Arrangement.SpaceBetween
+                                            horizontalArrangement = Arrangement.SpaceBetween,
+                                            verticalAlignment = Alignment.CenterVertically
                                         ) {
                                             BasicText(text = "Glyph Tint", style = AetherTypography.Caption)
                                             BasicText(
@@ -1542,68 +1686,105 @@ private fun MtzIconsTab(
                                             )
                                         }
                                         Row(
-                                            modifier = Modifier
-                                                .fillMaxWidth()
-                                                .horizontalScroll(rememberScrollState()),
-                                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                            modifier = Modifier.fillMaxWidth(),
+                                            horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            GLYPH_COLOR_PRESETS.forEach { (_, hex) ->
+                                            GLYPH_COLOR_PRESETS.forEach { (presetLabel, hex) ->
                                                 val parsed = runCatching {
                                                     Color(android.graphics.Color.parseColor(hex))
-                                                }.getOrDefault(Color.White)
+                                                }.getOrDefault(AetherColors.LabelPrimary)
+                                                val swatchLum = 0.299f * parsed.red + 0.587f * parsed.green + 0.114f * parsed.blue
                                                 val selected = tCfg.glyphColorHex.equals(hex, ignoreCase = true)
+                                                val ringColor = when {
+                                                    selected -> AetherColors.Accent
+                                                    swatchLum < 0.15f -> AetherColors.DarkSwatchRim
+                                                    else -> AetherColors.Hairline
+                                                }
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(28.dp)
-                                                        .clip(CircleShape)
-                                                        .border(
-                                                            width = if (selected) 2.dp else 1.dp,
-                                                            color = if (selected) AetherColors.Accent else AetherColors.Hairline,
-                                                            shape = CircleShape
-                                                        )
-                                                        .padding(3.dp)
-                                                        .clip(CircleShape)
-                                                        .background(parsed)
+                                                        .size(44.dp)
+                                                        .semantics(mergeDescendants = true) {
+                                                            role = Role.RadioButton
+                                                            this.selected = selected
+                                                            contentDescription = presetLabel
+                                                        }
                                                         .tactileClick {
                                                             customHexDraft = hex
                                                             onTransformChange(tCfg.copy(glyphColorHex = hex))
-                                                        }
-                                                )
+                                                        },
+                                                    contentAlignment = Alignment.Center
+                                                ) {
+                                                    Box(
+                                                        modifier = Modifier
+                                                            .size(30.dp)
+                                                            .clip(CircleShape)
+                                                            .border(
+                                                                width = if (selected) 2.dp else 1.dp,
+                                                                color = ringColor,
+                                                                shape = CircleShape
+                                                            )
+                                                            .padding(3.dp)
+                                                            .clip(CircleShape)
+                                                            .background(parsed)
+                                                    )
+                                                }
                                             }
-                                            Row(
+                                        }
+                                        val draftPreviewColor = remember(customHexDraft) {
+                                            runCatching {
+                                                Color(android.graphics.Color.parseColor(MtzStudioEngine.normalizeArgbHex(customHexDraft)))
+                                            }.getOrDefault(AetherColors.LabelPrimary)
+                                        }
+                                        Row(
+                                            modifier = Modifier
+                                                .fillMaxWidth()
+                                                .heightIn(min = 44.dp)
+                                                .clip(RoundedCornerShape(16.dp))
+                                                .background(AetherColors.SurfaceSecondary)
+                                                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
+                                                .padding(start = 12.dp, end = 2.dp),
+                                            verticalAlignment = Alignment.CenterVertically,
+                                            horizontalArrangement = Arrangement.spacedBy(10.dp)
+                                        ) {
+                                            Box(
                                                 modifier = Modifier
-                                                    .height(28.dp)
+                                                    .size(20.dp)
                                                     .clip(CircleShape)
-                                                    .background(AetherColors.SurfaceSecondary)
-                                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                                                    .padding(horizontal = 10.dp),
-                                                verticalAlignment = Alignment.CenterVertically,
-                                                horizontalArrangement = Arrangement.spacedBy(6.dp)
-                                            ) {
-                                                BasicTextField(
-                                                    value = customHexDraft,
-                                                    onValueChange = { raw ->
-                                                        if (raw.length <= 9) customHexDraft = raw.uppercase(Locale.US)
+                                                    .background(draftPreviewColor)
+                                                    .border(1.dp, AetherColors.DarkSwatchRim, CircleShape)
+                                            )
+                                            BasicTextField(
+                                                value = customHexDraft,
+                                                onValueChange = { raw ->
+                                                    if (raw.length <= 9) customHexDraft = raw.uppercase(Locale.US)
+                                                },
+                                                singleLine = true,
+                                                cursorBrush = SolidColor(AetherColors.Accent),
+                                                textStyle = AetherTypography.Mono.copy(
+                                                    color = AetherColors.LabelPrimary,
+                                                    fontSize = 12.sp
+                                                ),
+                                                modifier = Modifier.weight(1f)
+                                            )
+                                            Box(
+                                                modifier = Modifier
+                                                    .size(44.dp)
+                                                    .semantics(mergeDescendants = true) {
+                                                        role = Role.Button
+                                                        contentDescription = "Apply hex color"
+                                                    }
+                                                    .tactileClick {
+                                                        val norm = MtzStudioEngine.normalizeArgbHex(customHexDraft)
+                                                        customHexDraft = norm
+                                                        onTransformChange(tCfg.copy(glyphColorHex = norm))
                                                     },
-                                                    singleLine = true,
-                                                    cursorBrush = SolidColor(AetherColors.Accent),
-                                                    textStyle = AetherTypography.Mono.copy(
-                                                        color = AetherColors.LabelPrimary,
-                                                        fontSize = 11.sp
-                                                    ),
-                                                    modifier = Modifier.width(74.dp)
-                                                )
+                                                contentAlignment = Alignment.Center
+                                            ) {
                                                 AetherIcon(
                                                     imageVector = Icons.Rounded.Check,
                                                     tint = AetherColors.Accent,
-                                                    modifier = Modifier
-                                                        .size(15.dp)
-                                                        .tactileClick {
-                                                            val norm = MtzStudioEngine.normalizeArgbHex(customHexDraft)
-                                                            customHexDraft = norm
-                                                            onTransformChange(tCfg.copy(glyphColorHex = norm))
-                                                        }
+                                                    modifier = Modifier.size(18.dp)
                                                 )
                                             }
                                         }
@@ -1618,21 +1799,42 @@ private fun MtzIconsTab(
 
         if (visibleIcons.isEmpty()) {
             item(key = "icons_empty", span = { GridItemSpan(3) }) {
+                val trimmedQuery = query.trim()
                 Column(
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(vertical = 48.dp),
+                        .padding(vertical = 48.dp, horizontal = 20.dp),
                     horizontalAlignment = Alignment.CenterHorizontally,
                     verticalArrangement = Arrangement.spacedBy(10.dp)
                 ) {
                     BasicText(
-                        text = if (query.isBlank()) "No App Icons Yet" else "No Matching Icons",
-                        style = AetherTypography.NavTitle.copy(color = AetherColors.LabelSecondary)
+                        text = if (trimmedQuery.isEmpty()) {
+                            "No App Icons Yet"
+                        } else {
+                            "No icons matching \"$trimmedQuery\""
+                        },
+                        style = AetherTypography.NavTitle.copy(
+                            color = AetherColors.LabelSecondary,
+                            textAlign = TextAlign.Center
+                        )
                     )
                     BasicText(
-                        text = "Tap + Add above to map any installed app to a 512×512 PNG.",
-                        style = AetherTypography.Caption
+                        text = if (trimmedQuery.isEmpty()) {
+                            "Tap + Add above to map any installed app to a 512×512 PNG."
+                        } else {
+                            "Try a shorter package name or clear your search filter."
+                        },
+                        style = AetherTypography.Caption.copy(textAlign = TextAlign.Center)
                     )
+                    if (trimmedQuery.isNotEmpty()) {
+                        Spacer(modifier = Modifier.height(4.dp))
+                        IosPillButton(
+                            label = "Clear Search",
+                            containerColor = AetherColors.SurfaceSecondary,
+                            contentColor = AetherColors.LabelPrimary,
+                            onClick = { onQueryChange("") }
+                        )
+                    }
                 }
             }
         } else {
@@ -1654,25 +1856,33 @@ private fun SpecialAssetTile(
     subtitle: String,
     bitmap: Bitmap?,
     placeholderIcon: ImageVector,
+    previewShape: Shape = IconSquirclePreviewShape,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
     Row(
         modifier = modifier
+            .heightIn(min = 56.dp)
             .clip(RoundedCornerShape(16.dp))
             .background(AetherColors.SurfaceSecondary)
             .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .tactileClick(pressedScale = 0.96f, onClick = onClick)
             .padding(10.dp),
         verticalAlignment = Alignment.CenterVertically,
         horizontalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        val isDarkGlyph = remember(bitmap) { MtzStudioEngine.isDarkTransparentGlyph(bitmap) }
         Box(
             modifier = Modifier
                 .size(40.dp)
-                .clip(RoundedCornerShape(12.dp))
-                .background(AetherColors.SurfaceLowest)
-                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(12.dp)),
+                .clip(previewShape)
+                .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
+                .border(
+                    width = 0.5.dp,
+                    color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
+                    shape = previewShape
+                ),
             contentAlignment = Alignment.Center
         ) {
             if (bitmap != null && !bitmap.isRecycled) {
@@ -1744,11 +1954,17 @@ private fun MtzIconGridTile(
         horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(7.dp)
     ) {
+        val isDarkGlyph = remember(thumb) { MtzStudioEngine.isDarkTransparentGlyph(thumb) }
         Box(
             modifier = Modifier
                 .size(58.dp)
-                .clip(RoundedCornerShape(16.dp))
-                .background(AetherColors.SurfaceLowest),
+                .clip(IconSquirclePreviewShape)
+                .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
+                .border(
+                    width = 0.5.dp,
+                    color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
+                    shape = IconSquirclePreviewShape
+                ),
             contentAlignment = Alignment.Center
         ) {
             val bmp = thumb
@@ -1796,20 +2012,23 @@ private fun MtzIconGridTile(
             overflow = TextOverflow.Ellipsis,
             style = AetherTypography.TabLabel.copy(
                 color = AetherColors.LabelPrimary,
+                fontSize = 12.sp,
                 textAlign = TextAlign.Center
             )
         )
-        BasicText(
-            text = icon.packageKey,
-            maxLines = 1,
-            overflow = TextOverflow.Ellipsis,
-            style = AetherTypography.TabLabel.copy(
-                color = AetherColors.LabelTertiary,
-                fontSize = 9.sp,
-                fontWeight = FontWeight.Normal,
-                textAlign = TextAlign.Center
+        if (!icon.packageKey.equals(shortName, ignoreCase = true)) {
+            BasicText(
+                text = icon.packageKey,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.TabLabel.copy(
+                    color = AetherColors.LabelTertiary,
+                    fontSize = 11.sp,
+                    fontWeight = FontWeight.Normal,
+                    textAlign = TextAlign.Center
+                )
             )
-        )
+        }
     }
 }
 
@@ -1823,6 +2042,7 @@ private fun MtzIconEditorSheet(
     onToggleUpdateVariants: (Boolean) -> Unit,
     onToggleRemoveAnimated: (Boolean) -> Unit,
     onReplacePng: () -> Unit,
+    onReplaceFromFiles: () -> Unit,
     onDownloadPng: () -> Unit,
     onDeleteIcon: () -> Unit,
     onDismiss: () -> Unit
@@ -1851,11 +2071,17 @@ private fun MtzIconEditorSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                val isDarkGlyph = remember(previewBmp) { MtzStudioEngine.isDarkTransparentGlyph(previewBmp) }
                 Box(
                     modifier = Modifier
                         .size(64.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(AetherColors.SurfaceLowest),
+                        .clip(IconSquirclePreviewShape)
+                        .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
+                        .border(
+                            width = 0.5.dp,
+                            color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
+                            shape = IconSquirclePreviewShape
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = previewBmp
@@ -1863,10 +2089,8 @@ private fun MtzIconEditorSheet(
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(4.dp)
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     }
                 }
@@ -1910,9 +2134,17 @@ private fun MtzIconEditorSheet(
 
             IosGroupedSection {
                 IosActionRow(
-                    label = "Replace PNG Image",
+                    label = "Replace from Gallery",
                     labelColor = AetherColors.Accent,
+                    showChevron = true,
                     onClick = onReplacePng
+                )
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Choose from Files",
+                    labelColor = AetherColors.LabelPrimary,
+                    showChevron = true,
+                    onClick = onReplaceFromFiles
                 )
                 HairlineDivider(startIndent = true)
                 IosActionRow(
@@ -1940,11 +2172,13 @@ private fun MtzSpecialAssetSheet(
     subtitle: String,
     filePath: String?,
     placeholderIcon: ImageVector,
+    previewShape: Shape = IconSquirclePreviewShape,
     imageVersionTick: Int,
     maskLabel: String,
     applyMask: Boolean,
     onApplyMaskChange: (Boolean) -> Unit,
     onReplacePng: () -> Unit,
+    onReplaceFromFiles: () -> Unit,
     onDownloadPng: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -1977,11 +2211,17 @@ private fun MtzSpecialAssetSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
+                val isDarkGlyph = remember(previewBmp) { MtzStudioEngine.isDarkTransparentGlyph(previewBmp) }
                 Box(
                     modifier = Modifier
                         .size(64.dp)
-                        .clip(RoundedCornerShape(18.dp))
-                        .background(AetherColors.SurfaceLowest),
+                        .clip(previewShape)
+                        .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
+                        .border(
+                            width = 0.5.dp,
+                            color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
+                            shape = previewShape
+                        ),
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = previewBmp
@@ -1989,10 +2229,8 @@ private fun MtzSpecialAssetSheet(
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = null,
-                            contentScale = ContentScale.Fit,
-                            modifier = Modifier
-                                .fillMaxSize()
-                                .padding(4.dp)
+                            contentScale = ContentScale.Crop,
+                            modifier = Modifier.fillMaxSize()
                         )
                     } else {
                         AetherIcon(
@@ -2026,9 +2264,17 @@ private fun MtzSpecialAssetSheet(
 
             IosGroupedSection {
                 IosActionRow(
-                    label = "Replace PNG Image",
+                    label = "Replace from Gallery",
                     labelColor = AetherColors.Accent,
+                    showChevron = true,
                     onClick = onReplacePng
+                )
+                HairlineDivider(startIndent = true)
+                IosActionRow(
+                    label = "Choose from Files",
+                    labelColor = AetherColors.LabelPrimary,
+                    showChevron = true,
+                    onClick = onReplaceFromFiles
                 )
                 if (hasFile) {
                     HairlineDivider(startIndent = true)
@@ -2262,24 +2508,35 @@ private fun MtzInfoTab(
                         Box(
                             modifier = Modifier
                                 .weight(1f)
-                                .height(34.dp)
-                                .clip(RoundedCornerShape(if (selected) 17.dp else 12.dp))
-                                .background(if (selected) AetherColors.Accent else AetherColors.SurfaceElevated)
-                                .border(
-                                    0.5.dp,
-                                    if (selected) Color.Transparent else AetherColors.Hairline,
-                                    RoundedCornerShape(if (selected) 17.dp else 12.dp)
-                                )
+                                .heightIn(min = 48.dp)
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.RadioButton
+                                    this.selected = selected
+                                }
                                 .tactileClick { onMetadataChange(meta.copy(uiVersion = ver)) },
                             contentAlignment = Alignment.Center
                         ) {
-                            BasicText(
-                                text = ver,
-                                style = AetherTypography.Caption.copy(
-                                    color = if (selected) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                                    fontWeight = FontWeight.SemiBold
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(34.dp)
+                                    .clip(RoundedCornerShape(if (selected) 17.dp else 12.dp))
+                                    .background(if (selected) AetherColors.Accent else AetherColors.SurfaceElevated)
+                                    .border(
+                                        0.5.dp,
+                                        if (selected) Color.Transparent else AetherColors.Hairline,
+                                        RoundedCornerShape(if (selected) 17.dp else 12.dp)
+                                    ),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                BasicText(
+                                    text = ver,
+                                    style = AetherTypography.Caption.copy(
+                                        color = if (selected) AetherColors.OnAccent else AetherColors.LabelSecondary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -2416,6 +2673,7 @@ private fun VerticalAssetPreviewCard(
 @Composable
 private fun MtzStudioIconButton(
     icon: ImageVector,
+    contentDescription: String? = null,
     onClick: () -> Unit
 ) {
     val interactionSource = remember { MutableInteractionSource() }
@@ -2434,26 +2692,35 @@ private fun MtzStudioIconButton(
 
     Box(
         modifier = Modifier
-            .size(38.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(AetherColors.SurfaceSecondary)
-            .border(0.5.dp, AetherColors.Hairline, shape)
+            .size(48.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = AetherColors.LabelPrimary),
+                indication = null,
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
-        AetherIcon(
-            imageVector = icon,
-            tint = AetherColors.LabelPrimary,
-            modifier = Modifier.size(19.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(38.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(shape)
+                .background(AetherColors.SurfaceSecondary)
+                .border(0.5.dp, AetherColors.Hairline, shape),
+            contentAlignment = Alignment.Center
+        ) {
+            AetherIcon(
+                imageVector = icon,
+                tint = AetherColors.LabelPrimary,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(19.dp)
+            )
+        }
     }
 }
 

@@ -5,11 +5,13 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import android.graphics.Canvas
 import android.graphics.Color as AndroidColor
+import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
+import android.media.ExifInterface
 import android.net.Uri
 import android.util.LruCache
 import dev.aether.feature.themes.model.ThemePackage
@@ -137,7 +139,7 @@ object MtzStudioEngine {
     private const val MAX_XML_BYTES = 256 * 1024
     private const val DEFAULT_DRAWABLE_DIR = "res/drawable-xxhdpi"
 
-    // Matched to MONO WHITE icon_pattern.png (avg err 0.68 px @ 512px) and
+    // Matched to Material Mono icon_pattern.png (avg err 0.68 px @ 512px) and
     // icon_folder.png (avg err 0.95 px @ 900px) using Apple G2 continuous-curvature corners.
     const val ICON_SQUIRCLE_RADIUS_RATIO = 0.265f
     const val ICON_SQUIRCLE_SMOOTHING = 0.75f
@@ -1303,7 +1305,7 @@ object MtzStudioEngine {
      * Exact Apple G2 continuous-curvature squircle path (clothoid-like cubic Bezier bridges
      * + circular corner arcs), ported 1:1 from Aether — Veil · Apple Squircle.
      */
-    private fun buildAppleG2SquirclePath(
+    internal fun buildAppleG2SquirclePath(
         size: Float,
         radiusRatio: Float,
         smoothing: Float
@@ -1380,9 +1382,11 @@ object MtzStudioEngine {
 
     private fun decodeUriBitmap(context: Context, uri: Uri, maxDim: Int): Bitmap? {
         val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
-        context.contentResolver.openInputStream(uri)?.use {
+        openUriStream(context, uri)?.use {
             BitmapFactory.decodeStream(it, null, bounds)
         }
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+
         val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
         var sample = 1
         while (longest / sample > maxDim * 2) {
@@ -1392,9 +1396,54 @@ object MtzStudioEngine {
             inSampleSize = sample
             inPreferredConfig = Bitmap.Config.ARGB_8888
         }
-        return context.contentResolver.openInputStream(uri)?.use {
+        val decoded = openUriStream(context, uri)?.use {
             BitmapFactory.decodeStream(it, null, opts)
+        } ?: return null
+
+        val orientation = runCatching {
+            openUriStream(context, uri)?.use { input ->
+                ExifInterface(input).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        return applyExifOrientation(decoded, orientation)
+    }
+
+    private fun openUriStream(context: Context, uri: Uri): java.io.InputStream? {
+        if (uri.scheme.equals("file", ignoreCase = true)) {
+            val path = uri.path ?: return null
+            val file = File(path)
+            return if (file.isFile) FileInputStream(file) else null
         }
+        return context.contentResolver.openInputStream(uri)
+    }
+
+    private fun applyExifOrientation(bitmap: Bitmap, orientation: Int): Bitmap {
+        val matrix = Matrix()
+        when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> matrix.postRotate(90f)
+            ExifInterface.ORIENTATION_ROTATE_180 -> matrix.postRotate(180f)
+            ExifInterface.ORIENTATION_ROTATE_270 -> matrix.postRotate(270f)
+            ExifInterface.ORIENTATION_FLIP_HORIZONTAL -> matrix.postScale(-1f, 1f)
+            ExifInterface.ORIENTATION_FLIP_VERTICAL -> matrix.postScale(1f, -1f)
+            ExifInterface.ORIENTATION_TRANSPOSE -> {
+                matrix.postRotate(90f)
+                matrix.postScale(-1f, 1f)
+            }
+            ExifInterface.ORIENTATION_TRANSVERSE -> {
+                matrix.postRotate(270f)
+                matrix.postScale(-1f, 1f)
+            }
+            else -> return bitmap
+        }
+        return runCatching {
+            val rotated = Bitmap.createBitmap(bitmap, 0, 0, bitmap.width, bitmap.height, matrix, true)
+            if (rotated !== bitmap) bitmap.recycle()
+            rotated
+        }.getOrDefault(bitmap)
     }
 
     private fun decodeFileDownsampled(file: File, maxDim: Int): Bitmap? {
@@ -1502,6 +1551,36 @@ object MtzStudioEngine {
             bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024f)
             else -> "$bytes B"
         }
+    }
+
+    fun isDarkTransparentGlyph(bitmap: Bitmap?): Boolean {
+        if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return false
+        val cols = min(16, bitmap.width)
+        val rows = min(16, bitmap.height)
+        val totalSamples = cols * rows
+        var transparentSamples = 0
+        var visibleCount = 0
+        var lumSum = 0f
+        for (ry in 0 until rows) {
+            val y = ((ry + 0.5f) * bitmap.height / rows).toInt().coerceIn(0, bitmap.height - 1)
+            for (cx in 0 until cols) {
+                val x = ((cx + 0.5f) * bitmap.width / cols).toInt().coerceIn(0, bitmap.width - 1)
+                val px = bitmap.getPixel(x, y)
+                val a = AndroidColor.alpha(px)
+                if (a < 180) {
+                    transparentSamples++
+                }
+                if (a >= 60) {
+                    val r = AndroidColor.red(px)
+                    val g = AndroidColor.green(px)
+                    val b = AndroidColor.blue(px)
+                    lumSum += (0.299f * r + 0.587f * g + 0.114f * b) / 255f
+                    visibleCount++
+                }
+            }
+        }
+        val hasTransparency = transparentSamples >= totalSamples * 0.08f
+        return visibleCount > 0 && hasTransparency && (lumSum / visibleCount) < 0.42f
     }
 
     fun normalizeArgbHex(input: String): String {

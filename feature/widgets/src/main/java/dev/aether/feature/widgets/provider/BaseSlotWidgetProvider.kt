@@ -67,7 +67,7 @@ abstract class BaseSlotWidgetProvider(private val slot: WidgetSlot) : AppWidgetP
         val repo = WidgetRepository(appContext, AppDirectories(appContext), PreferencesStore(appContext))
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
-                RemoteViewsDispatcher.clearWidgetState(appWidgetIds)
+                RemoteViewsDispatcher.clearWidgetState(appContext, appWidgetIds)
                 repo.removeInstances(appWidgetIds)
             } finally {
                 pendingResult.finish()

@@ -75,7 +75,8 @@ internal data class BuilderSnapshot(
     val selectedPath: List<Int>? = selectedLayerIndex?.let { root ->
         if (selectedChildIndex != null) listOf(root, selectedChildIndex) else listOf(root)
     },
-    val multiSelectedIndices: Set<Int> = emptySet()
+    val multiSelectedIndices: Set<Int> = emptySet(),
+    val hiddenChildAlphaCache: Map<String, Float> = emptyMap()
 )
 
 internal data class UngroupTransformWarning(
@@ -203,6 +204,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     }
 
     private val hiddenAlphaCache = mutableStateMapOf<Int, Float>()
+    private val hiddenChildAlphaCache = mutableStateMapOf<String, Float>()
     private val linkedZoneIds = mutableStateMapOf<Int, String>()
 
     private val undoStack = ArrayDeque<BuilderSnapshot>()
@@ -274,7 +276,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         hiddenAlphaCache = hiddenAlphaCache.toMap(),
         linkedZoneIds = linkedZoneIds.toMap(),
         selectedPath = selectedPath,
-        multiSelectedIndices = multiSelectedIndices
+        multiSelectedIndices = multiSelectedIndices,
+        hiddenChildAlphaCache = hiddenChildAlphaCache.toMap()
     )
 
     private fun applySnapshot(snapshot: BuilderSnapshot) {
@@ -294,6 +297,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         }
         hiddenAlphaCache.clear()
         hiddenAlphaCache.putAll(snapshot.hiddenAlphaCache)
+        hiddenChildAlphaCache.clear()
+        hiddenChildAlphaCache.putAll(snapshot.hiddenChildAlphaCache)
         linkedZoneIds.clear()
         linkedZoneIds.putAll(snapshot.linkedZoneIds)
     }
@@ -438,6 +443,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         isMultiSelectMode = false
         aspectLockOverride = null
         hiddenAlphaCache.clear()
+        hiddenChildAlphaCache.clear()
         rebuildLinkedZoneIds(laidOutPreset)
         val syncedZones = syncAllLinkedZones(laidOutPreset.layers, laidOutPreset.touchZones)
         if (syncedZones !== laidOutPreset.touchZones) {
@@ -831,7 +837,10 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         }
     }
 
-    fun splitSelectedTextIntoGroup(): Boolean {
+    fun splitSelectedTextIntoGroup(
+        resolveTypeface: ((TextLayer) -> AndroidTypeface)? = null,
+        resolvePartText: ((String) -> String)? = null
+    ): Boolean {
         val path = selectedPath ?: return false
         if (path.size != 1) return false
         val rootIdx = path[0]
@@ -847,27 +856,44 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             val paint = AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG).apply {
                 textSize = fontSize
                 letterSpacing = rootLayer.letterSpacing
-                typeface = typefaceForWeight(rootLayer.fontWeight)
+                typeface = resolveTypeface?.invoke(rootLayer) ?: typefaceForWeight(rootLayer.fontWeight)
             }
-            val strokePad = if (rootLayer.strokeWidth > 0f) rootLayer.strokeWidth + 1.5f else 1.5f
-            val halfPad = strokePad * 0.5f
+            val strokeExtra = if (rootLayer.strokeWidth > 0f) rootLayer.strokeWidth else 0f
             val h = rootLayer.height.coerceAtLeast(fontSize * 1.15f)
 
-            var cursorX = halfPad
+            // Cumulative measurement preserves kerning pairs while left-aligned children sit flush (0px gap).
+            var cursorX = 0f
+            var combinedSample = ""
+            var lastNonEmptySample = ""
             val children = mutableListOf<WidgetLayer>()
             parts.forEach { part ->
-                val sample = sampleTextForMeasure(part, rootLayer.uppercase)
-                val measured = paint.measureText(sample).coerceAtLeast(if (part.isBlank()) fontSize * 0.25f else 1f)
+                val resolvedRaw = resolvePartText?.invoke(part)?.takeIf { it.isNotEmpty() }
+                val sample = if (resolvedRaw != null) {
+                    if (rootLayer.uppercase) resolvedRaw.uppercase(Locale.getDefault()) else resolvedRaw
+                } else {
+                    sampleTextForMeasure(part, rootLayer.uppercase)
+                }
+                val prevWidth = if (combinedSample.isEmpty()) 0f else paint.measureText(combinedSample)
+                val nextCombined = combinedSample + sample
+                val stepAdvance = if (sample.isEmpty()) {
+                    0f
+                } else {
+                    (paint.measureText(nextCombined) - prevWidth).coerceAtLeast(
+                        if (part.isBlank()) fontSize * 0.25f else 1f
+                    )
+                }
                 if (part.isNotBlank()) {
-                    val partW = roundHalf(max(4f, measured + strokePad))
-                    val childX = roundHalf((cursorX - halfPad).coerceAtLeast(0f))
+                    val ownWidth = paint.measureText(sample).coerceAtLeast(stepAdvance)
+                    // Extra +1f on the right prevents StaticLayout truncation without shifting left-aligned glyphs.
+                    val partW = roundHalf(max(2f, kotlin.math.ceil((ownWidth + strokeExtra).toDouble()).toFloat() + 1f))
+                    val childX = roundHalf(cursorX)
                     children += rootLayer.copy(
                         x = childX,
                         y = 0f,
                         width = partW,
                         height = h,
                         text = part,
-                        align = "center",
+                        align = "left",
                         alpha = 1f,
                         rotation = null,
                         pivotX = 0.5f,
@@ -878,17 +904,25 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                         visibleWhen = null,
                         maskMode = "none"
                     )
+                    lastNonEmptySample = sample
                 }
-                cursorX += measured
+                combinedSample = nextCombined
+                cursorX += stepAdvance
             }
 
             if (children.size < 2) return@commitMutation
 
+            val trailingLetterGap = if (lastNonEmptySample.isNotEmpty() && rootLayer.letterSpacing > 0f) {
+                rootLayer.letterSpacing * fontSize
+            } else {
+                0f
+            }
+            val visualAdvance = max(12f, cursorX - trailingLetterGap)
             val contentRight = children.maxOf { it.x + it.width }
-            val finalGroupW = roundHalf(max(12f, max(contentRight, cursorX + halfPad)))
+            val finalGroupW = roundHalf(max(12f, max(contentRight, cursorX)))
             val groupX = when (rootLayer.align.lowercase(Locale.US)) {
-                "center" -> roundHalf(rootLayer.x + (rootLayer.width - finalGroupW) * 0.5f)
-                "right" -> roundHalf(rootLayer.x + rootLayer.width - finalGroupW)
+                "center" -> roundHalf(rootLayer.x + (rootLayer.width - visualAdvance) * 0.5f)
+                "right" -> roundHalf(rootLayer.x + rootLayer.width - visualAdvance)
                 else -> rootLayer.x
             }
             val groupLabel = when {
@@ -924,50 +958,70 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         return didSplit
     }
 
-    private fun smartSplitTextParts(raw: String): List<String> {
+    internal fun smartSplitTextParts(raw: String): List<String> {
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
-        val timeMatch = Regex("""\{\{\s*time:([^}]+)\s*\}\}""", RegexOption.IGNORE_CASE).matchEntire(text)
-        if (timeMatch != null) {
-            val pattern = timeMatch.groupValues[1].trim()
-            val segments = Regex("""(HH|hh|H|h|mm|m|ss|s|a|A|[^A-Za-z]+)""")
-                .findAll(pattern)
-                .map { it.value }
-                .filter { it.isNotEmpty() }
-                .toList()
-            if (segments.count { it.isNotBlank() } >= 2) {
-                return segments.map { seg ->
-                    if (seg.any { it.isLetter() }) "{{time:$seg}}" else seg
+        val timeTokenRegex = Regex("""\{\{\s*time:([^}]+)\s*\}\}""", RegexOption.IGNORE_CASE)
+        if (timeTokenRegex.containsMatchIn(text)) {
+            val out = mutableListOf<String>()
+            var pos = 0
+            for (match in timeTokenRegex.findAll(text)) {
+                if (match.range.first > pos) {
+                    out += text.substring(pos, match.range.first)
                 }
+                val pattern = match.groupValues[1].trim()
+                val segments = Regex("""(HH|hh|H|h|mm|m|ss|s|a|A|[^A-Za-z]+)""")
+                    .findAll(pattern)
+                    .map { it.value }
+                    .filter { it.isNotEmpty() }
+                    .toList()
+                if (segments.count { it.isNotBlank() } >= 2) {
+                    segments.forEach { seg ->
+                        out += if (seg.any { it.isLetter() }) "{{time:$seg}}" else seg
+                    }
+                } else {
+                    out += match.value
+                }
+                pos = match.range.last + 1
             }
+            if (pos < text.length) out += text.substring(pos)
+            if (out.count { it.isNotBlank() } >= 2) return out
         }
-        val tokensAndText = Regex("""(\{\{[^}]+\}\}|\$[^$]+\$|.)""")
+
+        val wordAndTokenParts = Regex("""(\{\{[^}]+\}\}|\$[^$]+\$|\s+|[^\s{$]+)""")
             .findAll(text)
             .map { it.value }
             .filter { it.isNotEmpty() }
             .toList()
-        return if (tokensAndText.count { it.isNotBlank() } >= 2) tokensAndText else emptyList()
+        val nonBlankChunks = wordAndTokenParts.count { it.isNotBlank() }
+        if (nonBlankChunks >= 2) return wordAndTokenParts
+
+        // Single plain word fallback: split per character
+        val charParts = text.map { it.toString() }
+        return if (charParts.count { it.isNotBlank() } >= 2) charParts else emptyList()
     }
 
     private fun sampleTextForMeasure(part: String, uppercase: Boolean): String {
         val lower = part.lowercase(Locale.US)
         return when {
-            lower.startsWith("{{time:hh") || lower.startsWith("{{time:mm") ||
-                lower.startsWith("{{time:ss") || lower.startsWith("{{time:h") ||
-                lower.startsWith("{{time:m") || lower.startsWith("{{time:s") -> "88"
+            lower == "{{time:hh}}" || lower == "{{time:mm}}" || lower == "{{time:ss}}" -> "00"
+            lower == "{{time:h}}" || lower == "{{time:m}}" || lower == "{{time:s}}" -> "0"
             lower.startsWith("{{time:a") || lower == "{{ampm}}" -> "PM"
-            part.startsWith("{{") && part.endsWith("}}") -> "888"
-            part.startsWith("$") && part.endsWith("$") -> "888"
+            part.startsWith("{{") && part.endsWith("}}") -> "00"
+            part.startsWith("$") && part.endsWith("$") -> "00"
             uppercase -> part.uppercase(Locale.getDefault())
             else -> part
         }
     }
 
     private fun typefaceForWeight(weight: String): AndroidTypeface = when (weight.lowercase(Locale.US)) {
-        "bold", "extrabold", "black", "heavy" -> AndroidTypeface.create(AndroidTypeface.DEFAULT, AndroidTypeface.BOLD)
+        "black", "extrabold", "heavy" -> AndroidTypeface.create("sans-serif-black", AndroidTypeface.NORMAL)
+        "bold" -> AndroidTypeface.create(AndroidTypeface.DEFAULT, AndroidTypeface.BOLD)
         "semibold", "medium" -> AndroidTypeface.create("sans-serif-medium", AndroidTypeface.NORMAL)
         "light" -> AndroidTypeface.create("sans-serif-light", AndroidTypeface.NORMAL)
         "thin" -> AndroidTypeface.create("sans-serif-thin", AndroidTypeface.NORMAL)
+        "mono-bold" -> AndroidTypeface.create("monospace", AndroidTypeface.BOLD)
+        "mono" -> AndroidTypeface.create("monospace", AndroidTypeface.NORMAL)
         else -> AndroidTypeface.DEFAULT
     }
 
@@ -1265,20 +1319,42 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
         }
     }
 
+    fun isPathHidden(path: List<Int>): Boolean {
+        val layer = LayerTransformEngine.getLayerAtPath(preset, path) ?: return false
+        return layerAlpha(layer) <= 0.005f
+    }
+
+    fun toggleVisibilityAtPath(path: List<Int>) {
+        if (path.isEmpty()) return
+        if (path.size == 1) {
+            toggleLayerVisibility(path[0])
+            return
+        }
+        val child = LayerTransformEngine.getLayerAtPath(preset, path) ?: return
+        val key = path.joinToString(".")
+        commitMutation {
+            val currentAlpha = layerAlpha(child)
+            val nextAlpha = if (currentAlpha <= 0.005f) {
+                val restored = hiddenChildAlphaCache.remove(key) ?: 1f
+                if (restored <= 0.05f) 1f else restored
+            } else {
+                hiddenChildAlphaCache[key] = currentAlpha
+                0f
+            }
+            var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) {
+                withAlpha(it, nextAlpha)
+            }
+            updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+            preset = updated.copy(
+                touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
+            )
+        }
+    }
+
     fun toggleLayerVisibility(index: Int = selectedLayerIndex ?: -1) {
         val path = selectedPath
         if (index == selectedLayerIndex && path != null && path.size >= 2) {
-            val child = LayerTransformEngine.getLayerAtPath(preset, path) ?: return
-            commitMutation {
-                val nextAlpha = if (layerAlpha(child) <= 0.005f) 1f else 0f
-                var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) {
-                    withAlpha(it, nextAlpha)
-                }
-                updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
-                preset = updated.copy(
-                    touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
-                )
-            }
+            toggleVisibilityAtPath(path)
             return
         }
         val layer = preset.layers.getOrNull(index) ?: return
@@ -2018,6 +2094,9 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             val next = transform(currentTarget)
             var updated = LayerTransformEngine.replaceLayerAtPath(preset, path) { next }
             if (path.size >= 2) {
+                if (layerAlpha(next) > 0.005f) {
+                    hiddenChildAlphaCache.remove(path.joinToString("."))
+                }
                 updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
             } else {
                 // Keep hiddenAlphaCache aligned if user explicitly raised root alpha above 0

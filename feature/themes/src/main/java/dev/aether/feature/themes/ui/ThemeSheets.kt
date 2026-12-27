@@ -27,6 +27,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -44,10 +45,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.components.HairlineDivider
@@ -264,7 +270,7 @@ fun ThemeDetailSheet(
                 enabled = !isBusy,
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(46.dp),
+                    .height(48.dp),
                 onClick = onStage
             )
 
@@ -378,202 +384,219 @@ fun ThemeConsoleSheet(
         title = "Themes & Guard",
         onDismiss = onDismiss
     ) {
-        Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 560.dp)
-                .verticalScroll(rememberScrollState())
-        ) {
-            IosGroupedSection {
-                IosActionRow(
-                    label = "Shizuku",
-                    labelColor = AetherColors.LabelPrimary,
-                    trailingText = shizukuStatusLabel,
-                    showChevron = true,
-                    onClick = onOpenShizuku
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = when {
-                        isCheckingUpdates -> "Checking for Updates…"
-                        hasAvailableUpdate -> "Update Available"
-                        else -> "Check for Updates"
-                    },
-                    labelColor = if (hasAvailableUpdate) AetherColors.Accent else AetherColors.LabelPrimary,
-                    trailingText = updateStatusLabel.ifBlank { null },
-                    showChevron = !isCheckingUpdates,
-                    enabled = !isCheckingUpdates,
-                    onClick = onCheckForUpdates
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            IosGroupedSection(title = "Theme Guard (Anti-Revert)") {
-                val guardStatusText = when {
-                    guardState.isActive -> "Active"
-                    guardState.isPausedBySystem -> "Paused by OS"
-                    else -> "Off"
+        val scrollState = rememberScrollState()
+        Box(modifier = Modifier.fillMaxWidth()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .verticalScroll(scrollState)
+                    .padding(bottom = 6.dp)
+            ) {
+                IosGroupedSection {
+                    IosActionRow(
+                        label = "Shizuku",
+                        labelColor = AetherColors.LabelPrimary,
+                        trailingText = shizukuStatusLabel,
+                        trailingDotColor = if (shizukuStatusLabel.equals("Connected", ignoreCase = true)) {
+                            AetherColors.Green
+                        } else {
+                            null
+                        },
+                        showChevron = true,
+                        onClick = onOpenShizuku
+                    )
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = when {
+                            isCheckingUpdates -> "Checking for Updates…"
+                            hasAvailableUpdate -> "Update Available"
+                            else -> "Check for Updates"
+                        },
+                        labelColor = if (hasAvailableUpdate) AetherColors.Accent else AetherColors.LabelPrimary,
+                        trailingText = updateStatusLabel.ifBlank { null },
+                        showChevron = !isCheckingUpdates,
+                        enabled = !isCheckingUpdates,
+                        onClick = onCheckForUpdates
+                    )
                 }
-                val guardDotColor = when {
-                    guardState.isActive -> AetherColors.Green
-                    guardState.isPausedBySystem -> AetherColors.Orange
-                    else -> AetherColors.Red
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                IosGroupedSection(title = "Theme Guard") {
+                    val guardStatusText = when {
+                        guardState.isActive -> "Active"
+                        guardState.isPausedBySystem -> "Paused by OS"
+                        else -> "Off"
+                    }
+                    val guardDotColor = when {
+                        guardState.isActive -> AetherColors.Green
+                        guardState.isPausedBySystem -> AetherColors.Orange
+                        else -> AetherColors.Red
+                    }
+                    IosToggleRow(
+                        label = if (isGuardToggling) "Theme Guard…" else "Theme Guard",
+                        subtitle = guardStatusText,
+                        subtitleColor = if (guardState.isActive) AetherColors.Green else AetherColors.LabelSecondary,
+                        statusDotColor = guardDotColor,
+                        checked = guardState.isActive,
+                        enabled = !isGuardToggling,
+                        onCheckedChange = onToggleGuard
+                    )
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = "Notification Settings",
+                        labelColor = AetherColors.LabelPrimary,
+                        showChevron = true,
+                        onClick = onOpenGuardSettings
+                    )
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = "Background Autostart",
+                        labelColor = AetherColors.LabelPrimary,
+                        showChevron = true,
+                        onClick = onOpenBatterySettings
+                    )
                 }
-                IosValueRow(
-                    label = "Status",
-                    value = guardStatusText,
-                    valueColor = if (guardState.isActive) AetherColors.Green else AetherColors.LabelSecondary,
-                    trailingDotColor = guardDotColor
-                )
-                HairlineDivider(startIndent = true)
-                IosToggleRow(
-                    label = if (isGuardToggling) "Theme Guard…" else "Theme Guard",
-                    checked = guardState.isActive,
-                    enabled = !isGuardToggling,
-                    onCheckedChange = onToggleGuard
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Notification Settings",
-                    labelColor = AetherColors.LabelPrimary,
-                    showChevron = true,
-                    onClick = onOpenGuardSettings
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Background Autostart",
-                    labelColor = AetherColors.LabelPrimary,
-                    showChevron = true,
-                    onClick = onOpenBatterySettings
-                )
-            }
 
-            Spacer(modifier = Modifier.height(14.dp))
+                Spacer(modifier = Modifier.height(14.dp))
 
-            IosGroupedSection(title = "MTZ Studio") {
-                IosActionRow(
-                    label = "Create New Icon Pack (.mtz)",
-                    labelColor = AetherColors.Accent,
-                    showChevron = true,
-                    onClick = onCreateNewIconPack
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            IosGroupedSection(title = "Staging") {
-                IosToggleRow(
-                    label = "(Apply me) Clone",
-                    checked = config.createApplyMeClone,
-                    onCheckedChange = onCreateApplyMeCloneChange
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = "Open Xiaomi Themes App",
-                    labelColor = AetherColors.LabelPrimary,
-                    showChevron = true,
-                    onClick = onOpenThemeManager
-                )
-                HairlineDivider(startIndent = true)
-                IosActionRow(
-                    label = if (isBusy) "Cleaning…" else "Clean Aether Themes",
-                    labelColor = AetherColors.Red,
-                    enabled = !isBusy,
-                    onClick = onCleanAetherThemes
-                )
-            }
-
-            Spacer(modifier = Modifier.height(14.dp))
-
-            IosGroupedSection {
-                val logSummary = when {
-                    showConsoleLog -> "Hide"
-                    consoleEntries.isEmpty() -> "Empty"
-                    consoleEntries.size == 1 -> "1 entry"
-                    else -> "${consoleEntries.size} entries"
+                IosGroupedSection(title = "MTZ Studio") {
+                    IosActionRow(
+                        label = "Create New Icon Pack (.mtz)",
+                        labelColor = AetherColors.Accent,
+                        showChevron = true,
+                        onClick = onCreateNewIconPack
+                    )
                 }
-                IosActionRow(
-                    label = "Console Log",
-                    labelColor = AetherColors.LabelPrimary,
-                    trailingText = logSummary,
-                    showChevron = !showConsoleLog,
-                    onClick = { showConsoleLog = !showConsoleLog }
-                )
 
-                AnimatedVisibility(
-                    visible = showConsoleLog,
-                    enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
-                        expandVertically(AetherMotion.expressiveSpatialSpring()),
-                    exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
-                        shrinkVertically(AetherMotion.expressiveSpatialSpring())
-                ) {
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(horizontal = 14.dp)
-                            .padding(bottom = 14.dp),
-                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                Spacer(modifier = Modifier.height(14.dp))
+
+                IosGroupedSection(title = "Staging") {
+                    IosToggleRow(
+                        label = "(Apply me) Clone",
+                        checked = config.createApplyMeClone,
+                        onCheckedChange = onCreateApplyMeCloneChange
+                    )
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = "Open Xiaomi Themes App",
+                        labelColor = AetherColors.LabelPrimary,
+                        showChevron = true,
+                        onClick = onOpenThemeManager
+                    )
+                    HairlineDivider(startIndent = true)
+                    IosActionRow(
+                        label = if (isBusy) "Cleaning…" else "Clean Aether Themes",
+                        labelColor = AetherColors.Red,
+                        enabled = !isBusy,
+                        onClick = onCleanAetherThemes
+                    )
+                }
+
+                Spacer(modifier = Modifier.height(14.dp))
+
+                IosGroupedSection {
+                    val logSummary = when {
+                        showConsoleLog -> "Hide"
+                        consoleEntries.isEmpty() -> "Empty"
+                        consoleEntries.size == 1 -> "1 entry"
+                        else -> "${consoleEntries.size} entries"
+                    }
+                    IosActionRow(
+                        label = "Console Log",
+                        labelColor = AetherColors.LabelPrimary,
+                        trailingText = logSummary,
+                        showChevron = !showConsoleLog,
+                        onClick = { showConsoleLog = !showConsoleLog }
+                    )
+
+                    AnimatedVisibility(
+                        visible = showConsoleLog,
+                        enter = fadeIn(AetherMotion.expressiveEffectsSpring()) +
+                            expandVertically(AetherMotion.expressiveSpatialSpring()),
+                        exit = fadeOut(AetherMotion.expressiveEffectsSpring()) +
+                            shrinkVertically(AetherMotion.expressiveSpatialSpring())
                     ) {
-                        Box(
+                        Column(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .height(148.dp)
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(AetherColors.SurfaceLowest)
-                                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                                .padding(horizontal = 14.dp)
+                                .padding(bottom = 14.dp),
+                            verticalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            if (consoleEntries.isEmpty()) {
-                                BasicText(
-                                    text = "No log entries yet.",
-                                    style = AetherTypography.Mono.copy(color = AetherColors.LabelTertiary),
-                                    modifier = Modifier.align(Alignment.Center)
-                                )
-                            } else {
-                                LazyColumn(
-                                    state = consoleState,
-                                    verticalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    items(items = consoleEntries, key = { it.id }) { entry ->
-                                        val color = when (entry.level) {
-                                            ConsoleLevel.SUCCESS -> AetherColors.Green
-                                            ConsoleLevel.ERROR -> AetherColors.Red
-                                            ConsoleLevel.COMMAND -> AetherColors.LabelPrimary
-                                            ConsoleLevel.INFO -> Color(0xFFC7C7CC)
+                            Box(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .height(148.dp)
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(AetherColors.SurfaceLowest)
+                                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            ) {
+                                if (consoleEntries.isEmpty()) {
+                                    BasicText(
+                                        text = "No log entries yet.",
+                                        style = AetherTypography.Mono.copy(color = AetherColors.LabelTertiary),
+                                        modifier = Modifier.align(Alignment.Center)
+                                    )
+                                } else {
+                                    LazyColumn(
+                                        state = consoleState,
+                                        verticalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        items(items = consoleEntries, key = { it.id }) { entry ->
+                                            val color = when (entry.level) {
+                                                ConsoleLevel.SUCCESS -> AetherColors.Green
+                                                ConsoleLevel.ERROR -> AetherColors.Red
+                                                ConsoleLevel.COMMAND -> AetherColors.LabelPrimary
+                                                ConsoleLevel.INFO -> AetherColors.LabelPrimary.copy(alpha = 0.78f)
+                                            }
+                                            BasicText(
+                                                text = entry.text,
+                                                style = AetherTypography.Mono.copy(color = color)
+                                            )
                                         }
-                                        BasicText(
-                                            text = entry.text,
-                                            style = AetherTypography.Mono.copy(color = color)
-                                        )
                                     }
                                 }
                             }
-                        }
 
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            IosPillButton(
-                                label = "Copy Log",
-                                containerColor = AetherColors.SurfaceTertiary,
-                                contentColor = AetherColors.LabelPrimary,
-                                enabled = consoleEntries.isNotEmpty(),
-                                onClick = onCopyConsole,
-                                modifier = Modifier.weight(1f)
-                            )
-                            IosPillButton(
-                                label = "Clear",
-                                containerColor = AetherColors.SurfaceTertiary,
-                                contentColor = AetherColors.LabelSecondary,
-                                enabled = consoleEntries.isNotEmpty(),
-                                onClick = onClearConsole,
-                                modifier = Modifier.weight(1f)
-                            )
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                IosPillButton(
+                                    label = "Copy Log",
+                                    containerColor = AetherColors.SurfaceTertiary,
+                                    contentColor = AetherColors.LabelPrimary,
+                                    enabled = consoleEntries.isNotEmpty(),
+                                    onClick = onCopyConsole,
+                                    modifier = Modifier.weight(1f)
+                                )
+                                IosPillButton(
+                                    label = "Clear",
+                                    containerColor = AetherColors.SurfaceTertiary,
+                                    contentColor = AetherColors.LabelSecondary,
+                                    enabled = consoleEntries.isNotEmpty(),
+                                    onClick = onClearConsole,
+                                    modifier = Modifier.weight(1f)
+                                )
+                            }
                         }
                     }
                 }
+            }
+            if (scrollState.canScrollForward) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .height(22.dp)
+                        .background(
+                            Brush.verticalGradient(
+                                listOf(Color.Transparent, AetherColors.SurfaceElevated)
+                            )
+                        )
+                )
             }
         }
     }
@@ -633,11 +656,20 @@ fun StoreThemesSheet(
                 }
 
                 isScanning -> {
-                    BasicText(
-                        text = "Scanning Xiaomi Theme Store downloads…",
-                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
-                        modifier = Modifier.padding(vertical = 18.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(vertical = 22.dp),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        BasicText(
+                            text = "Scanning Xiaomi Theme Store downloads…",
+                            style = AetherTypography.Caption.copy(
+                                color = AetherColors.LabelSecondary,
+                                textAlign = TextAlign.Center
+                            )
+                        )
+                    }
                 }
 
                 !errorMessage.isNullOrBlank() -> {
@@ -677,11 +709,12 @@ fun StoreThemesSheet(
                     )
                     IosGroupedSection {
                         LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                            items(items = entries, key = { it.localId }) { entry ->
-                                val idx = entries.indexOf(entry)
+                            itemsIndexed(items = entries, key = { _, entry -> entry.localId }) { idx, entry ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .heightIn(min = 54.dp)
+                                        .semantics(mergeDescendants = true) { role = Role.Button }
                                         .tactileClick(pressedScale = 0.98f) { onImportTheme(entry) }
                                         .padding(horizontal = 16.dp, vertical = 13.dp),
                                     verticalAlignment = Alignment.CenterVertically,

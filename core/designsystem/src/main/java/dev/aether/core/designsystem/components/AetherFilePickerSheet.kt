@@ -37,6 +37,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
@@ -187,21 +192,31 @@ fun AetherFilePickerSheet(
 
                 Box(
                     modifier = Modifier
-                        .size(32.dp)
-                        .clip(CircleShape)
-                        .background(AetherColors.SurfaceSecondary)
-                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                        .size(48.dp)
+                        .semantics(mergeDescendants = true) {
+                            role = Role.Button
+                            contentDescription = "Refresh file list"
+                        }
                         .tactileClick(enabled = !isScanning && stagingPath == null) {
                             haptics.tick()
                             refreshNonce++
                         },
-                    contentAlignment = Alignment.Center
+                    contentAlignment = Alignment.CenterEnd
                 ) {
-                    AetherIcon(
-                        imageVector = Icons.Rounded.Refresh,
-                        tint = AetherColors.LabelSecondary,
-                        modifier = Modifier.size(16.dp)
-                    )
+                    Box(
+                        modifier = Modifier
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .background(AetherColors.SurfaceSecondary)
+                            .border(0.5.dp, AetherColors.Hairline, CircleShape),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AetherIcon(
+                            imageVector = Icons.Rounded.Refresh,
+                            tint = AetherColors.LabelSecondary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 
@@ -209,11 +224,11 @@ fun AetherFilePickerSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(44.dp)
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(15.dp))
                     .background(AetherColors.SurfaceSecondary)
                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(15.dp))
-                    .padding(horizontal = 12.dp),
+                    .padding(start = 12.dp, end = if (query.isNotEmpty()) 2.dp else 12.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -229,6 +244,8 @@ fun AetherFilePickerSheet(
                     if (query.isEmpty()) {
                         BasicText(
                             text = "Search files or folders…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = AetherTypography.Body.copy(
                                 color = AetherColors.LabelTertiary,
                                 fontSize = 14.sp
@@ -250,20 +267,30 @@ fun AetherFilePickerSheet(
                 if (query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(AetherColors.SurfaceTertiary)
+                            .size(44.dp)
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Button
+                                contentDescription = "Clear search"
+                            }
                             .tactileClick {
                                 haptics.tick()
                                 query = ""
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        AetherIcon(
-                            imageVector = Icons.Rounded.Close,
-                            tint = AetherColors.LabelSecondary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(AetherColors.SurfaceTertiary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AetherIcon(
+                                imageVector = Icons.Rounded.Close,
+                                tint = AetherColors.LabelSecondary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -278,14 +305,11 @@ fun AetherFilePickerSheet(
                     Box(
                         modifier = Modifier
                             .weight(1f)
-                            .height(34.dp)
-                            .clip(RoundedCornerShape(12.dp))
-                            .background(if (active) AetherColors.Accent else AetherColors.SurfaceSecondary)
-                            .border(
-                                width = 0.5.dp,
-                                color = if (active) AetherColors.Accent else AetherColors.Hairline,
-                                shape = RoundedCornerShape(12.dp)
-                            )
+                            .heightIn(min = 48.dp)
+                            .semantics(mergeDescendants = true) {
+                                role = Role.Tab
+                                this.selected = active
+                            }
                             .tactileClick(pressedScale = 0.96f) {
                                 if (!active) {
                                     haptics.tick()
@@ -294,14 +318,31 @@ fun AetherFilePickerSheet(
                             },
                         contentAlignment = Alignment.Center
                     ) {
-                        BasicText(
-                            text = mode.label,
-                            style = AetherTypography.Caption.copy(
-                                color = if (active) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                                fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                fontSize = 12.sp
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .heightIn(min = 34.dp)
+                                .clip(RoundedCornerShape(12.dp))
+                                .background(if (active) AetherColors.Accent else AetherColors.SurfaceSecondary)
+                                .border(
+                                    width = 0.5.dp,
+                                    color = if (active) AetherColors.Accent else AetherColors.Hairline,
+                                    shape = RoundedCornerShape(12.dp)
+                                )
+                                .padding(horizontal = 6.dp, vertical = 6.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = mode.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = AetherTypography.Caption.copy(
+                                    color = if (active) AetherColors.OnAccent else AetherColors.LabelSecondary,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
+                                    fontSize = 12.sp
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }

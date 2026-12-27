@@ -1042,7 +1042,7 @@ internal fun WallpaperAutoMatchCard(
                                 .size(13.dp)
                                 .clip(CircleShape)
                                 .background(dotCol)
-                                .border(0.5.dp, Color(0x40FFFFFF), CircleShape)
+                                .border(0.5.dp, AetherColors.Outline, CircleShape)
                         )
                     }
                 }
@@ -1182,7 +1182,7 @@ internal fun StudioColorRowSection(
                     },
                     singleLine = true,
                     cursorBrush = SolidColor(AetherColors.Accent),
-                    textStyle = AetherTypography.Mono.copy(color = Color.White, fontSize = 13.sp),
+                    textStyle = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 13.sp),
                     modifier = Modifier.weight(1f)
                 )
                 Box(
@@ -1318,7 +1318,7 @@ internal fun ColorDotButton(
             .clip(CircleShape)
             .border(
                 width = if (selected) 2.dp else 1.dp,
-                color = if (selected) AetherColors.Accent else Color(0x30FFFFFF),
+                color = if (selected) AetherColors.Accent else AetherColors.Outline,
                 shape = CircleShape
             )
             .padding(3.dp)
@@ -1334,7 +1334,7 @@ internal fun ColorDotButton(
             BasicText(
                 text = "×",
                 style = AetherTypography.Caption.copy(
-                    color = Color.White.copy(alpha = 0.78f),
+                    color = AetherColors.LabelPrimary.copy(alpha = 0.78f),
                     fontWeight = FontWeight.Bold
                 )
             )
@@ -1372,7 +1372,7 @@ internal fun StudioSliderRow(
             BasicText(
                 text = valueLabel,
                 style = AetherTypography.Caption.copy(
-                    color = Color.White,
+                    color = AetherColors.LabelPrimary,
                     fontWeight = FontWeight.SemiBold
                 )
             )

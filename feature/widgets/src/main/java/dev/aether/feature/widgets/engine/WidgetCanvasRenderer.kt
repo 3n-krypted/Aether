@@ -2020,6 +2020,13 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
     private fun normalizeWeightBucket(weight: String): String =
         WidgetStyleApplier.normalizeWeightBucket(weight)
 
+    internal fun resolveLayerTypeface(
+        bundleDir: File,
+        fontRelPath: String?,
+        weight: String,
+        styleOverride: WidgetStyleOverride = WidgetStyleOverride()
+    ): Typeface = resolveTypeface(bundleDir, fontRelPath, weight, styleOverride)
+
     private fun resolveTypeface(
         bundleDir: File,
         fontRelPath: String?,

@@ -326,7 +326,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
         val optimisticSnap = withTargetState(beforeSnap, target, optimisticEnabled)
 
         if (widgetId > 0) {
-            RemoteViewsDispatcher.setOptimisticHold(widgetId, durationMs = 2200L)
+            RemoteViewsDispatcher.setOptimisticHold(widgetId, durationMs = 2400L)
         }
 
         val result = coroutineScope {

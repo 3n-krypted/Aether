@@ -17,6 +17,7 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.lazy.grid.GridCells
@@ -44,6 +45,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -197,17 +199,18 @@ fun WallpapersScreen(
                     LargeHeaderTitle(
                         title = "Wallpapers",
                         collapseProgress = { collapseProgress },
-                        modifier = Modifier.padding(horizontal = 0.dp)
+                        horizontalPadding = 0.dp
                     )
                 }
             }
 
             if (items.isEmpty()) {
                 item(key = "empty", span = { GridItemSpan(2) }) {
+                    val emptyHeight = (LocalConfiguration.current.screenHeightDp * 0.68f).dp
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .aspectRatio(0.75f)
+                            .height(emptyHeight)
                     ) {
                         QuietEmptyState(
                             icon = Icons.Rounded.Wallpaper,
@@ -380,7 +383,7 @@ private fun WallpaperGridCard(
                 .align(Alignment.TopEnd)
                 .padding(10.dp)
                 .clip(CircleShape)
-                .background(Color(0xA60B0B0D))
+                .background(AetherColors.BadgeScrim)
                 .border(0.5.dp, AetherColors.Hairline, CircleShape)
                 .padding(horizontal = 8.dp, vertical = 4.dp)
         ) {

@@ -28,6 +28,10 @@ import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.graphics.vector.path
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.semantics.stateDescription
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -134,45 +138,62 @@ fun ShizukuStatusPill(
     )
     val shape = RoundedCornerShape(corner)
 
+    val stateLabel = when (tone) {
+        ShizukuPillTone.Connected -> "Shizuku connected"
+        ShizukuPillTone.Attention -> "Shizuku needs attention"
+        ShizukuPillTone.Offline -> "Shizuku offline"
+    }
+
     Box(
         modifier = modifier
-            .size(36.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
+            .size(48.dp)
+            .semantics(mergeDescendants = true) {
+                role = Role.Button
+                stateDescription = stateLabel
             }
+            .clickable(
+                interactionSource = interactionSource,
+                indication = null,
+                role = Role.Button,
+                onClick = onClick
+            ),
+        contentAlignment = Alignment.Center
     ) {
         Box(
             modifier = Modifier
-                .matchParentSize()
-                .clip(shape)
-                .background(AetherColors.SurfaceSecondary)
-                .border(0.5.dp, AetherColors.Hairline, shape)
-                .clickable(
-                    interactionSource = interactionSource,
-                    indication = ripple(color = AetherColors.LabelPrimary),
-                    onClick = onClick
-                ),
-            contentAlignment = Alignment.Center
+                .size(36.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
         ) {
-            AetherIcon(
-                imageVector = ShizukuHexBadgeIcon,
-                tint = iconTint,
-                contentDescription = "Shizuku",
-                modifier = Modifier.size(19.dp)
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(shape)
+                    .background(AetherColors.SurfaceSecondary)
+                    .border(0.5.dp, AetherColors.Hairline, shape),
+                contentAlignment = Alignment.Center
+            ) {
+                AetherIcon(
+                    imageVector = ShizukuHexBadgeIcon,
+                    tint = iconTint,
+                    contentDescription = "Shizuku",
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+
+            Box(
+                modifier = Modifier
+                    .align(Alignment.BottomEnd)
+                    .offset(x = 1.dp, y = 1.dp)
+                    .size(10.dp)
+                    .clip(CircleShape)
+                    .background(AetherColors.Canvas)
+                    .padding(1.5.dp)
+                    .clip(CircleShape)
+                    .background(dotColor)
             )
         }
-
-        Box(
-            modifier = Modifier
-                .align(Alignment.BottomEnd)
-                .offset(x = 1.dp, y = 1.dp)
-                .size(10.dp)
-                .clip(CircleShape)
-                .background(AetherColors.Canvas)
-                .padding(1.5.dp)
-                .clip(CircleShape)
-                .background(dotColor)
-        )
     }
 }

@@ -11,6 +11,7 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -32,7 +33,11 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -45,12 +50,12 @@ fun SelectionCheckBadge(
     modifier: Modifier = Modifier
 ) {
     val bgColor by animateColorAsState(
-        targetValue = if (selected) AetherColors.Accent else Color(0x80000000),
+        targetValue = if (selected) AetherColors.Accent else AetherColors.BadgeScrim,
         animationSpec = AetherMotion.expressiveEffectsSpring(),
         label = "checkBg"
     )
     val borderColor by animateColorAsState(
-        targetValue = if (selected) AetherColors.Accent else Color(0xCCF4F3EF),
+        targetValue = if (selected) AetherColors.Accent else AetherColors.LabelPrimary.copy(alpha = 0.80f),
         animationSpec = AetherMotion.expressiveEffectsSpring(),
         label = "checkBorder"
     )
@@ -95,44 +100,68 @@ fun SelectionTopBar(
             .fillMaxWidth()
             .background(AetherColors.FrostedChrome)
     ) {
-        Box(
+        Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .height(54.dp)
-                .padding(horizontal = 16.dp)
+                .heightIn(min = 54.dp)
+                .padding(horizontal = 16.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
-            BasicText(
-                text = if (allSelected) "Deselect All" else "Select All",
-                style = AetherTypography.Caption.copy(
-                    color = AetherColors.Accent,
-                    fontWeight = FontWeight.Bold
-                ),
+            Box(
                 modifier = Modifier
-                    .align(Alignment.CenterStart)
-                    .clip(CircleShape)
-                    .background(AetherColors.SurfaceSecondary)
-                    .tactileClick(onClick = onToggleSelectAll)
-                    .padding(horizontal = 12.dp, vertical = 7.dp)
-            )
-            BasicText(
-                text = "$selectedCount Selected",
-                style = AetherTypography.NavTitle,
-                modifier = Modifier.align(Alignment.Center)
-            )
-            BasicText(
-                text = "Done",
-                style = AetherTypography.Caption.copy(
-                    color = AetherColors.OnAccent,
-                    fontWeight = FontWeight.Bold
-                ),
+                    .heightIn(min = 48.dp)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
+                    .tactileClick(onClick = onToggleSelectAll),
+                contentAlignment = Alignment.CenterStart
+            ) {
+                BasicText(
+                    text = if (allSelected) "Deselect All" else "Select All",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AetherTypography.Caption.copy(
+                        color = AetherColors.Accent,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(AetherColors.SurfaceSecondary)
+                        .padding(horizontal = 12.dp, vertical = 7.dp)
+                )
+            }
+            Box(
+                modifier = Modifier.weight(1f),
+                contentAlignment = Alignment.Center
+            ) {
+                BasicText(
+                    text = "$selectedCount Selected",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AetherTypography.NavTitle
+                )
+            }
+            Box(
                 modifier = Modifier
-                    .align(Alignment.CenterEnd)
-                    .clip(CircleShape)
-                    .background(AetherColors.Accent)
-                    .tactileClick(onClick = onDone)
-                    .padding(horizontal = 14.dp, vertical = 7.dp)
-            )
+                    .heightIn(min = 48.dp)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
+                    .tactileClick(onClick = onDone),
+                contentAlignment = Alignment.CenterEnd
+            ) {
+                BasicText(
+                    text = "Done",
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AetherTypography.Caption.copy(
+                        color = AetherColors.OnAccent,
+                        fontWeight = FontWeight.Bold
+                    ),
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(AetherColors.Accent)
+                        .padding(horizontal = 14.dp, vertical = 7.dp)
+                )
+            }
         }
         Box(
             modifier = Modifier
@@ -156,44 +185,56 @@ fun SelectionDeleteBar(
             .navigationBarsPadding()
             .padding(horizontal = 16.dp, vertical = 14.dp),
         shape = RoundedCornerShape(28.dp),
-        color = Color(0xF517171B),
+        color = AetherColors.FloatingChrome,
         border = BorderStroke(1.dp, AetherColors.Hairline),
         shadowElevation = 14.dp
     ) {
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 18.dp, vertical = 11.dp),
+                .padding(horizontal = 18.dp, vertical = 7.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             BasicText(
                 text = if (selectedCount == 0) "Tap items to select" else "$selectedCount selected",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.weight(1f),
                 style = AetherTypography.BodyMedium.copy(
                     color = if (enabled) AetherColors.LabelPrimary else AetherColors.LabelSecondary
                 )
             )
-            Row(
+            Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(if (enabled) AetherColors.Red else AetherColors.SurfaceTertiary)
-                    .tactileClick(enabled = enabled, onClick = onDelete)
-                    .padding(horizontal = 16.dp, vertical = 9.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                    .heightIn(min = 48.dp)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
+                    .tactileClick(enabled = enabled, onClick = onDelete),
+                contentAlignment = Alignment.Center
             ) {
-                AetherIcon(
-                    imageVector = Icons.Rounded.DeleteOutline,
-                    tint = if (enabled) Color(0xFF1A0808) else AetherColors.LabelTertiary,
-                    modifier = Modifier.size(17.dp)
-                )
-                BasicText(
-                    text = if (enabled) "Delete ($selectedCount)" else "Delete",
-                    style = AetherTypography.Caption.copy(
-                        color = if (enabled) Color(0xFF1A0808) else AetherColors.LabelTertiary,
-                        fontWeight = FontWeight.Bold
+                Row(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(if (enabled) AetherColors.Red else AetherColors.SurfaceTertiary)
+                        .padding(horizontal = 16.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        tint = if (enabled) AetherColors.OnError else AetherColors.LabelTertiary,
+                        modifier = Modifier.size(17.dp)
                     )
-                )
+                    BasicText(
+                        text = if (enabled) "Delete ($selectedCount)" else "Delete",
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = AetherTypography.Caption.copy(
+                            color = if (enabled) AetherColors.OnError else AetherColors.LabelTertiary,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
             }
         }
     }

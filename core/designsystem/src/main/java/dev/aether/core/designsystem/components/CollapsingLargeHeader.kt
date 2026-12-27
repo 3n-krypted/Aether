@@ -29,7 +29,11 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -58,9 +62,9 @@ fun CompactFrostedTopBar(
                 .fillMaxWidth()
                 .statusBarsPadding()
                 .height(54.dp)
-                .padding(horizontal = 16.dp),
+                .padding(start = 16.dp, end = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(12.dp)
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             BasicText(
                 text = title,
@@ -78,7 +82,7 @@ fun CompactFrostedTopBar(
             )
             Row(
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                horizontalArrangement = Arrangement.spacedBy(0.dp),
                 content = actions
             )
         }
@@ -99,14 +103,17 @@ fun CompactFrostedTopBar(
 fun LargeHeaderTitle(
     title: String,
     modifier: Modifier = Modifier,
-    collapseProgress: () -> Float = { 0f }
+    collapseProgress: () -> Float = { 0f },
+    horizontalPadding: Dp = 20.dp
 ) {
     BasicText(
         text = title,
+        maxLines = 1,
+        overflow = TextOverflow.Ellipsis,
         style = AetherTypography.LargeTitle,
         modifier = modifier
             .fillMaxWidth()
-            .padding(horizontal = 20.dp)
+            .padding(horizontal = horizontalPadding)
             .padding(top = 6.dp, bottom = 14.dp)
             .graphicsLayer {
                 val clamped = collapseProgress().coerceIn(0f, 1f)
@@ -138,26 +145,34 @@ fun HeaderIconButton(
 
     Box(
         modifier = modifier
-            .size(36.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(AetherColors.SurfaceSecondary)
-            .border(0.5.dp, AetherColors.Hairline, shape)
+            .size(48.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = AetherColors.LabelPrimary),
+                indication = null,
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
-        AetherIcon(
-            imageVector = icon,
-            tint = AetherColors.LabelPrimary,
-            contentDescription = contentDescription,
-            modifier = Modifier.size(18.dp)
-        )
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(shape)
+                .background(AetherColors.SurfaceSecondary)
+                .border(0.5.dp, AetherColors.Hairline, shape),
+            contentAlignment = Alignment.Center
+        ) {
+            AetherIcon(
+                imageVector = icon,
+                tint = AetherColors.LabelPrimary,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(18.dp)
+            )
+        }
     }
 }

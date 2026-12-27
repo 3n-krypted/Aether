@@ -32,6 +32,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.unit.dp
 import java.io.File
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.app.AppContainer
@@ -121,6 +122,7 @@ fun AetherRoot(
         studioWidget = null
         mtzStudioTarget = null
         showShizukuSheet = false
+        isSelectionModeActive = false
     }
     var banner by remember { mutableStateOf<AetherBannerState?>(null) }
     var bannerSeq by remember { mutableLongStateOf(1L) }
@@ -208,6 +210,11 @@ fun AetherRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
+    LaunchedEffect(previewWallpaper, studioWidget, mtzStudioTarget) {
+        if (previewWallpaper != null || studioWidget != null || mtzStudioTarget != null) {
+            isSelectionModeActive = false
+        }
+    }
     LaunchedEffect(wallpaperConfig.activeWallpaperId, studioWidget) {
         isAetherWallpaperLive = container.wallpapers.isSystemAetherWallpaperActive()
         if (studioWidget == null && revealSystemWallpaper) {
@@ -506,6 +513,7 @@ fun AetherRoot(
                     onBanner = showBanner,
                     onDirtyChange = { studioDirty = it },
                     onBusyChange = { studioBusy = it },
+                    filePickerBackend = filePickerBackend,
                     availableWidgets = attachableWidgets,
                     onExportWidgetsForAttach = { ids, stageDir ->
                         container.widgets.exportBundlesForMtzAttach(ids, stageDir)
@@ -514,8 +522,15 @@ fun AetherRoot(
             }
         }
 
+        val bannerBottomOffset = when {
+            mtzStudioTarget != null -> 88.dp
+            previewWallpaper != null -> 84.dp
+            studioWidget != null -> 24.dp
+            else -> 90.dp
+        }
         FrostedStatusBanner(
             banner = banner,
+            bottomOffset = bannerBottomOffset,
             modifier = Modifier.align(Alignment.BottomCenter)
         )
 

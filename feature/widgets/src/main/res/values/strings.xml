@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <string name="widget_desc_2x1">Compact 2×1 Aether widget canvas — tap to pick any preset</string>
+    <string name="widget_desc_4x1">Wide 4×1 Aether bar widget — tap to pick any preset</string>
+    <string name="widget_desc_2x2">Square 2×2 Aether widget canvas — tap to pick any preset</string>
+    <string name="widget_desc_4x2">Classic 4×2 Aether card widget — tap to pick any preset</string>
+    <string name="widget_desc_4x4">Large 4×4 Aether dashboard widget — tap to pick any preset</string>
+</resources>

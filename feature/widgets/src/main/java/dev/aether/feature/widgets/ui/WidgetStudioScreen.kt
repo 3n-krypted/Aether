@@ -122,6 +122,8 @@ import dev.aether.feature.widgets.data.PinWidgetResult
 import dev.aether.feature.widgets.data.WidgetRepository
 import dev.aether.feature.widgets.engine.CalendarStateReader
 import dev.aether.feature.widgets.engine.QuickStyleBaker
+import dev.aether.feature.widgets.engine.SystemSnapshot
+import dev.aether.feature.widgets.engine.TokenResolver
 import dev.aether.feature.widgets.engine.WeatherStateStore
 import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.model.WidgetEngineConfig
@@ -142,6 +144,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
+import kotlin.math.max
 import kotlin.math.roundToInt
 
 internal fun resolveBundleChildSafe(bundleDir: File, relativePath: String): File? {
@@ -657,11 +660,16 @@ fun WidgetStudioScreen(
             builderState.preset.canvas.height.coerceAtLeast(1f)
         ).coerceIn(0.45f, 4.2f)
     var stagePreviewBitmap by remember(bundle.id) { mutableStateOf<Bitmap?>(null) }
+    var stageSnapshot by remember(bundle.id) { mutableStateOf<SystemSnapshot?>(null) }
     LaunchedEffect(bundle.id, builderState.preset, config.toggleStates, renderTick) {
         val p = builderState.preset
-        val next = withContext(Dispatchers.Default) {
+        val (snap, next) = withContext(Dispatchers.Default) {
+            val captured = repository.tokenResolver.captureSnapshot(
+                toggleStates = config.toggleStates,
+                cycleStates = config.cycleStates
+            )
             val (targetW, targetH) = computeStudioPreviewDimensions(p.canvas.width, p.canvas.height)
-            repository.renderer.render(
+            val bmp = repository.renderer.render(
                 preset = p,
                 bundleDir = File(bundle.bundleDirPath),
                 targetWidthPx = targetW,
@@ -669,9 +677,13 @@ fun WidgetStudioScreen(
                 toggleStates = config.toggleStates,
                 styleOverride = WidgetStyleOverride(),
                 fillTargetBounds = false,
-                useCachedSnapshot = true
+                useCachedSnapshot = false,
+                snapshotOverride = captured,
+                cycleStates = config.cycleStates
             )
+            captured to bmp
         }
+        stageSnapshot = snap
         stagePreviewBitmap = next
     }
 
@@ -909,6 +921,8 @@ fun WidgetStudioScreen(
                 activeWallpaperColorMatrix = activeWallpaperColorMatrix,
                 useLiveSystemWallpaper = useLiveSystemWallpaper,
                 stagePreviewBitmap = stagePreviewBitmap,
+                stageSnapshot = stageSnapshot,
+                tokenResolver = repository.tokenResolver,
                 canvasAspect = canvasAspect,
                 builderState = builderState,
                 onClose = requestClose,
@@ -1105,91 +1119,125 @@ fun WidgetStudioScreen(
                 )
 
                 if (inspectorDetent != InspectorDetent.PEEK && animatedInspectorHeight > 1.dp) {
-                    val controlsScrollState = remember(activeTab, builderState.selectedPath?.joinToString(".")) {
-                        ScrollState(0)
-                    }
-                    Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .height(animatedInspectorHeight)
-                            .verticalScroll(controlsScrollState),
-                        verticalArrangement = Arrangement.spacedBy(12.dp)
-                    ) {
-                        when (activeTab) {
-                            UnifiedStudioTab.STYLE -> BuilderEditTab(
-                                state = builderState,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                selectedPinSlot = selectedPinSlot,
-                                pinnedCount = pinnedCount,
-                                wallpaperPalette = wallpaperPalette,
-                                customGlobalFontName = customGlobalFontName,
-                                customTapAppLabel = customTapAppLabel,
-                                onSelectPinSlot = { selectedPinSlot = it },
-                                onAutoMatch = runAutoMatch,
-                                onPickGlobalFont = {
-                                    activeFontPickTarget = FontPickTarget.GLOBAL_OVERRIDE
-                                },
-                                onOpenGlobalAppPicker = { showAppPickerSheet = true },
-                                onUseZonesForWholeWidget = {
-                                    haptics.confirm()
-                                    builderState.replacePresetUndoable(
-                                        QuickStyleBaker.applyDefaultTapAction(builderState.preset, null)
-                                    )
-                                    onBanner("Using per-layer touch zones", AetherBannerTone.INFO)
-                                },
-                                onPickImage = {
-                                    imagePickTarget = ImagePickTarget.SELECTED_IMAGE_LAYER
-                                    imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                },
-                                onPickShapeImage = {
-                                    imagePickTarget = ImagePickTarget.SELECTED_SHAPE_FILL
-                                    imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
-                                },
-                                onPickFont = {
-                                    activeFontPickTarget = FontPickTarget.SELECTED_TEXT_LAYER
-                                },
-                                weatherCity = weatherCity,
-                                calendarGranted = calendarGranted,
-                                onSetWeatherCity = { city ->
-                                    scope.launch {
-                                        val res = WeatherStateStore.setCityAndRefresh(context, city)
-                                        res.onSuccess { snap ->
-                                            weatherCity = snap.city
-                                            renderTick++
-                                            onBanner("Weather updated · ${snap.city}", AetherBannerTone.SUCCESS)
-                                        }.onFailure { err ->
-                                            onBanner(err.message ?: "City not found", AetherBannerTone.ERROR)
-                                        }
-                                    }
-                                },
-                                onRefreshWeather = {
-                                    scope.launch {
-                                        val res = WeatherStateStore.refreshIfStale(context, force = true)
-                                        res.onSuccess { snap ->
-                                            weatherCity = snap.city
-                                            renderTick++
-                                            onBanner("Weather refreshed", AetherBannerTone.SUCCESS)
-                                        }.onFailure { err ->
-                                            onBanner(err.message ?: "Weather refresh failed", AetherBannerTone.ERROR)
-                                        }
-                                    }
-                                },
-                                onRequestCalendarPermission = {
-                                    calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
-                                },
-                                onBanner = onBanner
-                            )
+                    val selectedKey = builderState.selectedPath?.joinToString(".")
+                    val styleScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
+                    val moveScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
+                    val layersScrollState = rememberScrollState()
 
-                            UnifiedStudioTab.MOVE -> BuilderPositionTab(
-                                state = builderState,
-                                isParentScrolling = controlsScrollState.isScrollInProgress,
-                                onBanner = onBanner
-                            )
+                    if (activeTab == UnifiedStudioTab.LAYERS) {
+                        BuilderLayersTab(
+                            state = builderState,
+                            scrollState = layersScrollState,
+                            stageSnapshot = stageSnapshot,
+                            tokenResolver = repository.tokenResolver,
+                            onBanner = onBanner,
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(animatedInspectorHeight)
+                        )
+                    } else {
+                        val activeScrollState = if (activeTab == UnifiedStudioTab.STYLE) styleScrollState else moveScrollState
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(animatedInspectorHeight)
+                                .verticalScroll(activeScrollState),
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            when (activeTab) {
+                                UnifiedStudioTab.STYLE -> BuilderEditTab(
+                                    state = builderState,
+                                    isParentScrolling = activeScrollState.isScrollInProgress,
+                                    selectedPinSlot = selectedPinSlot,
+                                    pinnedCount = pinnedCount,
+                                    wallpaperPalette = wallpaperPalette,
+                                    customGlobalFontName = customGlobalFontName,
+                                    customTapAppLabel = customTapAppLabel,
+                                    onSelectPinSlot = { selectedPinSlot = it },
+                                    onAutoMatch = runAutoMatch,
+                                    onPickGlobalFont = {
+                                        activeFontPickTarget = FontPickTarget.GLOBAL_OVERRIDE
+                                    },
+                                    onOpenGlobalAppPicker = { showAppPickerSheet = true },
+                                    onUseZonesForWholeWidget = {
+                                        haptics.confirm()
+                                        builderState.replacePresetUndoable(
+                                            QuickStyleBaker.applyDefaultTapAction(builderState.preset, null)
+                                        )
+                                        onBanner("Using per-layer touch zones", AetherBannerTone.INFO)
+                                    },
+                                    onPickImage = {
+                                        imagePickTarget = ImagePickTarget.SELECTED_IMAGE_LAYER
+                                        imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    onPickShapeImage = {
+                                        imagePickTarget = ImagePickTarget.SELECTED_SHAPE_FILL
+                                        imageAssetPicker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                                    },
+                                    onPickFont = {
+                                        activeFontPickTarget = FontPickTarget.SELECTED_TEXT_LAYER
+                                    },
+                                    onSplitText = {
+                                        val bDir = File(bundle.bundleDirPath)
+                                        val snap = stageSnapshot
+                                        val p = builderState.preset
+                                        builderState.splitSelectedTextIntoGroup(
+                                            resolveTypeface = { textLayer ->
+                                                repository.renderer.resolveLayerTypeface(bDir, textLayer.font, textLayer.fontWeight)
+                                            },
+                                            resolvePartText = snap?.let { liveSnap ->
+                                                { part ->
+                                                    repository.tokenResolver.resolveTemplate(
+                                                        template = part,
+                                                        snapshot = liveSnap,
+                                                        globals = p.globals,
+                                                        canvasWidth = p.canvas.width,
+                                                        canvasHeight = p.canvas.height
+                                                    )
+                                                }
+                                            }
+                                        )
+                                    },
+                                    weatherCity = weatherCity,
+                                    calendarGranted = calendarGranted,
+                                    onSetWeatherCity = { city ->
+                                        scope.launch {
+                                            val res = WeatherStateStore.setCityAndRefresh(context, city)
+                                            res.onSuccess { snap ->
+                                                weatherCity = snap.city
+                                                renderTick++
+                                                onBanner("Weather updated · ${snap.city}", AetherBannerTone.SUCCESS)
+                                            }.onFailure { err ->
+                                                onBanner(err.message ?: "City not found", AetherBannerTone.ERROR)
+                                            }
+                                        }
+                                    },
+                                    onRefreshWeather = {
+                                        scope.launch {
+                                            val res = WeatherStateStore.refreshIfStale(context, force = true)
+                                            res.onSuccess { snap ->
+                                                weatherCity = snap.city
+                                                renderTick++
+                                                onBanner("Weather refreshed", AetherBannerTone.SUCCESS)
+                                            }.onFailure { err ->
+                                                onBanner(err.message ?: "Weather refresh failed", AetherBannerTone.ERROR)
+                                            }
+                                        }
+                                    },
+                                    onRequestCalendarPermission = {
+                                        calendarPermissionLauncher.launch(Manifest.permission.READ_CALENDAR)
+                                    },
+                                    onBanner = onBanner
+                                )
 
-                            UnifiedStudioTab.LAYERS -> BuilderLayersTab(
-                                state = builderState,
-                                onBanner = onBanner
-                            )
+                                UnifiedStudioTab.MOVE -> BuilderPositionTab(
+                                    state = builderState,
+                                    isParentScrolling = activeScrollState.isScrollInProgress,
+                                    onBanner = onBanner
+                                )
+
+                                UnifiedStudioTab.LAYERS -> Unit
+                            }
                         }
                     }
                 }
@@ -1594,6 +1642,8 @@ private fun StudioStageSection(
     activeWallpaperColorMatrix: FloatArray?,
     useLiveSystemWallpaper: Boolean,
     stagePreviewBitmap: Bitmap?,
+    stageSnapshot: SystemSnapshot?,
+    tokenResolver: TokenResolver,
     canvasAspect: Float,
     builderState: WidgetBuilderState,
     onClose: () -> Unit,
@@ -1638,8 +1688,10 @@ private fun StudioStageSection(
                                     builderState.canvasPanX = 0f
                                     builderState.canvasPanY = 0f
                                 } else {
-                                    builderState.canvasPanX = (builderState.canvasPanX + pan.x).coerceIn(-600f, 600f)
-                                    builderState.canvasPanY = (builderState.canvasPanY + pan.y).coerceIn(-600f, 600f)
+                                    val maxPanX = max(size.width * 0.5f * (nextZoom - 0.5f), 240f)
+                                    val maxPanY = max(size.height * 0.5f * (nextZoom - 0.5f), 240f)
+                                    builderState.canvasPanX = (builderState.canvasPanX + pan.x).coerceIn(-maxPanX, maxPanX)
+                                    builderState.canvasPanY = (builderState.canvasPanY + pan.y).coerceIn(-maxPanY, maxPanY)
                                 }
                             }
                         }
@@ -1669,6 +1721,8 @@ private fun StudioStageSection(
                     }
                     BuilderCanvasOverlay(
                         state = builderState,
+                        stageSnapshot = stageSnapshot,
+                        tokenResolver = tokenResolver,
                         modifier = Modifier.fillMaxSize()
                     )
                 }
@@ -1747,8 +1801,8 @@ private fun StudioStageSection(
                     .weight(1f, fill = false)
                     .padding(horizontal = 10.dp)
                     .clip(CircleShape)
-                    .background(Color(0x88141416))
-                    .border(0.5.dp, Color(0x28FFFFFF), CircleShape)
+                    .background(AetherColors.BadgeScrim)
+                    .border(0.5.dp, AetherColors.Outline, CircleShape)
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 BasicText(
@@ -1756,7 +1810,7 @@ private fun StudioStageSection(
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = AetherTypography.Caption.copy(
-                        color = Color.White,
+                        color = AetherColors.LabelPrimary,
                         fontWeight = FontWeight.SemiBold
                     )
                 )
@@ -1767,12 +1821,12 @@ private fun StudioStageSection(
                 horizontalArrangement = Arrangement.spacedBy(8.dp)
             ) {
                 val ctaBg by animateColorAsState(
-                    targetValue = if (hasUnsavedChanges) AetherColors.Accent else Color(0xC2141418),
+                    targetValue = if (hasUnsavedChanges) AetherColors.Accent else AetherColors.OverlayPill,
                     animationSpec = AetherMotion.expressiveEffectsSpring(),
                     label = "studioCtaBg"
                 )
                 val ctaFg by animateColorAsState(
-                    targetValue = if (hasUnsavedChanges) AetherColors.OnAccent else Color.White,
+                    targetValue = if (hasUnsavedChanges) AetherColors.OnAccent else AetherColors.LabelPrimary,
                     animationSpec = AetherMotion.expressiveEffectsSpring(),
                     label = "studioCtaFg"
                 )
@@ -1959,7 +2013,7 @@ private fun StudioRenameSheet(
                     onValueChange = { if (it.length <= 48) renameDraft = it },
                     singleLine = true,
                     cursorBrush = SolidColor(AetherColors.Accent),
-                    textStyle = AetherTypography.Body.copy(color = Color.White),
+                    textStyle = AetherTypography.Body.copy(color = AetherColors.LabelPrimary),
                     modifier = Modifier
                         .fillMaxWidth()
                         .clip(RoundedCornerShape(10.dp))
@@ -2087,14 +2141,14 @@ private fun WidgetJsonEditorOverlay(
             Box(
                 modifier = Modifier
                     .clip(CircleShape)
-                    .background(Color(0xFF1A1A1E))
+                    .background(AetherColors.SurfaceSecondary)
                     .border(0.5.dp, AetherColors.Hairline, CircleShape)
                     .padding(horizontal = 14.dp, vertical = 7.dp)
             ) {
                 BasicText(
                     text = "Edit JSON",
                     style = AetherTypography.Caption.copy(
-                        color = Color.White,
+                        color = AetherColors.LabelPrimary,
                         fontWeight = FontWeight.SemiBold
                     )
                 )
@@ -2273,7 +2327,7 @@ private fun WidgetJsonEditorOverlay(
                     onValueChange = onJsonDraftChange,
                     cursorBrush = SolidColor(AetherColors.Accent),
                     textStyle = AetherTypography.Mono.copy(
-                        color = Color(0xFFEAEAEF),
+                        color = AetherColors.LabelPrimary,
                         fontSize = 12.sp,
                         lineHeight = 18.sp
                     ),
@@ -2340,7 +2394,7 @@ private fun StageBackdropCanvas(
                 null
             }
         }
-        Box(modifier = modifier.background(Color.Black)) {
+        Box(modifier = modifier.background(AetherColors.Canvas)) {
             Image(
                 bitmap = bmp.asImageBitmap(),
                 contentDescription = null,
@@ -2354,7 +2408,7 @@ private fun StageBackdropCanvas(
                     .height(100.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0x88000000), Color.Transparent)
+                            listOf(AetherColors.Canvas.copy(alpha = 0.53f), Color.Transparent)
                         )
                     )
             )
@@ -2367,7 +2421,7 @@ private fun StageBackdropCanvas(
                     .height(100.dp)
                     .background(
                         Brush.verticalGradient(
-                            listOf(Color(0x70000000), Color.Transparent)
+                            listOf(AetherColors.Canvas.copy(alpha = 0.44f), Color.Transparent)
                         )
                     )
             )
@@ -2376,7 +2430,7 @@ private fun StageBackdropCanvas(
         Box(
             modifier = modifier.background(
                 Brush.verticalGradient(
-                    listOf(Color(0xFF16161A), Color(0xFF0A0A0C))
+                    listOf(AetherColors.SurfaceElevated, AetherColors.SurfaceLowest)
                 )
             )
         )
@@ -2410,7 +2464,7 @@ private fun StudioCircleButton(
                 scaleY = scale
             }
             .clip(shape)
-            .background(Color(0xC2141418))
+            .background(AetherColors.OverlayPill)
             .border(0.5.dp, AetherColors.Hairline, shape)
             .clickable(
                 interactionSource = interactionSource,

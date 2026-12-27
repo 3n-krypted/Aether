@@ -12,8 +12,10 @@ import android.net.Uri
 import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
+import android.provider.Settings
 import android.util.Log
 import android.util.SizeF
+import android.view.View
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
@@ -229,15 +231,60 @@ class RemoteViewsDispatcher(
         animFlagCache[presetFile.path]?.let { if (it.first == stamp) return it.second }
         return runCatching {
             val raw = presetFile.readText(Charsets.UTF_8)
-            raw.contains("anim(", ignoreCase = true) ||
-                raw.contains("lerpcolor(", ignoreCase = true) ||
-                raw.contains("st(", ignoreCase = true) ||
-                raw.contains("cy(", ignoreCase = true) ||
-                raw.contains("{{cycle:", ignoreCase = true) ||
-                raw.contains("{{anim_t}}", ignoreCase = true) ||
-                raw.contains("\"animX\"", ignoreCase = false) ||
-                raw.contains("\"animY\"", ignoreCase = false)
+            requiresVectorAnim(raw)
         }.getOrDefault(false).also { animFlagCache[presetFile.path] = stamp to it }
+    }
+
+    private val sessionEpoch: String by lazy {
+        val pkgUpdate = runCatching {
+            appContext.packageManager.getPackageInfo(appContext.packageName, 0).lastUpdateTime
+        }.getOrDefault(0L)
+        val bootCount = runCatching {
+            Settings.Global.getInt(appContext.contentResolver, Settings.Global.BOOT_COUNT, 0)
+        }.getOrDefault(0)
+        "$pkgUpdate:$bootCount"
+    }
+
+    private fun hasCurrentLayout(appWidgetId: Int): Boolean {
+        if (appWidgetId in inflatedLayoutIds) return true
+        val version = appContext.getSharedPreferences(LAYOUT_PREFS_NAME, Context.MODE_PRIVATE)
+            .getInt("v_$appWidgetId", 0)
+        return if (version >= CURRENT_LAYOUT_VERSION) {
+            inflatedLayoutIds.add(appWidgetId)
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun hasMatchingTouchSignature(appWidgetId: Int, touchSig: String): Boolean {
+        if (appWidgetId in touchZonesBoundIds && lastTouchSignatures[appWidgetId] == touchSig) {
+            return true
+        }
+        val saved = appContext.getSharedPreferences(LAYOUT_PREFS_NAME, Context.MODE_PRIVATE)
+            .getString("t_$appWidgetId", null)
+        return if (saved == touchSig) {
+            touchZonesBoundIds.add(appWidgetId)
+            lastTouchSignatures[appWidgetId] = touchSig
+            true
+        } else {
+            false
+        }
+    }
+
+    private fun markCurrentLayoutAndTouch(appWidgetId: Int, touchSig: String?) {
+        inflatedLayoutIds.add(appWidgetId)
+        appContext.getSharedPreferences(LAYOUT_PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putInt("v_$appWidgetId", CURRENT_LAYOUT_VERSION)
+            .apply {
+                if (touchSig != null) {
+                    putString("t_$appWidgetId", touchSig)
+                } else {
+                    remove("t_$appWidgetId")
+                }
+            }
+            .apply()
     }
 
     private fun loadPresetCached(file: File): WidgetPreset? {
@@ -291,20 +338,38 @@ class RemoteViewsDispatcher(
         if (!presetFile.exists()) return
         val preset = loadPresetCached(presetFile) ?: return
 
+        // If layout v2 (with widget_canvas_anim overlay) isn't inflated yet for this widget ID,
+        // perform one full updateAppWidget() render to inflate it cleanly before future animated taps.
+        if (!hasCurrentLayout(appWidgetId)) {
+            updateSingleWidget(
+                appWidgetId = appWidgetId,
+                slot = slot,
+                bundle = bundle,
+                toggleStates = toggleStates,
+                styleOverride = styleOverride,
+                snapshotOverride = toSnapshot.copy(animT = 1f),
+                cycleStates = cycleStates
+            )
+            return
+        }
+
         val genCounter = animGenerations.getOrPut(appWidgetId) { AtomicLong(0L) }
         val myGen = genCounter.incrementAndGet()
+        activeAnimIds.add(appWidgetId)
         val (targetW, targetH) = resolveTargetPixels(appWidgetId, slot, null)
         val (syncW, syncH) = computeSyncDimensions(targetW, targetH, MAX_ANIM_SYNC_BYTES)
         val useVectorAnim = isAnimBundle(bundle)
 
         val syncFrames = ArrayList<Bitmap>(ANIM_FRAME_PROGRESS.size)
+        var finalHiResBmp: Bitmap? = null
+        var finalSyncFromHiRes: Bitmap? = null
         var finalHiResUri: Uri? = null
         var finalSignature: String? = null
         val launcherHash = resolveHomeLauncherPackages().hashCode()
 
         try {
-            // 1. Render final full-resolution target state & encode FileProvider URI upfront
-            val finalHiResBmp = renderer.render(
+            // 1. Render final full-resolution target state; defer WebP encode to overlap the INVISIBLE pre-warm window.
+            val hiRes = renderer.render(
                 preset = preset,
                 bundleDir = bundleDir,
                 targetWidthPx = targetW,
@@ -316,14 +381,11 @@ class RemoteViewsDispatcher(
                 snapshotOverride = toSnapshot.copy(animT = 1f),
                 cycleStates = cycleStates
             )
-            finalSignature = "${pixelHash(finalHiResBmp)}|${finalHiResBmp.width}x${finalHiResBmp.height}|${bundle.id}|$slot|" +
-                "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
-            val finalSyncFromHiRes = downsampleUnderBinderLimit(finalHiResBmp, MAX_ANIM_SYNC_BYTES)
-            finalHiResUri = writeRenderAndGrantUri(appWidgetId, finalHiResBmp, keepAtLeast = 6)
-            finalHiResBmp.recycle()
+            finalHiResBmp = hiRes
+            val finalSync = downsampleUnderBinderLimit(hiRes, MAX_ANIM_SYNC_BYTES)
+            finalSyncFromHiRes = finalSync
 
             if (genCounter.get() != myGen) {
-                if (!finalSyncFromHiRes.isRecycled) finalSyncFromHiRes.recycle()
                 return
             }
 
@@ -331,7 +393,6 @@ class RemoteViewsDispatcher(
             if (useVectorAnim) {
                 for (i in 0 until ANIM_FRAME_PROGRESS.lastIndex) {
                     if (genCounter.get() != myGen) {
-                        if (!finalSyncFromHiRes.isRecycled) finalSyncFromHiRes.recycle()
                         return
                     }
                     val t = ANIM_FRAME_PROGRESS[i]
@@ -361,7 +422,7 @@ class RemoteViewsDispatcher(
                     }
                     syncFrames.add(syncBmp)
                 }
-                syncFrames.add(finalSyncFromHiRes)
+                syncFrames.add(finalSync)
             } else {
                 val fromSyncBmp = renderer.render(
                     preset = preset,
@@ -375,15 +436,14 @@ class RemoteViewsDispatcher(
                     snapshotOverride = fromSnapshot.copy(animT = 1f),
                     cycleStates = cycleStates
                 )
-                val toSyncBmp = if (finalSyncFromHiRes.width == syncW && finalSyncFromHiRes.height == syncH) {
-                    finalSyncFromHiRes
+                val toSyncBmp = if (finalSync.width == syncW && finalSync.height == syncH) {
+                    finalSync
                 } else {
-                    Bitmap.createScaledBitmap(finalSyncFromHiRes, syncW, syncH, true)
+                    Bitmap.createScaledBitmap(finalSync, syncW, syncH, true)
                 }
                 try {
                     for (i in 0 until ANIM_FRAME_PROGRESS.lastIndex) {
                         if (genCounter.get() != myGen) {
-                            if (!finalSyncFromHiRes.isRecycled) finalSyncFromHiRes.recycle()
                             return
                         }
                         val t = ANIM_FRAME_PROGRESS[i]
@@ -396,17 +456,65 @@ class RemoteViewsDispatcher(
                     }
                 } finally {
                     fromSyncBmp.recycle()
-                    if (toSyncBmp !== finalSyncFromHiRes) toSyncBmp.recycle()
+                    if (toSyncBmp !== finalSync) toSyncBmp.recycle()
                 }
-                syncFrames.add(finalSyncFromHiRes)
+                syncFrames.add(finalSync)
             }
 
-            // 3. Stream all 6 synchronous frames @ 45ms spacing (zero async decode flicker / wallpaper bleed)
-            for (i in syncFrames.indices) {
+            // 3. Pre-warm widget_canvas_anim while INVISIBLE (never GONE) and overlap WebP encode with the 34ms window,
+            // then atomically flip visibility so POCO Launcher never drops to bare wallpaper during frame 0.
+            if (shouldPrimeAnimLayer(appWidgetId in animLayerVisibleIds)) {
+                val primeViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                    setImageViewBitmap(R.id.widget_canvas_anim, syncFrames[0])
+                }
+                widgetManager.partiallyUpdateAppWidget(appWidgetId, primeViews)
+                val primeSentAt = SystemClock.elapsedRealtime()
+
+                finalSignature = "${pixelHash(hiRes)}|${hiRes.width}x${hiRes.height}|${bundle.id}|$slot|" +
+                    "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
+                finalHiResUri = writeRenderAndGrantUri(appWidgetId, hiRes, keepAtLeast = 6)
+                hiRes.recycle()
+                finalHiResBmp = null
+
+                if (genCounter.get() != myGen) return
+                val remainingPrime = computeRemainingPrimeDelayMs(SystemClock.elapsedRealtime() - primeSentAt)
+                if (remainingPrime > 0L) {
+                    delay(remainingPrime)
+                }
+                if (genCounter.get() != myGen) return
+
+                val swapViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                    setViewVisibility(R.id.widget_canvas_anim, View.VISIBLE)
+                    setViewVisibility(R.id.widget_canvas_image, View.INVISIBLE)
+                }
+                widgetManager.partiallyUpdateAppWidget(appWidgetId, swapViews)
+                animLayerVisibleIds.add(appWidgetId)
+                delay(ANIM_FRAME_DELAY_MS)
+            } else {
+                finalSignature = "${pixelHash(hiRes)}|${hiRes.width}x${hiRes.height}|${bundle.id}|$slot|" +
+                    "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
+                finalHiResUri = writeRenderAndGrantUri(appWidgetId, hiRes, keepAtLeast = 6)
+                hiRes.recycle()
+                finalHiResBmp = null
+
+                if (genCounter.get() != myGen) return
+                val frame0Views = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                    setImageViewBitmap(R.id.widget_canvas_anim, syncFrames[0])
+                }
+                widgetManager.partiallyUpdateAppWidget(appWidgetId, frame0Views)
+                delay(ANIM_FRAME_DELAY_MS)
+            }
+
+            // Stream remaining synchronous frames strictly onto widget_canvas_anim (NEVER touch widget_canvas_image
+            // with setImageViewBitmap so mergeRemoteViews() cannot append a trailing low-res bitmap over the URI).
+            for (i in 1..syncFrames.lastIndex) {
                 if (genCounter.get() != myGen) return
                 val frameViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                    if (i == 0) setImageViewBitmap(R.id.widget_canvas_back, null)
-                    setImageViewBitmap(R.id.widget_canvas_image, syncFrames[i])
+                    setImageViewBitmap(R.id.widget_canvas_anim, syncFrames[i])
+                    if (i == syncFrames.lastIndex && finalHiResUri != null) {
+                        // Start silent async WebP decode underneath widget_canvas_anim while image is INVISIBLE
+                        setImageViewUri(R.id.widget_canvas_image, finalHiResUri)
+                    }
                 }
                 widgetManager.partiallyUpdateAppWidget(appWidgetId, frameViews)
                 if (i < syncFrames.lastIndex) {
@@ -414,39 +522,29 @@ class RemoteViewsDispatcher(
                 }
             }
 
-            // 4. Dual-buffer lock: hold settled sync bitmap on back-buffer while front silently decodes hi-res URI
-            val settledSync = syncFrames.lastOrNull()
-            if (finalHiResUri != null && settledSync != null && genCounter.get() == myGen) {
-                val anchorViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                    setImageViewBitmap(R.id.widget_canvas_back, settledSync)
-                }
-                widgetManager.partiallyUpdateAppWidget(appWidgetId, anchorViews)
-                delay(20L)
-                if (genCounter.get() != myGen) return
-
-                val hiResViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                    setImageViewUri(R.id.widget_canvas_image, finalHiResUri)
-                }
-                if (appWidgetId !in touchZonesBoundIds) {
-                    hiResViews.setImageViewBitmap(R.id.widget_canvas_back, null)
-                    bindTouchZones(hiResViews, appWidgetId, slot, preset, styleOverride, targetW, targetH)
-                    widgetManager.updateAppWidget(appWidgetId, hiResViews)
-                    touchZonesBoundIds.add(appWidgetId)
-                } else {
-                    widgetManager.partiallyUpdateAppWidget(appWidgetId, hiResViews)
-                    delay(220L)
+            // 4. Atomic swap to hi-res URI once POCO Launcher finishes decoding; keep widget_canvas_anim INVISIBLE (never GONE).
+            if (finalHiResUri != null && genCounter.get() == myGen) {
+                delay(260L)
+                synchronized(widgetLocks.getOrPut(appWidgetId) { Any() }) {
                     if (genCounter.get() == myGen) {
-                        val clearBackViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                            setImageViewBitmap(R.id.widget_canvas_back, null)
+                        val commitViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                            setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
+                            setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                            setImageViewBitmap(R.id.widget_canvas_anim, null)
                         }
-                        widgetManager.partiallyUpdateAppWidget(appWidgetId, clearBackViews)
+                        widgetManager.partiallyUpdateAppWidget(appWidgetId, commitViews)
+                        animLayerVisibleIds.remove(appWidgetId)
+                        lastRenderedBundleIds[appWidgetId] = bundle.id
+                        if (finalSignature != null) lastSignatures[appWidgetId] = finalSignature
                     }
                 }
             }
-
-            lastRenderedBundleIds[appWidgetId] = bundle.id
-            if (finalSignature != null) lastSignatures[appWidgetId] = finalSignature
         } finally {
+            if (genCounter.get() == myGen) {
+                activeAnimIds.remove(appWidgetId)
+            }
+            if (finalHiResBmp != null && !finalHiResBmp.isRecycled) finalHiResBmp.recycle()
+            if (finalSyncFromHiRes != null && !finalSyncFromHiRes.isRecycled) finalSyncFromHiRes.recycle()
             syncFrames.forEach { bmp -> if (!bmp.isRecycled) bmp.recycle() }
         }
     }
@@ -462,49 +560,70 @@ class RemoteViewsDispatcher(
         snapshotOverride: SystemSnapshot? = null,
         cycleStates: Map<String, Int> = emptyMap()
     ) {
+        if (snapshotOverride == null && overrideOptions == null && appWidgetId in activeAnimIds) {
+            return
+        }
         val views = RemoteViews(appContext.packageName, R.layout.widget_canvas_host)
 
         if (bundle == null) {
-            if (showRemovedPlaceholder) {
-                val (targetW, targetH) = resolveTargetPixels(appWidgetId, slot, overrideOptions)
-                val sig = "removed|$targetW|$targetH|$slot"
-                if (lastSignatures[appWidgetId] != sig) {
-                    val bmp = renderRemovedPlaceholder(targetW, targetH)
-                    try {
-                        val uri = writeRenderAndGrantUri(appWidgetId, bmp)
-                        if (uri != null) {
-                            views.setImageViewUri(R.id.widget_canvas_image, uri)
-                        } else {
-                            val safeBitmap = downsampleUnderBinderLimit(bmp)
-                            views.setImageViewBitmap(R.id.widget_canvas_image, safeBitmap)
-                            if (safeBitmap !== bmp) safeBitmap.recycle()
-                        }
-                    } finally {
-                        bmp.recycle()
+            val (targetW, targetH) = resolveTargetPixels(appWidgetId, slot, overrideOptions)
+            val isRemoved = showRemovedPlaceholder
+            val title = if (isRemoved) "Widget Removed" else "Aether ${slot.label}"
+            val subtitle = if (isRemoved) "Tap to pick a widget" else "Tap to choose widget"
+            val sig = if (isRemoved) "removed|$targetW|$targetH|$slot" else "empty|$targetW|$targetH|$slot"
+            if (lastSignatures[appWidgetId] != sig) {
+                val bmp = renderPlaceholderCard(
+                    targetW = targetW,
+                    targetH = targetH,
+                    title = title,
+                    subtitle = subtitle,
+                    slotLabel = slot.label
+                )
+                try {
+                    val uri = writeRenderAndGrantUri(appWidgetId, bmp)
+                    if (uri != null) {
+                        views.setImageViewUri(R.id.widget_canvas_image, uri)
+                    } else {
+                        val safeBitmap = downsampleUnderBinderLimit(bmp)
+                        views.setImageViewBitmap(R.id.widget_canvas_image, safeBitmap)
+                        if (safeBitmap !== bmp) safeBitmap.recycle()
                     }
-                    val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
-                        ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
-                        ?.putExtra(EXTRA_REPLACE_APPWIDGET_ID, appWidgetId)
-                        ?.putExtra(EXTRA_REPLACE_SLOT_NAME, slot.name)
-                    if (launchIntent != null) {
-                        val pi = PendingIntent.getActivity(
-                            appContext,
-                            appWidgetId,
-                            launchIntent,
-                            PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
-                        )
-                        views.setOnClickPendingIntent(R.id.widget_canvas_image, pi)
-                    }
-                    widgetManager.updateAppWidget(appWidgetId, views)
-                    lastSignatures[appWidgetId] = sig
+                } finally {
+                    bmp.recycle()
                 }
-                return
+                views.setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
+                views.setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                views.setImageViewBitmap(R.id.widget_canvas_anim, null)
+                views.setViewVisibility(R.id.widget_canvas_back, View.GONE)
+                views.setImageViewBitmap(R.id.widget_canvas_back, null)
+                views.setContentDescription(R.id.widget_root, "$title. $subtitle")
+
+                val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
+                    ?.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
+                    ?.putExtra(EXTRA_REPLACE_APPWIDGET_ID, appWidgetId)
+                    ?.putExtra(EXTRA_REPLACE_SLOT_NAME, slot.name)
+                if (launchIntent != null) {
+                    val pi = PendingIntent.getActivity(
+                        appContext,
+                        appWidgetId,
+                        launchIntent,
+                        PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+                    )
+                    views.setOnClickPendingIntent(R.id.widget_canvas_image, pi)
+                    for (row in 0 until GRID_ROWS) {
+                        for (col in 0 until GRID_COLS) {
+                            views.setOnClickPendingIntent(TOUCH_GRID_IDS[row][col], pi)
+                        }
+                    }
+                }
+                touchZonesBoundIds.remove(appWidgetId)
+                lastTouchSignatures.remove(appWidgetId)
+                lastRenderedBundleIds.remove(appWidgetId)
+                widgetManager.updateAppWidget(appWidgetId, views)
+                markCurrentLayoutAndTouch(appWidgetId, null)
+                animLayerVisibleIds.remove(appWidgetId)
+                lastSignatures[appWidgetId] = sig
             }
-            lastSignatures.remove(appWidgetId)
-            touchZonesBoundIds.remove(appWidgetId)
-            lastRenderedBundleIds.remove(appWidgetId)
-            views.setImageViewBitmap(R.id.widget_canvas_image, null)
-            widgetManager.updateAppWidget(appWidgetId, views)
             return
         }
 
@@ -535,10 +654,12 @@ class RemoteViewsDispatcher(
             return
         }
 
+        var usedUri = false
         try {
             val uri = writeRenderAndGrantUri(appWidgetId, bitmap)
             if (uri != null) {
                 views.setImageViewUri(R.id.widget_canvas_image, uri)
+                usedUri = true
             } else {
                 Log.e(
                     TAG,
@@ -552,18 +673,26 @@ class RemoteViewsDispatcher(
             bitmap.recycle()
         }
 
+        views.setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
+        views.setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+        views.setImageViewBitmap(R.id.widget_canvas_anim, null)
+        views.setViewVisibility(R.id.widget_canvas_back, View.GONE)
+        views.setImageViewBitmap(R.id.widget_canvas_back, null)
+        views.setContentDescription(R.id.widget_root, bundle.name)
+
         val effectiveZones = preset.effectiveTouchZones()
         val touchSig = "${bundle.id}|$slot|${effectiveZones.hashCode()}|${preset.defaultTapAction.hashCode()}|" +
-            "${styleOverride.tapOverride}|${styleOverride.customTapPackage}|${targetW}x$targetH|${styleOverride.contentScale}|${styleOverride.anchor}|${styleOverride.offsetX}|${styleOverride.offsetY}"
-        if (appWidgetId in touchZonesBoundIds && lastTouchSignatures[appWidgetId] == touchSig) {
+            "${styleOverride.tapOverride}|${styleOverride.customTapPackage}|${targetW}x$targetH|${styleOverride.contentScale}|${styleOverride.anchor}|${styleOverride.offsetX}|${styleOverride.offsetY}|$sessionEpoch"
+        if (usedUri && hasCurrentLayout(appWidgetId) && hasMatchingTouchSignature(appWidgetId, touchSig)) {
             widgetManager.partiallyUpdateAppWidget(appWidgetId, views)
         } else {
             bindTouchZones(views, appWidgetId, slot, preset, styleOverride, targetW, targetH)
-            views.setImageViewBitmap(R.id.widget_canvas_back, null)
             widgetManager.updateAppWidget(appWidgetId, views)
             touchZonesBoundIds.add(appWidgetId)
             lastTouchSignatures[appWidgetId] = touchSig
+            markCurrentLayoutAndTouch(appWidgetId, touchSig)
         }
+        animLayerVisibleIds.remove(appWidgetId)
         lastRenderedBundleIds[appWidgetId] = bundle.id
         lastSignatures[appWidgetId] = signature
     }
@@ -1243,6 +1372,9 @@ class RemoteViewsDispatcher(
         private val touchZonesBoundIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         private val lastTouchSignatures = ConcurrentHashMap<Int, String>()
         private val lastRenderedBundleIds = ConcurrentHashMap<Int, String>()
+        private val inflatedLayoutIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        private val activeAnimIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        private val animLayerVisibleIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         private val widgetLocks = ConcurrentHashMap<Int, Any>()
         private val animGenerations = ConcurrentHashMap<Int, AtomicLong>()
         private val optimisticHoldUntilMs = ConcurrentHashMap<Int, Long>()
@@ -1253,8 +1385,30 @@ class RemoteViewsDispatcher(
         private val fileSeq = AtomicLong(1L)
         @Volatile private var launcherCache: Pair<Long, Set<String>>? = null
 
+        private const val LAYOUT_PREFS_NAME = "aether_widget_layout_v2"
+        private const val CURRENT_LAYOUT_VERSION = 3
+
+        /**
+         * Returns true ONLY when a preset uses spatial/dynamic motion tokens (`animX`, `animY`,
+         * `lerp(`, `{{anim_t}}`). Color-only toggles (including `lerpColor(...)`) return false so
+         * they route through per-pixel `renderCompositeFrame` crossfade with zero sibling flash.
+         */
+        internal fun requiresVectorAnim(rawJson: String): Boolean =
+            rawJson.contains("\"animX\"", ignoreCase = false) ||
+                rawJson.contains("\"animY\"", ignoreCase = false) ||
+                rawJson.contains("lerp(", ignoreCase = true) ||
+                rawJson.contains("{{anim_t}}", ignoreCase = true)
+
+        internal fun shouldPrimeAnimLayer(animAlreadyVisible: Boolean): Boolean = !animAlreadyVisible
+
+        internal fun computeRemainingPrimeDelayMs(
+            elapsedMs: Long,
+            targetMs: Long = ANIM_PRIME_DELAY_MS
+        ): Long = (targetMs - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
+
         private val ANIM_FRAME_PROGRESS = floatArrayOf(0.10f, 0.28f, 0.52f, 0.76f, 0.92f, 1.00f)
         private val ANIM_PULSE_SCALES = floatArrayOf(0.986f, 0.990f, 0.994f, 0.997f, 0.999f, 1.000f)
+        internal const val ANIM_PRIME_DELAY_MS = 34L
         private const val ANIM_FRAME_DELAY_MS = 45L
         private const val MAX_ANIM_SYNC_BYTES = 660_000
 
@@ -1268,7 +1422,24 @@ class RemoteViewsDispatcher(
             touchZonesBoundIds.remove(id)
             lastTouchSignatures.remove(id)
             lastRenderedBundleIds.remove(id)
+            inflatedLayoutIds.remove(id)
+            activeAnimIds.remove(id)
+            animLayerVisibleIds.remove(id)
             optimisticHoldUntilMs.remove(id)
+        }
+
+        /** Clears both in-memory and persisted layout/touch signatures for deleted widget instances. */
+        fun clearWidgetState(context: Context, appWidgetIds: IntArray) {
+            clearWidgetState(appWidgetIds)
+            context.applicationContext.getSharedPreferences(LAYOUT_PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .apply {
+                    appWidgetIds.forEach { id ->
+                        remove("v_$id")
+                        remove("t_$id")
+                    }
+                }
+                .apply()
         }
 
         /** Suppresses incoming connectivity broadcasts for [durationMs] while an optimistic toggle animation settles. */
@@ -1286,47 +1457,95 @@ class RemoteViewsDispatcher(
         /** Forces the next update of all active widgets to be sent to the launcher. */
         fun invalidateAllSignatures() = lastSignatures.clear()
 
-        private fun renderRemovedPlaceholder(targetW: Int, targetH: Int): Bitmap {
-        val w = targetW.coerceAtLeast(160)
-        val h = targetH.coerceAtLeast(100)
-        val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
-        val canvas = android.graphics.Canvas(bmp)
-        val minDim = minOf(w, h).toFloat()
-        val radius = (minDim * 0.14f).coerceIn(16f, 48f)
-        val pad = (minDim * 0.01f).coerceAtLeast(1f)
-        val rect = android.graphics.RectF(pad, pad, w - pad, h - pad)
+        private fun renderPlaceholderCard(
+            targetW: Int,
+            targetH: Int,
+            title: String,
+            subtitle: String,
+            slotLabel: String
+        ): Bitmap {
+            val w = targetW.coerceAtLeast(160)
+            val h = targetH.coerceAtLeast(100)
+            val bmp = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = android.graphics.Canvas(bmp)
+            val minDim = minOf(w, h).toFloat()
+            val radius = (minDim * 0.16f).coerceIn(20f, 64f)
+            val pad = (minDim * 0.012f).coerceAtLeast(1.5f)
+            val rect = android.graphics.RectF(pad, pad, w - pad, h - pad)
 
-        val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#E6141416")
-            style = android.graphics.Paint.Style.FILL
-        }
-        canvas.drawRoundRect(rect, radius, radius, bgPaint)
+            // Match AetherColors.SurfaceElevated (#FF131316) + Hairline rim (#1FF4F3EF)
+            val bgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#FF131316")
+                style = android.graphics.Paint.Style.FILL
+            }
+            canvas.drawRoundRect(rect, radius, radius, bgPaint)
 
-        val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#24E1E0DC")
-            style = android.graphics.Paint.Style.STROKE
-            strokeWidth = (minDim * 0.012f).coerceIn(1.5f, 3f)
-        }
-        canvas.drawRoundRect(rect, radius, radius, strokePaint)
+            val strokePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#1FF4F3EF")
+                style = android.graphics.Paint.Style.STROKE
+                strokeWidth = (minDim * 0.012f).coerceIn(1.5f, 3f)
+            }
+            canvas.drawRoundRect(rect, radius, radius, strokePaint)
 
-        val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#E1E0DC")
-            textAlign = android.graphics.Paint.Align.CENTER
-            textSize = (minDim * 0.12f).coerceIn(18f, 40f)
-            typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            val aspect = w.toFloat() / h.toFloat()
+            val isWideCompact = aspect >= 2.2f
+
+            val titlePaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#FFF4F3EF")
+                textSize = (minDim * if (isWideCompact) 0.17f else 0.115f).coerceIn(20f, 46f)
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            }
+            val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#FF989792")
+                textSize = (minDim * if (isWideCompact) 0.115f else 0.08f).coerceIn(15f, 32f)
+            }
+            val badgeTextPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#FF0B0B0D")
+                textAlign = android.graphics.Paint.Align.CENTER
+                textSize = (minDim * if (isWideCompact) 0.11f else 0.075f).coerceIn(14f, 28f)
+                typeface = android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD)
+            }
+            val badgeBgPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
+                color = android.graphics.Color.parseColor("#FFE1E0DC")
+                style = android.graphics.Paint.Style.FILL
+            }
+
+            val badgePadX = badgeTextPaint.textSize * 0.9f
+            val badgeW = badgeTextPaint.measureText(slotLabel) + badgePadX * 2f
+            val badgeH = badgeTextPaint.textSize * 1.85f
+            val badgeBaselineShift = -(badgeTextPaint.descent() + badgeTextPaint.ascent()) * 0.5f
+
+            if (isWideCompact) {
+                titlePaint.textAlign = android.graphics.Paint.Align.LEFT
+                subPaint.textAlign = android.graphics.Paint.Align.LEFT
+                val marginX = (w * 0.055f).coerceIn(20f, 56f)
+                val badgeRight = w - marginX
+                val badgeTop = (h - badgeH) * 0.5f
+                val badgeRect = android.graphics.RectF(badgeRight - badgeW, badgeTop, badgeRight, badgeTop + badgeH)
+                canvas.drawRoundRect(badgeRect, badgeH * 0.5f, badgeH * 0.5f, badgeBgPaint)
+                canvas.drawText(slotLabel, badgeRect.centerX(), badgeRect.centerY() + badgeBaselineShift, badgeTextPaint)
+
+                val cy = h * 0.5f
+                val gap = titlePaint.textSize * 0.24f
+                canvas.drawText(title, marginX, cy - gap * 0.5f, titlePaint)
+                canvas.drawText(subtitle, marginX, cy + subPaint.textSize + gap * 0.25f, subPaint)
+            } else {
+                titlePaint.textAlign = android.graphics.Paint.Align.CENTER
+                subPaint.textAlign = android.graphics.Paint.Align.CENTER
+                val cx = w * 0.5f
+                val cy = h * 0.5f
+                val badgeTop = cy - badgeH - titlePaint.textSize * 0.55f
+                val badgeRect = android.graphics.RectF(cx - badgeW * 0.5f, badgeTop, cx + badgeW * 0.5f, badgeTop + badgeH)
+                canvas.drawRoundRect(badgeRect, badgeH * 0.5f, badgeH * 0.5f, badgeBgPaint)
+                canvas.drawText(slotLabel, badgeRect.centerX(), badgeRect.centerY() + badgeBaselineShift, badgeTextPaint)
+
+                val titleBaseline = cy + titlePaint.textSize * 0.45f
+                val subBaseline = titleBaseline + subPaint.textSize * 1.35f
+                canvas.drawText(title, cx, titleBaseline, titlePaint)
+                canvas.drawText(subtitle, cx, subBaseline, subPaint)
+            }
+            return bmp
         }
-        val subPaint = android.graphics.Paint(android.graphics.Paint.ANTI_ALIAS_FLAG).apply {
-            color = android.graphics.Color.parseColor("#989792")
-            textAlign = android.graphics.Paint.Align.CENTER
-            textSize = (minDim * 0.085f).coerceIn(14f, 28f)
-        }
-        val cx = w * 0.5f
-        val cy = h * 0.5f
-        val gap = titlePaint.textSize * 0.35f
-        canvas.drawText("Widget Removed", cx, cy - gap * 0.3f, titlePaint)
-        canvas.drawText("Tap to pick a widget", cx, cy + subPaint.textSize + gap * 0.3f, subPaint)
-        return bmp
-    }
 
     /** Clears decoded preset, media-flag, and render signatures after preset.json writes/renames. */
         fun invalidatePresetCache(presetFilePath: String) {

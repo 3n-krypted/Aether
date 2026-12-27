@@ -17,6 +17,7 @@ import androidx.compose.animation.core.animateDpAsState
 import androidx.compose.animation.core.animateFloatAsState
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
@@ -30,6 +31,7 @@ import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -52,10 +54,15 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
@@ -73,6 +80,7 @@ import dev.aether.core.designsystem.components.ConfirmDestructiveSheet
 import dev.aether.core.designsystem.components.IosPillButton
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
+import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.feature.wallpapers.data.WallpaperRepository
 import dev.aether.feature.wallpapers.model.ScaleMode
@@ -99,6 +107,7 @@ fun WallpaperPreviewScreen(
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
+    val haptics = rememberAetherHaptics()
     var showSettings by remember { mutableStateOf(false) }
     var showDeleteConfirm by remember { mutableStateOf(false) }
     var showAdjustments by remember { mutableStateOf(false) }
@@ -208,16 +217,49 @@ fun WallpaperPreviewScreen(
             }
         }
 
+        // Edge scrims preserve status bar, controls & Apply pill legibility over bright wallpapers
+        Box(
+            modifier = Modifier
+                .align(Alignment.TopCenter)
+                .fillMaxWidth()
+                .height(124.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Black.copy(alpha = 0.64f),
+                            Color.Black.copy(alpha = 0.24f),
+                            Color.Transparent
+                        )
+                    )
+                )
+        )
+        Box(
+            modifier = Modifier
+                .align(Alignment.BottomCenter)
+                .fillMaxWidth()
+                .height(176.dp)
+                .background(
+                    Brush.verticalGradient(
+                        listOf(
+                            Color.Transparent,
+                            Color.Black.copy(alpha = 0.34f),
+                            Color.Black.copy(alpha = 0.72f)
+                        )
+                    )
+                )
+        )
+
         Row(
             modifier = Modifier
                 .fillMaxWidth()
                 .statusBarsPadding()
-                .padding(horizontal = 16.dp, vertical = 12.dp),
+                .padding(horizontal = 12.dp, vertical = 8.dp),
             horizontalArrangement = Arrangement.SpaceBetween,
             verticalAlignment = Alignment.CenterVertically
         ) {
             PreviewGlassCircleButton(
                 icon = Icons.AutoMirrored.Rounded.ArrowBack,
+                contentDescription = "Back",
                 onClick = {
                     if (showAdjustments) {
                         showAdjustments = false
@@ -229,11 +271,12 @@ fun WallpaperPreviewScreen(
                 }
             )
             Row(
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
                 PreviewGlassCircleButton(
                     icon = Icons.Rounded.Tonality,
+                    contentDescription = "Color adjustments",
                     active = showAdjustments,
                     showBadgeDot = !draftAdjustments.isDefault && !showAdjustments,
                     onClick = {
@@ -249,6 +292,7 @@ fun WallpaperPreviewScreen(
                 )
                 PreviewGlassCircleButton(
                     icon = Icons.Rounded.Tune,
+                    contentDescription = "Wallpaper settings",
                     onClick = {
                         if (showAdjustments) {
                             showAdjustments = false
@@ -266,7 +310,7 @@ fun WallpaperPreviewScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 26.dp),
+                .padding(bottom = 30.dp),
             enter = fadeIn(AetherMotion.standardSpring()),
             exit = fadeOut(AetherMotion.standardSpring())
         ) {
@@ -274,8 +318,11 @@ fun WallpaperPreviewScreen(
                 label = if (isLaunchingPicker) "Opening…" else "Apply",
                 containerColor = AetherColors.Accent,
                 contentColor = AetherColors.OnAccent,
+                border = BorderStroke(0.5.dp, Color.Black.copy(alpha = 0.16f)),
+                shadowElevation = 10.dp,
                 enabled = !isLaunchingPicker,
                 onClick = {
+                    haptics.confirm()
                     scope.launch {
                         isLaunchingPicker = true
                         repository.setAdjustments(item.id, draftAdjustments)
@@ -568,6 +615,7 @@ private fun applyTextureScale(
 @Composable
 private fun PreviewGlassCircleButton(
     icon: ImageVector,
+    contentDescription: String? = null,
     active: Boolean = false,
     showBadgeDot: Boolean = false,
     onClick: () -> Unit
@@ -589,39 +637,48 @@ private fun PreviewGlassCircleButton(
 
     Box(
         modifier = Modifier
-            .size(40.dp)
-            .graphicsLayer {
-                scaleX = scale
-                scaleY = scale
-            }
-            .clip(shape)
-            .background(if (active) AetherColors.Accent else Color(0xCC16161A))
-            .border(
-                width = 0.5.dp,
-                color = if (active) Color.Transparent else AetherColors.Hairline,
-                shape = shape
-            )
+            .size(48.dp)
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .clickable(
                 interactionSource = interactionSource,
-                indication = ripple(color = fg),
+                indication = null,
+                role = Role.Button,
                 onClick = onClick
             ),
         contentAlignment = Alignment.Center
     ) {
-        AetherIcon(
-            imageVector = icon,
-            tint = fg,
-            modifier = Modifier.size(19.dp)
-        )
-        if (showBadgeDot) {
-            Box(
-                modifier = Modifier
-                    .align(Alignment.TopEnd)
-                    .padding(top = 7.dp, end = 7.dp)
-                    .size(6.dp)
-                    .clip(CircleShape)
-                    .background(AetherColors.Accent)
+        Box(
+            modifier = Modifier
+                .size(40.dp)
+                .graphicsLayer {
+                    scaleX = scale
+                    scaleY = scale
+                }
+                .clip(shape)
+                .background(if (active) AetherColors.Accent else AetherColors.OverlayPill)
+                .border(
+                    width = 0.5.dp,
+                    color = if (active) Color.Transparent else AetherColors.Hairline,
+                    shape = shape
+                ),
+            contentAlignment = Alignment.Center
+        ) {
+            AetherIcon(
+                imageVector = icon,
+                tint = fg,
+                contentDescription = contentDescription,
+                modifier = Modifier.size(19.dp)
             )
+            if (showBadgeDot) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(top = 7.dp, end = 7.dp)
+                        .size(6.dp)
+                        .clip(CircleShape)
+                        .background(AetherColors.Accent)
+                )
+            }
         }
     }
 }

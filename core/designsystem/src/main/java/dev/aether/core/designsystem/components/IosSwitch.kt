@@ -17,9 +17,11 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.selection.toggleable
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
@@ -27,6 +29,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -37,7 +40,8 @@ fun IosSwitch(
     checked: Boolean,
     onCheckedChange: (Boolean) -> Unit,
     modifier: Modifier = Modifier,
-    enabled: Boolean = true
+    enabled: Boolean = true,
+    interactive: Boolean = true
 ) {
     val haptics = rememberAetherHaptics()
     val interactionSource = remember { MutableInteractionSource() }
@@ -73,22 +77,32 @@ fun IosSwitch(
         label = "m3SwitchThumbOffset"
     )
 
+    val touchModifier = if (interactive) {
+        Modifier
+            .minimumInteractiveComponentSize()
+            .toggleable(
+                value = checked,
+                enabled = enabled,
+                role = Role.Switch,
+                interactionSource = interactionSource,
+                indication = null,
+                onValueChange = { next ->
+                    haptics.toggle(next)
+                    onCheckedChange(next)
+                }
+            )
+    } else {
+        Modifier
+    }
+
     Box(
         modifier = modifier
+            .then(touchModifier)
             .width(52.dp)
             .height(32.dp)
             .clip(CircleShape)
             .background(trackColor.copy(alpha = if (enabled) 1f else 0.4f))
-            .border(1.5.dp, borderColor.copy(alpha = if (enabled) 1f else 0.35f), CircleShape)
-            .clickable(
-                interactionSource = interactionSource,
-                indication = null,
-                enabled = enabled
-            ) {
-                val next = !checked
-                haptics.toggle(next)
-                onCheckedChange(next)
-            },
+            .border(1.5.dp, borderColor.copy(alpha = if (enabled) 1f else 0.35f), CircleShape),
         contentAlignment = Alignment.CenterStart
     ) {
         Box(

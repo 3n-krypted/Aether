@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
@@ -42,6 +43,10 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.components.AetherIcon
@@ -85,7 +90,7 @@ fun WallpaperAdjustmentsPanel(
                 .navigationBarsPadding()
                 .padding(horizontal = 14.dp, vertical = 14.dp),
             shape = RoundedCornerShape(28.dp),
-            color = Color(0xEB131316),
+            color = AetherColors.OverlayPanel,
             border = BorderStroke(0.5.dp, AetherColors.Hairline),
             shadowElevation = 16.dp
         ) {
@@ -113,16 +118,16 @@ fun WallpaperAdjustmentsPanel(
 
                     Row(
                         verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        horizontalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         if (!adjustments.isDefault) {
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(
-                                        if (isComparingOriginal) AetherColors.Accent else AetherColors.SurfaceSecondary
-                                    )
-                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                    .heightIn(min = 48.dp)
+                                    .semantics(mergeDescendants = true) {
+                                        role = Role.Button
+                                        contentDescription = "Hold to compare original"
+                                    }
                                     .pointerInput(Unit) {
                                         awaitEachGesture {
                                             awaitFirstDown(requireUnconsumed = false)
@@ -130,48 +135,65 @@ fun WallpaperAdjustmentsPanel(
                                             waitForUpOrCancellation()
                                             onCompareOriginalChange(false)
                                         }
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                Row(
-                                    verticalAlignment = Alignment.CenterVertically,
-                                    horizontalArrangement = Arrangement.spacedBy(4.dp)
-                                ) {
-                                    AetherIcon(
-                                        imageVector = Icons.Rounded.Visibility,
-                                        tint = if (isComparingOriginal) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                                        modifier = Modifier.size(13.dp)
-                                    )
-                                    BasicText(
-                                        text = "Hold",
-                                        style = AetherTypography.TabLabel.copy(
-                                            color = if (isComparingOriginal) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                                            fontWeight = FontWeight.Bold
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(
+                                            if (isComparingOriginal) AetherColors.Accent else AetherColors.SurfaceSecondary
                                         )
-                                    )
+                                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    Row(
+                                        verticalAlignment = Alignment.CenterVertically,
+                                        horizontalArrangement = Arrangement.spacedBy(4.dp)
+                                    ) {
+                                        AetherIcon(
+                                            imageVector = Icons.Rounded.Visibility,
+                                            tint = if (isComparingOriginal) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                                            modifier = Modifier.size(13.dp)
+                                        )
+                                        BasicText(
+                                            text = "Hold",
+                                            style = AetherTypography.TabLabel.copy(
+                                                color = if (isComparingOriginal) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                                                fontWeight = FontWeight.Bold
+                                            )
+                                        )
+                                    }
                                 }
                             }
 
                             Box(
                                 modifier = Modifier
-                                    .clip(CircleShape)
-                                    .background(AetherColors.SurfaceSecondary)
-                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                    .heightIn(min = 48.dp)
+                                    .semantics(mergeDescendants = true) { role = Role.Button }
                                     .tactileClick {
                                         haptics.tick()
                                         onResetAll()
-                                    }
-                                    .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    },
                                 contentAlignment = Alignment.Center
                             ) {
-                                BasicText(
-                                    text = "Reset",
-                                    style = AetherTypography.TabLabel.copy(
-                                        color = AetherColors.Accent,
-                                        fontWeight = FontWeight.Bold
+                                Box(
+                                    modifier = Modifier
+                                        .clip(CircleShape)
+                                        .background(AetherColors.SurfaceSecondary)
+                                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                                    contentAlignment = Alignment.Center
+                                ) {
+                                    BasicText(
+                                        text = "Reset",
+                                        style = AetherTypography.TabLabel.copy(
+                                            color = AetherColors.Accent,
+                                            fontWeight = FontWeight.Bold
+                                        )
                                     )
-                                )
+                                }
                             }
                         }
 
@@ -185,23 +207,34 @@ fun WallpaperAdjustmentsPanel(
                         val doneShape = RoundedCornerShape(doneCorner)
                         Box(
                             modifier = Modifier
-                                .size(34.dp)
-                                .clip(doneShape)
-                                .background(AetherColors.Accent)
+                                .size(48.dp)
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Button
+                                    contentDescription = "Done"
+                                }
                                 .clickable(
                                     interactionSource = doneInteraction,
-                                    indication = ripple(color = AetherColors.OnAccent)
+                                    indication = null,
+                                    role = Role.Button
                                 ) {
                                     haptics.confirm()
                                     onDone()
                                 },
-                            contentAlignment = Alignment.Center
+                            contentAlignment = Alignment.CenterEnd
                         ) {
-                            AetherIcon(
-                                imageVector = Icons.Rounded.Check,
-                                tint = AetherColors.OnAccent,
-                                modifier = Modifier.size(18.dp)
-                            )
+                            Box(
+                                modifier = Modifier
+                                    .size(34.dp)
+                                    .clip(doneShape)
+                                    .background(AetherColors.Accent),
+                                contentAlignment = Alignment.Center
+                            ) {
+                                AetherIcon(
+                                    imageVector = Icons.Rounded.Check,
+                                    tint = AetherColors.OnAccent,
+                                    modifier = Modifier.size(18.dp)
+                                )
+                            }
                         }
                     }
                 }

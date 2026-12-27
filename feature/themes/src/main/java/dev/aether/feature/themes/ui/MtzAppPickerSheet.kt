@@ -21,7 +21,7 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.lazy.LazyColumn
-import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
@@ -45,10 +45,15 @@ import androidx.compose.ui.graphics.ImageBitmap
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.components.AetherIcon
+import dev.aether.core.designsystem.components.HairlineDivider
 import dev.aether.core.designsystem.components.IosModalSheet
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -117,10 +122,11 @@ internal fun MtzAppPickerSheet(
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .heightIn(min = 48.dp)
                     .clip(RoundedCornerShape(18.dp))
                     .background(AetherColors.SurfaceSecondary)
                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
-                    .padding(horizontal = 14.dp, vertical = 11.dp),
+                    .padding(start = 14.dp, end = if (query.isNotEmpty()) 2.dp else 14.dp),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(10.dp)
             ) {
@@ -133,6 +139,8 @@ internal fun MtzAppPickerSheet(
                     if (query.isEmpty()) {
                         BasicText(
                             text = "Search app or type package name…",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = AetherTypography.Body.copy(color = AetherColors.LabelTertiary)
                         )
                     }
@@ -148,17 +156,27 @@ internal fun MtzAppPickerSheet(
                 if (query.isNotEmpty()) {
                     Box(
                         modifier = Modifier
-                            .size(24.dp)
-                            .clip(CircleShape)
-                            .background(AetherColors.SurfaceTertiary)
+                            .size(48.dp)
+                            .semantics {
+                                contentDescription = "Clear search"
+                                role = Role.Button
+                            }
                             .tactileClick { query = "" },
                         contentAlignment = Alignment.Center
                     ) {
-                        AetherIcon(
-                            imageVector = Icons.Rounded.Close,
-                            tint = AetherColors.LabelPrimary,
-                            modifier = Modifier.size(14.dp)
-                        )
+                        Box(
+                            modifier = Modifier
+                                .size(24.dp)
+                                .clip(CircleShape)
+                                .background(AetherColors.SurfaceTertiary),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            AetherIcon(
+                                imageVector = Icons.Rounded.Close,
+                                tint = AetherColors.LabelPrimary,
+                                modifier = Modifier.size(14.dp)
+                            )
+                        }
                     }
                 }
             }
@@ -168,9 +186,11 @@ internal fun MtzAppPickerSheet(
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(16.dp))
                         .background(AetherColors.SurfaceTertiary)
                         .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(16.dp))
+                        .semantics(mergeDescendants = true) { role = Role.Button }
                         .tactileClick {
                             haptics.tick()
                             onSelectPackage(cleanKey, cleanKey)
@@ -225,15 +245,18 @@ internal fun MtzAppPickerSheet(
                     }
                     else -> {
                         LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                            items(items = filtered, key = { it.packageName }) { app ->
+                            itemsIndexed(items = filtered, key = { _, app -> app.packageName }) { index, app ->
                                 val alreadyThemed = app.packageName in themedPackages
                                 val interactionSource = remember { MutableInteractionSource() }
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
+                                        .heightIn(min = 54.dp)
+                                        .semantics(mergeDescendants = true) { role = Role.Button }
                                         .clickable(
                                             interactionSource = interactionSource,
-                                            indication = ripple(color = AetherColors.LabelPrimary)
+                                            indication = ripple(color = AetherColors.LabelPrimary),
+                                            role = Role.Button
                                         ) {
                                             haptics.tick()
                                             onSelectPackage(app.packageName, app.label)
@@ -304,13 +327,9 @@ internal fun MtzAppPickerSheet(
                                         }
                                     }
                                 }
-                                Box(
-                                    modifier = Modifier
-                                        .fillMaxWidth()
-                                        .padding(horizontal = 14.dp)
-                                        .height(1.dp)
-                                        .background(AetherColors.SeamDivider)
-                                )
+                                if (index < filtered.lastIndex) {
+                                    HairlineDivider(startIndent = true)
+                                }
                             }
                         }
                     }

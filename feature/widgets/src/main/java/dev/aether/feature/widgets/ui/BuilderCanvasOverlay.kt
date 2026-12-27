@@ -31,6 +31,8 @@ import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
+import dev.aether.feature.widgets.engine.SystemSnapshot
+import dev.aether.feature.widgets.engine.TokenResolver
 import dev.aether.feature.widgets.schema.GroupLayer
 import dev.aether.feature.widgets.schema.ImageLayer
 import dev.aether.feature.widgets.schema.PathLayer
@@ -106,10 +108,15 @@ private data class TargetOverlayGeometry(
 @Composable
 internal fun BuilderCanvasOverlay(
     state: WidgetBuilderState,
+    stageSnapshot: SystemSnapshot? = null,
+    tokenResolver: TokenResolver? = null,
     modifier: Modifier = Modifier
 ) {
     val haptics = rememberAetherHaptics()
     val latestState by rememberUpdatedState(state)
+    val latestSnapshot by rememberUpdatedState(stageSnapshot)
+    val latestResolver by rememberUpdatedState(tokenResolver)
+    val lastTapHolder = remember { object { var px: Offset? = null } }
 
     var overlaySize by remember { mutableStateOf(IntSize.Zero) }
     var activeGuideX by remember { mutableStateOf<Float?>(null) }
@@ -132,9 +139,29 @@ internal fun BuilderCanvasOverlay(
                     fun toPx(vx: Float, vy: Float): Offset = Offset(vx * (pxW / vw), vy * (pxH / vh))
 
                     val downVirt = toVirt(down.position)
-                    val handleHitRadiusPx = 24.dp.toPx()
-                    val knobHitRadiusPx = 22.dp.toPx()
+                    val zoomComp = 1f / s.canvasZoom.coerceIn(0.5f, 1f)
+                    val handleHitRadiusPx = (24.dp.toPx() * zoomComp).coerceAtMost(48.dp.toPx())
+                    val knobHitRadiusPx = (22.dp.toPx() * zoomComp).coerceAtMost(44.dp.toPx())
                     val knobOffsetPx = 28.dp.toPx()
+                    val repeatTapTolPx = 10.dp.toPx()
+
+                    val snap = latestSnapshot
+                    val resolver = latestResolver
+                    val visCheck: ((String?) -> Boolean)? = if (snap != null && resolver != null) {
+                        { expr -> resolver.resolveVisibility(expr, snap, s.preset.globals, vw, vh) }
+                    } else null
+                    val colorCheck: ((String?) -> String?)? = if (snap != null && resolver != null) {
+                        { raw ->
+                            if (raw.isNullOrBlank() || (!raw.contains('$') && !raw.contains("{{"))) raw
+                            else resolver.resolveTemplate(raw, snap, s.preset.globals, vw, vh).trim()
+                        }
+                    } else null
+                    val textCheck: ((String) -> String)? = if (snap != null && resolver != null) {
+                        { raw -> resolver.resolveTemplate(raw, snap, s.preset.globals, vw, vh) }
+                    } else null
+                    val angleCheck: ((String?) -> Float)? = if (snap != null && resolver != null) {
+                        { expr -> resolver.resolveAngle(expr, snap, s.preset.globals, vw, vh) }
+                    } else null
 
                     val targetGeom = resolveTargetGeometry(s)
                     val target = targetGeom?.target ?: s.activeTransformTarget
@@ -196,11 +223,20 @@ internal fun BuilderCanvasOverlay(
                         false
                     }
 
-                    val hitLayerIdx: Int? = if (hitRotateKnob || hitCorner != null || hitActiveBody) {
-                        null
+                    val hitCandidates: List<Int> = if (hitRotateKnob || hitCorner != null) {
+                        emptyList()
                     } else {
-                        hitTestTopmostLayer(s, downVirt.x, downVirt.y)
+                        BuilderHitTest.hitTestCandidates(
+                            state = s,
+                            canvasX = downVirt.x,
+                            canvasY = downVirt.y,
+                            visibilityResolver = visCheck,
+                            colorResolver = colorCheck,
+                            textResolver = textCheck,
+                            angleResolver = angleCheck
+                        )
                     }
+                    val hitLayerIdx: Int? = hitCandidates.firstOrNull()
 
                     val touchSlop = viewConfiguration.touchSlop
                     var dragMode: ActiveDragMode? = null
@@ -220,6 +256,7 @@ internal fun BuilderCanvasOverlay(
                         s.preset.layers.forEachIndexed { idx, other ->
                             if (idx in excludeRoots) return@forEachIndexed
                             if (s.layerAlpha(other) <= 0.01f) return@forEachIndexed
+                            if (visCheck != null && !visCheck(other.visibleWhen)) return@forEachIndexed
                             if (s.isOuterFrameBorderLayer(other)) return@forEachIndexed
                             snapTargetsX += other.x
                             snapTargetsX += other.x + other.width * 0.5f
@@ -298,23 +335,33 @@ internal fun BuilderCanvasOverlay(
 
                             if (!change.pressed) {
                                 if (dragMode == null) {
-                                    // Tap selection (only when not in Multi mode or tapping empty canvas)
-                                    val currentSelPath = s.selectedPath
+                                    // Tap selection with smart tap-through & repeat-tap cycling
                                     if (isMultiActive) {
                                         if (!hitActiveBody && hitLayerIdx == null) {
                                             s.clearMultiSelect()
                                             s.selectLayer(null)
+                                            lastTapHolder.px = null
                                             haptics.tick()
                                         }
-                                    } else if (!hitActiveBody && !hitRotateKnob && hitCorner == null) {
-                                        val nextPath = hitLayerIdx?.let(::listOf)
-                                        if (nextPath != currentSelPath) {
-                                            s.selectPath(nextPath)
+                                    } else if (!hitRotateKnob && hitCorner == null) {
+                                        val prevTap = lastTapHolder.px
+                                        val sameSpot = prevTap != null &&
+                                            hypot(down.position.x - prevTap.x, down.position.y - prevTap.y) <= repeatTapTolPx
+                                        val currentRoot = s.selectedLayerIndex
+                                        val nextRoot = BuilderHitTest.pickNextTapTarget(
+                                            candidates = hitCandidates,
+                                            currentSelectedRoot = currentRoot,
+                                            sameSpotAsLastTap = sameSpot
+                                        )
+                                        lastTapHolder.px = if (nextRoot != null) down.position else null
+                                        if (nextRoot != currentRoot) {
+                                            s.selectPath(nextRoot?.let(::listOf))
                                             haptics.tick()
                                         }
                                     }
                                     change.consume()
                                 } else {
+                                    lastTapHolder.px = null
                                     change.consume()
                                 }
                                 break
@@ -903,41 +950,6 @@ private fun wrapDegrees(deg: Float): Float {
     if (norm > 180f) norm -= 360f
     if (norm <= -180f) norm += 360f
     return norm
-}
-
-private fun hitTestTopmostLayer(
-    state: WidgetBuilderState,
-    canvasX: Float,
-    canvasY: Float
-): Int? {
-    val layers = state.preset.layers
-    for (idx in layers.lastIndex downTo 0) {
-        val layer = layers[idx]
-        if (state.layerAlpha(layer) <= 0.01f) continue
-        if (layer.locked) continue
-        if (state.isOuterFrameBorderLayer(layer) && state.selectedLayerIndex != idx) continue
-        val pad = if (layer is ShapeLayer && layer.shape.equals("line", ignoreCase = true)) 8f else 4f
-        val rawRot = layer.overlayRotationString()?.trim()
-        val rotDeg = rawRot?.toFloatOrNull() ?: 0f
-        val (pivRX, pivRY) = layer.overlayPivotCoords()
-        val local = if (abs(rotDeg) > 0.01f) {
-            rotatePoint(
-                canvasX,
-                canvasY,
-                layer.x + layer.width * pivRX,
-                layer.y + layer.height * pivRY,
-                -rotDeg
-            )
-        } else {
-            Offset(canvasX, canvasY)
-        }
-        val hit = local.x >= layer.x - pad &&
-            local.x <= layer.x + layer.width + pad &&
-            local.y >= layer.y - pad &&
-            local.y <= layer.y + layer.height + pad
-        if (hit) return idx
-    }
-    return null
 }
 
 private fun findBestBoxSnap(

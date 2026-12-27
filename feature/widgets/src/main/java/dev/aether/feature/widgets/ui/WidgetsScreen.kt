@@ -15,8 +15,12 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
+import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.infiniteRepeatable
+import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -36,6 +40,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.aspectRatio
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.statusBarsPadding
@@ -55,7 +60,6 @@ import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Tune
-import androidx.compose.material3.Icon
 import androidx.compose.material3.ripple
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.text.input.ImeAction
@@ -79,12 +83,17 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
+import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.CompactFrostedTopBar
 import dev.aether.core.designsystem.components.ConfirmBatchDeleteSheet
 import dev.aether.core.designsystem.components.HairlineDivider
@@ -102,6 +111,7 @@ import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
+import dev.aether.core.designsystem.theme.rememberReducedMotion
 import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.core.designsystem.theme.tactileCombinedClick
 import dev.aether.feature.widgets.data.PinWidgetResult
@@ -429,7 +439,7 @@ fun WidgetsScreen(
                     LargeHeaderTitle(
                         title = "Widgets",
                         collapseProgress = { collapseProgress },
-                        modifier = Modifier.padding(horizontal = 0.dp)
+                        horizontalPadding = 0.dp
                     )
                 }
             }
@@ -454,7 +464,7 @@ fun WidgetsScreen(
                             BasicText(
                                 text = if (hasNotifWidgets) "Notification Access Needed" else "Now Playing Access Needed",
                                 style = AetherTypography.Caption.copy(
-                                    color = Color.White,
+                                    color = AetherColors.LabelPrimary,
                                     fontWeight = FontWeight.SemiBold
                                 )
                             )
@@ -502,32 +512,39 @@ fun WidgetsScreen(
                             verticalArrangement = Arrangement.spacedBy(2.dp)
                         ) {
                             BasicText(
-                                text = "Replacing ${replaceSlot.label} Widget",
+                                text = "Choose ${replaceSlot.label} Widget",
                                 style = AetherTypography.Caption.copy(
                                     color = AetherColors.Accent,
                                     fontWeight = FontWeight.Bold
                                 )
                             )
                             BasicText(
-                                text = "Tap any widget below to place it right there",
+                                text = "Tap any widget below to place it on your home screen",
                                 style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
                             )
                         }
                         Box(
                             modifier = Modifier
-                                .clip(CircleShape)
-                                .background(AetherColors.SurfaceSecondary)
-                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                                .tactileClick(onClick = onClearReplaceTarget)
-                                .padding(horizontal = 12.dp, vertical = 6.dp)
+                                .heightIn(min = 48.dp)
+                                .semantics(mergeDescendants = true) { role = Role.Button }
+                                .tactileClick(onClick = onClearReplaceTarget),
+                            contentAlignment = Alignment.Center
                         ) {
-                            BasicText(
-                                text = "Cancel",
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontWeight = FontWeight.SemiBold
+                            Box(
+                                modifier = Modifier
+                                    .clip(CircleShape)
+                                    .background(AetherColors.SurfaceSecondary)
+                                    .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                            ) {
+                                BasicText(
+                                    text = "Cancel",
+                                    style = AetherTypography.Caption.copy(
+                                        color = AetherColors.LabelPrimary,
+                                        fontWeight = FontWeight.SemiBold
+                                    )
                                 )
-                            )
+                            }
                         }
                     }
                 }
@@ -700,7 +717,11 @@ fun WidgetsScreen(
                 collapseProgress = { collapseProgress },
                 modifier = Modifier.align(Alignment.TopCenter)
             ) {
-                HeaderIconButton(icon = Icons.Rounded.Tune, onClick = { showEngineSheet = true })
+                HeaderIconButton(
+                    icon = Icons.Rounded.Tune,
+                    contentDescription = "Widget settings",
+                    onClick = { showEngineSheet = true }
+                )
             }
         }
 
@@ -782,15 +803,18 @@ fun WidgetsScreen(
         )
 
         val menuTarget = groupMenuTarget
-        var lastMenuTitle by remember { mutableStateOf("") }
-        menuTarget?.first?.let { lastMenuTitle = it }
+        var lastMenuTarget by remember { mutableStateOf<Pair<String, List<WidgetBundleRecord>>?>(null) }
+        if (menuTarget != null) {
+            lastMenuTarget = menuTarget
+        }
+        val displayMenuTarget = menuTarget ?: lastMenuTarget
         IosModalSheet(
             visible = menuTarget != null,
-            title = lastMenuTitle,
+            title = displayMenuTarget?.first.orEmpty(),
             onDismiss = { groupMenuTarget = null }
         ) {
-            if (menuTarget != null) {
-                val (gName, gItems) = menuTarget
+            if (displayMenuTarget != null) {
+                val (gName, gItems) = displayMenuTarget
                 val countLabel = if (gItems.size == 1) "1 widget" else "${gItems.size} widgets"
                 BasicText(
                     text = countLabel,
@@ -840,18 +864,23 @@ fun WidgetsScreen(
         }
 
         val activeRenameGroup = renameGroupTarget
+        var lastRenameGroup by remember { mutableStateOf<String?>(null) }
+        if (activeRenameGroup != null) {
+            lastRenameGroup = activeRenameGroup
+        }
+        val displayRenameGroup = activeRenameGroup ?: lastRenameGroup
         IosModalSheet(
             visible = activeRenameGroup != null,
             title = "Rename Group",
             onDismiss = { renameGroupTarget = null }
         ) {
-            if (activeRenameGroup != null) {
+            if (displayRenameGroup != null) {
                 val submitRename: () -> Unit = {
                     val trimmed = renameGroupDraft.trim()
                     if (trimmed.isNotEmpty()) {
                         renameGroupTarget = null
                         scope.launch {
-                            val res = repository.renameWidgetGroup(activeRenameGroup, trimmed)
+                            val res = repository.renameWidgetGroup(displayRenameGroup, trimmed)
                             res.onSuccess {
                                 onBanner("Renamed group to '$trimmed'", AetherBannerTone.SUCCESS)
                             }.onFailure { err ->
@@ -1044,6 +1073,23 @@ private fun WidgetLivePreviewCard(
     }
 
     val shape = RoundedCornerShape(26.dp)
+    val reducedMotion = rememberReducedMotion()
+    val pulseTransition = rememberInfiniteTransition(label = "widgetCardPlaceholder")
+    val placeholderAlpha by pulseTransition.animateFloat(
+        initialValue = 0.35f,
+        targetValue = 0.72f,
+        animationSpec = infiniteRepeatable(
+            animation = tween(durationMillis = 850),
+            repeatMode = RepeatMode.Reverse
+        ),
+        label = "widgetCardPlaceholderAlpha"
+    )
+    val isPinned = pinnedCount > 0
+    val subtitle = when {
+        pinnedCount > 1 -> "${recommendedSlot.label} · Pinned ×$pinnedCount"
+        pinnedCount == 1 -> "${recommendedSlot.label} · Pinned"
+        else -> recommendedSlot.label
+    }
 
     Box(
         modifier = modifier
@@ -1055,6 +1101,7 @@ private fun WidgetLivePreviewCard(
                 color = if (isSelected) AetherColors.Accent else AetherColors.Hairline,
                 shape = shape
             )
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick)
     ) {
         Column(
@@ -1081,14 +1128,14 @@ private fun WidgetLivePreviewCard(
                             .fillMaxSize()
                             .graphicsLayer { alpha = imageAlpha }
                     )
+                } else {
+                    Box(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .graphicsLayer { alpha = if (reducedMotion) 0.45f else placeholderAlpha }
+                            .background(AetherColors.SurfaceSecondary)
+                    )
                 }
-            }
-
-            val isPinned = pinnedCount > 0
-            val subtitle = when {
-                pinnedCount > 1 -> "${recommendedSlot.label} · Pinned ×$pinnedCount"
-                pinnedCount == 1 -> "${recommendedSlot.label} · Pinned"
-                else -> recommendedSlot.label
             }
 
             Row(
@@ -1117,7 +1164,8 @@ private fun WidgetLivePreviewCard(
                                 AetherColors.LabelPrimary.copy(alpha = 0.72f)
                             } else {
                                 AetherColors.LabelSecondary
-                            }
+                            },
+                            fontFeatureSettings = "tnum"
                         )
                     )
                 }
@@ -1151,33 +1199,41 @@ private fun WidgetLivePreviewCard(
 
                     Box(
                         modifier = Modifier
-                            .clip(pinShape)
-                            .background(pinBg)
-                            .then(
-                                if (!useSolidAccent && !isPinning) {
-                                    Modifier.border(0.5.dp, AetherColors.Hairline, pinShape)
-                                } else {
-                                    Modifier
-                                }
-                            )
+                            .heightIn(min = 48.dp)
+                            .semantics(mergeDescendants = true) { role = Role.Button }
                             .clickable(
                                 interactionSource = pinInteraction,
-                                indication = ripple(
-                                    color = if (useSolidAccent) AetherColors.OnAccent else AetherColors.LabelPrimary
-                                ),
+                                indication = null,
                                 enabled = !isPinning,
+                                role = Role.Button,
                                 onClick = { onPin(recommendedSlot) }
-                            )
-                            .padding(horizontal = 16.dp, vertical = 8.dp),
+                            ),
                         contentAlignment = Alignment.Center
                     ) {
-                        BasicText(
-                            text = pinLabel,
-                            style = AetherTypography.Caption.copy(
-                                fontWeight = FontWeight.Bold,
-                                color = pinContentColor
+                        Box(
+                            modifier = Modifier
+                                .clip(pinShape)
+                                .background(pinBg)
+                                .then(
+                                    if (!useSolidAccent && !isPinning) {
+                                        Modifier.border(0.5.dp, AetherColors.Hairline, pinShape)
+                                    } else {
+                                        Modifier
+                                    }
+                                )
+                                .padding(horizontal = 16.dp, vertical = 8.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = pinLabel,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
+                                style = AetherTypography.Caption.copy(
+                                    fontWeight = FontWeight.Bold,
+                                    color = pinContentColor
+                                )
                             )
-                        )
+                        }
                     }
                 }
             }
@@ -1242,13 +1298,14 @@ private fun WidgetGroupHeaderRow(
                 color = if (selectionMode && allSelected) AetherColors.Accent.copy(alpha = 0.55f) else AetherColors.Hairline,
                 shape = RoundedCornerShape(22.dp)
             )
+            .semantics(mergeDescendants = true) { role = Role.Button }
             .tactileCombinedClick(
                 onClick = onToggleExpand,
                 onLongClick = onLongPressHeader
             )
-            .padding(start = 16.dp, end = 10.dp, top = 12.dp, bottom = 12.dp),
+            .padding(start = 16.dp, end = 6.dp, top = 8.dp, bottom = 8.dp),
         verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(8.dp)
+        horizontalArrangement = Arrangement.spacedBy(4.dp)
     ) {
         Column(
             modifier = Modifier.weight(1f),
@@ -1276,37 +1333,47 @@ private fun WidgetGroupHeaderRow(
         if (selectionMode) {
             Box(
                 modifier = Modifier
-                    .clip(CircleShape)
-                    .background(
-                        if (allSelected) AetherColors.Accent else AetherColors.SurfaceElevated
-                    )
-                    .border(
-                        width = 0.5.dp,
-                        color = if (allSelected) AetherColors.Accent else AetherColors.Hairline,
-                        shape = CircleShape
-                    )
-                    .tactileClick(onClick = onToggleSelectGroup)
-                    .padding(horizontal = 12.dp, vertical = 6.dp)
+                    .heightIn(min = 48.dp)
+                    .semantics(mergeDescendants = true) { role = Role.Button }
+                    .tactileClick(onClick = onToggleSelectGroup),
+                contentAlignment = Alignment.Center
             ) {
-                BasicText(
-                    text = if (allSelected) "Clear" else "Select All",
-                    style = AetherTypography.Caption.copy(
-                        color = if (allSelected) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                        fontWeight = FontWeight.SemiBold
+                Box(
+                    modifier = Modifier
+                        .clip(CircleShape)
+                        .background(
+                            if (allSelected) AetherColors.Accent else AetherColors.SurfaceElevated
+                        )
+                        .border(
+                            width = 0.5.dp,
+                            color = if (allSelected) AetherColors.Accent else AetherColors.Hairline,
+                            shape = CircleShape
+                        )
+                        .padding(horizontal = 12.dp, vertical = 6.dp)
+                ) {
+                    BasicText(
+                        text = if (allSelected) "Clear" else "Select All",
+                        style = AetherTypography.Caption.copy(
+                            color = if (allSelected) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                            fontWeight = FontWeight.SemiBold
+                        )
                     )
-                )
+                }
             }
         } else {
             Box(
                 modifier = Modifier
-                    .size(34.dp)
-                    .clip(CircleShape)
+                    .size(48.dp)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Group options"
+                    }
                     .tactileClick(onClick = onOpenGroupMenu),
                 contentAlignment = Alignment.Center
             ) {
-                Icon(
+                AetherIcon(
                     imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = "Group options",
+                    contentDescription = null,
                     tint = AetherColors.LabelSecondary,
                     modifier = Modifier.size(20.dp)
                 )
@@ -1317,7 +1384,7 @@ private fun WidgetGroupHeaderRow(
             modifier = Modifier.size(30.dp),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
+            AetherIcon(
                 imageVector = Icons.Rounded.KeyboardArrowDown,
                 contentDescription = if (isExpanded) "Collapse group" else "Expand group",
                 tint = AetherColors.LabelSecondary,

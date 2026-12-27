@@ -273,6 +273,7 @@ internal fun BuilderEditTab(
     onPickImage: () -> Unit,
     onPickShapeImage: () -> Unit = {},
     onPickFont: () -> Unit = {},
+    onSplitText: () -> Boolean = { state.splitSelectedTextIntoGroup() },
     weatherCity: String = "",
     calendarGranted: Boolean = false,
     onSetWeatherCity: (String) -> Unit = {},
@@ -388,6 +389,7 @@ internal fun BuilderEditTab(
                 isParentScrolling = isParentScrolling,
                 onOpenTokenPicker = { showTokenSheet = true },
                 onPickFont = onPickFont,
+                onSplitText = onSplitText,
                 onUseZonesForWholeWidget = onUseZonesForWholeWidget,
                 onBanner = onBanner
             )
@@ -1244,6 +1246,7 @@ private fun TextEditSection(
     isParentScrolling: Boolean,
     onOpenTokenPicker: () -> Unit,
     onPickFont: () -> Unit,
+    onSplitText: () -> Boolean,
     onUseZonesForWholeWidget: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
@@ -1264,7 +1267,7 @@ private fun TextEditSection(
                             .background(AetherColors.SurfaceTertiary)
                             .border(0.5.dp, AetherColors.Hairline, CircleShape)
                             .tactileClick(pressedScale = 0.94f) {
-                                if (state.splitSelectedTextIntoGroup()) {
+                                if (onSplitText()) {
                                     haptics.confirm()
                                     onBanner("Split into editable group", AetherBannerTone.SUCCESS)
                                 } else {
@@ -3302,7 +3305,7 @@ private fun BuilderSwatchDot(
             .clip(CircleShape)
             .border(
                 width = if (selected) 2.dp else 1.dp,
-                color = if (selected) AetherColors.Accent else Color(0x30FFFFFF),
+                color = if (selected) AetherColors.Accent else AetherColors.Outline,
                 shape = CircleShape
             )
             .padding(3.dp)

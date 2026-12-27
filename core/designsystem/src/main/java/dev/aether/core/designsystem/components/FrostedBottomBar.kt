@@ -37,7 +37,12 @@ import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -75,8 +80,8 @@ fun FrostedBottomBar(
                 .widthIn(min = 248.dp, max = 324.dp)
                 .height(64.dp),
             shape = RoundedCornerShape(32.dp),
-            color = Color(0xF5151519),
-            border = BorderStroke(1.dp, Color(0x20F4F3EF)),
+            color = AetherColors.FloatingChrome,
+            border = BorderStroke(1.dp, AetherColors.FloatingBorder),
             shadowElevation = 14.dp
         ) {
             BoxWithConstraints(
@@ -131,6 +136,10 @@ fun FrostedBottomBar(
                                 .weight(1f)
                                 .fillMaxHeight()
                                 .clip(RoundedCornerShape(26.dp))
+                                .semantics(mergeDescendants = true) {
+                                    role = Role.Tab
+                                    this.selected = selected
+                                }
                                 .clickable(
                                     interactionSource = interactionSource,
                                     indication = null
@@ -155,6 +164,8 @@ fun FrostedBottomBar(
                             )
                             BasicText(
                                 text = item.label,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis,
                                 style = AetherTypography.TabLabel.copy(
                                     color = tint,
                                     fontWeight = FontWeight.SemiBold
@@ -210,13 +221,14 @@ private fun ExpressiveDetachedFab(
         shape = shape,
         color = AetherColors.Accent,
         contentColor = AetherColors.OnAccent,
-        border = BorderStroke(1.dp, Color(0x33FFFFFF)),
+        border = BorderStroke(1.dp, AetherColors.FabBorder),
         shadowElevation = 14.dp
     ) {
         Box(
             modifier = Modifier
                 .fillMaxSize()
                 .clip(shape)
+                .semantics { role = Role.Button }
                 .clickable(
                     interactionSource = interactionSource,
                     indication = ripple(color = AetherColors.OnAccent),
