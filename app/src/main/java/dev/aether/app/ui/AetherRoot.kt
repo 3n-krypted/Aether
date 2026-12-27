@@ -4,16 +4,19 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
+import androidx.compose.animation.core.FastOutSlowInEasing
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.animation.scaleIn
-import androidx.compose.animation.scaleOut
 import androidx.compose.animation.slideInHorizontally
 import androidx.compose.animation.slideOutHorizontally
 import androidx.compose.animation.togetherWith
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Layers
@@ -36,6 +39,7 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
@@ -107,12 +111,13 @@ private fun Modifier.predictiveBackLayer(progress: Float, swipeEdge: Int): Modif
     graphicsLayer {
         val p = progress.coerceIn(0f, 1f)
         if (p > 0f) {
-            val scale = 1f - 0.08f * p
-            scaleX = scale
-            scaleY = scale
-            translationX = (if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f) *
-                size.width * 0.06f * p
-            alpha = 1f - 0.12f * p
+            val dir = if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
+            translationX = dir * size.width * p
+            val cornerDp = (16f * (p * 5f).coerceAtMost(1f)).dp
+            shape = RoundedCornerShape(cornerDp)
+            clip = true
+            shadowElevation = (20f * (1f - p * 0.4f)).dp.toPx()
+            alpha = 1f
         }
     }
 
@@ -256,13 +261,23 @@ fun AetherRoot(
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(previewWallpaper, studioWidget, mtzStudioTarget) {
-        if (previewWallpaper != null || studioWidget != null || mtzStudioTarget != null) {
+    LaunchedEffect(previewWallpaper) {
+        if (previewWallpaper != null) {
             isSelectionModeActive = false
+            previewBackProgress.snapTo(0f)
         }
-        if (previewWallpaper == null) previewBackProgress.snapTo(0f)
-        if (studioWidget == null) widgetBackProgress.snapTo(0f)
-        if (mtzStudioTarget == null) mtzBackProgress.snapTo(0f)
+    }
+    LaunchedEffect(studioWidget) {
+        if (studioWidget != null) {
+            isSelectionModeActive = false
+            widgetBackProgress.snapTo(0f)
+        }
+    }
+    LaunchedEffect(mtzStudioTarget) {
+        if (mtzStudioTarget != null) {
+            isSelectionModeActive = false
+            mtzBackProgress.snapTo(0f)
+        }
     }
     LaunchedEffect(wallpaperConfig.activeWallpaperId, studioWidget) {
         isAetherWallpaperLive = container.wallpapers.isSystemAetherWallpaperActive()
@@ -341,7 +356,19 @@ fun AetherRoot(
     val tabs = remember { AetherTab.entries }
     val navItems = remember { tabs.map { AetherNavItem(it.label, it.icon, it.selectedIcon) } }
     val hasOpenOverlay = previewWallpaper != null || studioWidget != null || mtzStudioTarget != null
-    val showNavChrome = !isSelectionModeActive && !hasOpenOverlay
+    val showNavChrome = !isSelectionModeActive
+    val activeBackProgress = when {
+        previewWallpaper != null -> previewBackProgress.value
+        studioWidget != null -> widgetBackProgress.value
+        mtzStudioTarget != null -> mtzBackProgress.value
+        else -> 0f
+    }.coerceIn(0f, 1f)
+    val activeBackEdge = when {
+        previewWallpaper != null -> previewBackEdge
+        studioWidget != null -> widgetBackEdge
+        mtzStudioTarget != null -> mtzBackEdge
+        else -> BackEventCompat.EDGE_LEFT
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         AetherNavigationScaffold(
@@ -352,11 +379,11 @@ fun AetherRoot(
                 selectedTabIndex = it
             },
             showChrome = showNavChrome,
-            fabIcon = if (tabs[selectedTabIndex] == AetherTab.Widgets) null else Icons.Rounded.Add,
+            fabIcon = Icons.Rounded.Add,
             fabContentDescription = when (tabs[selectedTabIndex]) {
                 AetherTab.Wallpapers -> "Import wallpaper"
                 AetherTab.Widgets -> "Add widget"
-                AetherTab.Themes -> "Import theme"
+                AetherTab.Themes -> "Add theme"
             },
             onFabClick = {
                 if (!hasOpenOverlay && !isSelectionModeActive) {
@@ -369,7 +396,18 @@ fun AetherRoot(
             },
             modifier = Modifier
                 .fillMaxSize()
-                .graphicsLayer { alpha = if (revealSystemWallpaper) 0f else 1f }
+                .graphicsLayer {
+                    alpha = if (revealSystemWallpaper) 0f else 1f
+                    if (!reducedMotion && hasOpenOverlay && activeBackProgress > 0f) {
+                        if (activeBackEdge == BackEventCompat.EDGE_LEFT) {
+                            translationX = -size.width * 0.16f * (1f - activeBackProgress)
+                        } else {
+                            val s = 0.985f + 0.015f * activeBackProgress
+                            scaleX = s
+                            scaleY = s
+                        }
+                    }
+                }
         ) { navPadding ->
             val bottomPadding = navPadding.calculateBottomPadding()
             AnimatedContent(
@@ -456,17 +494,29 @@ fun AetherRoot(
             }
         }
 
+        if (!revealSystemWallpaper && hasOpenOverlay && activeBackProgress > 0f && activeBackProgress < 1f) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black.copy(alpha = 0.36f * (1f - activeBackProgress)))
+            )
+        }
+
         AnimatedVisibility(
             visible = previewWallpaper != null,
             modifier = Modifier.pointerInput(Unit) {},
-            enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.standardSpring()) + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = AetherMotion.standardSpring()
-            ),
-            exit = if (reducedMotion) fadeOut() else fadeOut(AetherMotion.standardSpring()) + scaleOut(
-                targetScale = 0.96f,
-                animationSpec = AetherMotion.standardSpring()
-            )
+            enter = if (reducedMotion) {
+                fadeIn()
+            } else {
+                slideInHorizontally(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)) { it }
+            },
+            exit = if (reducedMotion) {
+                fadeOut()
+            } else if (previewBackProgress.value >= 0.99f) {
+                ExitTransition.None
+            } else {
+                slideOutHorizontally(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) { it }
+            }
         ) {
             lastPreviewWallpaper?.let { item ->
                 // Placed before the overlay composable so inner sub-panel BackHandlers sit above it in OnBackPressedDispatcher.
@@ -477,10 +527,15 @@ fun AetherRoot(
                         progress.collect { backEvent ->
                             previewBackEdge = backEvent.swipeEdge
                             if (!reducedMotion) {
-                                previewBackProgress.snapTo(backEvent.progress.coerceIn(0f, 1f))
+                                previewBackProgress.snapTo((backEvent.progress * 0.85f).coerceIn(0f, 0.85f))
                             }
                         }
-                        previewBackProgress.snapTo(0f)
+                        if (!reducedMotion && previewBackProgress.value > 0f) {
+                            previewBackProgress.animateTo(
+                                targetValue = 1f,
+                                animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                            )
+                        }
                         previewWallpaper = null
                     } catch (ce: CancellationException) {
                         scope.launch {
@@ -512,14 +567,18 @@ fun AetherRoot(
         AnimatedVisibility(
             visible = studioWidget != null,
             modifier = Modifier.pointerInput(Unit) {},
-            enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.standardSpring()) + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = AetherMotion.standardSpring()
-            ),
-            exit = if (reducedMotion) fadeOut() else fadeOut(AetherMotion.standardSpring()) + scaleOut(
-                targetScale = 0.96f,
-                animationSpec = AetherMotion.standardSpring()
-            )
+            enter = if (reducedMotion) {
+                fadeIn()
+            } else {
+                slideInHorizontally(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)) { it }
+            },
+            exit = if (reducedMotion) {
+                fadeOut()
+            } else if (widgetBackProgress.value >= 0.99f) {
+                ExitTransition.None
+            } else {
+                slideOutHorizontally(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) { it }
+            }
         ) {
             lastStudioWidget?.let { bundle ->
                 val appContext = LocalContext.current.applicationContext
@@ -530,8 +589,8 @@ fun AetherRoot(
                         progress.collect { backEvent ->
                             widgetBackEdge = backEvent.swipeEdge
                             if (!reducedMotion) {
-                                val factor = if (studioDirty) 0.35f else 1f
-                                widgetBackProgress.snapTo((backEvent.progress * factor).coerceIn(0f, 1f))
+                                val factor = if (studioDirty) 0.22f else 0.85f
+                                widgetBackProgress.snapTo((backEvent.progress * factor).coerceIn(0f, factor))
                             }
                         }
                         if (studioDirty) {
@@ -544,7 +603,12 @@ fun AetherRoot(
                             }
                             pendingOverlayClose = PendingOverlayClose.WidgetStudio
                         } else {
-                            widgetBackProgress.snapTo(0f)
+                            if (!reducedMotion && widgetBackProgress.value > 0f) {
+                                widgetBackProgress.animateTo(
+                                    targetValue = 1f,
+                                    animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                                )
+                            }
                             revealSystemWallpaper = false
                             onRevealSystemWallpaperChange(false)
                             studioWidget = null
@@ -611,14 +675,18 @@ fun AetherRoot(
         AnimatedVisibility(
             visible = mtzStudioTarget != null,
             modifier = Modifier.pointerInput(Unit) {},
-            enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.standardSpring()) + scaleIn(
-                initialScale = 0.96f,
-                animationSpec = AetherMotion.standardSpring()
-            ),
-            exit = if (reducedMotion) fadeOut() else fadeOut(AetherMotion.standardSpring()) + scaleOut(
-                targetScale = 0.96f,
-                animationSpec = AetherMotion.standardSpring()
-            )
+            enter = if (reducedMotion) {
+                fadeIn()
+            } else {
+                slideInHorizontally(animationSpec = tween(durationMillis = 240, easing = FastOutSlowInEasing)) { it }
+            },
+            exit = if (reducedMotion) {
+                fadeOut()
+            } else if (mtzBackProgress.value >= 0.99f) {
+                ExitTransition.None
+            } else {
+                slideOutHorizontally(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) { it }
+            }
         ) {
             lastMtzStudioTarget?.let { target ->
                 val studioBundles by container.widgets.bundles.collectAsStateWithLifecycle(
@@ -638,8 +706,8 @@ fun AetherRoot(
                         progress.collect { backEvent ->
                             mtzBackEdge = backEvent.swipeEdge
                             if (!reducedMotion && !studioBusy) {
-                                val factor = if (studioDirty) 0.35f else 1f
-                                mtzBackProgress.snapTo((backEvent.progress * factor).coerceIn(0f, 1f))
+                                val factor = if (studioDirty) 0.22f else 0.85f
+                                mtzBackProgress.snapTo((backEvent.progress * factor).coerceIn(0f, factor))
                             }
                         }
                         when {
@@ -658,7 +726,12 @@ fun AetherRoot(
                                 pendingOverlayClose = PendingOverlayClose.MtzStudio
                             }
                             else -> {
-                                mtzBackProgress.snapTo(0f)
+                                if (!reducedMotion && mtzBackProgress.value > 0f) {
+                                    mtzBackProgress.animateTo(
+                                        targetValue = 1f,
+                                        animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
+                                    )
+                                }
                                 mtzStudioTarget = null
                             }
                         }

@@ -44,8 +44,6 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Brush
-import androidx.compose.material.icons.rounded.CloudDownload
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
@@ -158,6 +156,7 @@ fun ThemesScreen(
     var activeApplyingId by remember { mutableStateOf<String?>(null) }
     var isGuardToggling by remember { mutableStateOf(false) }
     var showConsoleSheet by remember { mutableStateOf(false) }
+    var showAddThemeSheet by remember { mutableStateOf(false) }
     var showMtzPickerSheet by remember { mutableStateOf(false) }
     var showStoreThemesSheet by remember { mutableStateOf(false) }
     var isScanningStore by remember { mutableStateOf(false) }
@@ -217,8 +216,9 @@ fun ThemesScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(themes.size) {
-        if (themes.any { it.previewPaths.isEmpty() }) {
+        if (themes.isNotEmpty()) {
             repository.backfillMissingPreviews()
+            ThemePreviewBitmapCache.invalidateAll()
         }
     }
 
@@ -284,7 +284,7 @@ fun ThemesScreen(
 
     LaunchedEffect(importEvents) {
         importEvents?.collect {
-            launchImport()
+            showAddThemeSheet = true
         }
     }
 
@@ -374,16 +374,6 @@ fun ThemesScreen(
                         ) {
                             ShizukuStatusPill(tone = shizukuTone, onClick = onShizukuClick)
                         }
-                        AetherTopBarIconButton(
-                            icon = Icons.Rounded.CloudDownload,
-                            contentDescription = "Extract store theme",
-                            onClick = openStoreThemes
-                        )
-                        AetherTopBarIconButton(
-                            icon = Icons.Rounded.Brush,
-                            contentDescription = "New icon pack in MTZ Studio",
-                            onClick = { onOpenMtzStudio(null) }
-                        )
                         AetherTopBarIconButton(
                             icon = Icons.Rounded.Tune,
                             contentDescription = "Guard and staging settings",
@@ -481,7 +471,7 @@ fun ThemesScreen(
                             icon = Icons.Rounded.Layers,
                             title = "No themes",
                             subtitle = "Import .mtz themes or build a custom icon pack in MTZ Studio.",
-                            onAction = launchImport
+                            onAction = { showAddThemeSheet = true }
                         )
                     }
                 }
@@ -722,6 +712,24 @@ fun ThemesScreen(
             onOpenSystemPicker = { mtzPicker.launch(arrayOf("*/*")) },
             onError = { msg -> onBanner(msg, AetherBannerTone.ERROR) },
             onDismiss = { showMtzPickerSheet = false }
+        )
+
+        AddThemeActionSheet(
+            visible = showAddThemeSheet,
+            shizukuConnected = shizukuTone == ShizukuPillTone.Connected,
+            onCreateNew = {
+                showAddThemeSheet = false
+                onOpenMtzStudio(null)
+            },
+            onImportFile = {
+                showAddThemeSheet = false
+                launchImport()
+            },
+            onExtractStore = {
+                showAddThemeSheet = false
+                openStoreThemes()
+            },
+            onDismiss = { showAddThemeSheet = false }
         )
     }
 }

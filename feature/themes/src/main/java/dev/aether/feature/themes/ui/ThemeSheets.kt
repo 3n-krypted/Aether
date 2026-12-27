@@ -753,3 +753,42 @@ fun StoreThemesSheet(
         }
     }
 }
+
+@Composable
+fun AddThemeActionSheet(
+    visible: Boolean,
+    shizukuConnected: Boolean,
+    onCreateNew: () -> Unit,
+    onImportFile: () -> Unit,
+    onExtractStore: () -> Unit,
+    onDismiss: () -> Unit
+) {
+    AetherModalSheet(
+        visible = visible,
+        title = "Add theme",
+        onDismiss = onDismiss
+    ) {
+        AetherSection {
+            AetherActionRow(
+                label = "Create icon pack",
+                labelColor = AetherColors.Accent,
+                trailingText = "MTZ Studio",
+                showChevron = true,
+                onClick = onCreateNew
+            )
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = "Import .mtz file",
+                showChevron = true,
+                onClick = onImportFile
+            )
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = "Extract from Theme Store",
+                trailingText = if (shizukuConnected) null else "Shizuku",
+                showChevron = true,
+                onClick = onExtractStore
+            )
+        }
+    }
+}

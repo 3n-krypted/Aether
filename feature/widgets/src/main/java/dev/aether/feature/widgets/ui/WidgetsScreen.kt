@@ -56,7 +56,6 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
@@ -142,13 +141,59 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
+private enum class WidgetPreviewStage { NONE, DARK, LIGHT }
+
+private data class CachedWidgetPreview(
+    val bitmap: Bitmap,
+    val stage: WidgetPreviewStage
+)
+
 private object WidgetCardPreviewCache {
-    private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
-        override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
+    private val cache = object : LruCache<String, CachedWidgetPreview>(16 * 1024) {
+        override fun sizeOf(key: String, value: CachedWidgetPreview): Int =
+            (value.bitmap.byteCount / 1024).coerceAtLeast(1)
     }
 
-    fun get(key: String): Bitmap? = cache.get(key)?.takeUnless { it.isRecycled }
-    fun put(key: String, bmp: Bitmap) { cache.put(key, bmp) }
+    fun get(key: String): CachedWidgetPreview? = cache.get(key)?.takeUnless { it.bitmap.isRecycled }
+    fun put(key: String, entry: CachedWidgetPreview) { cache.put(key, entry) }
+}
+
+private fun detectWidgetPreviewStage(bmp: Bitmap): WidgetPreviewStage {
+    val w = bmp.width
+    val h = bmp.height
+    if (w < 4 || h < 4 || bmp.isRecycled) return WidgetPreviewStage.NONE
+
+    var totalSamples = 0
+    var transparentSamples = 0
+    var lumSum = 0.0
+    var opaqueCount = 0
+    val stepX = (w / 16).coerceAtLeast(1)
+    val stepY = (h / 16).coerceAtLeast(1)
+    var y = 0
+    while (y < h) {
+        var x = 0
+        while (x < w) {
+            val px = bmp.getPixel(x, y)
+            val a = android.graphics.Color.alpha(px)
+            totalSamples++
+            if (a < 32) {
+                transparentSamples++
+            } else if (a >= 128) {
+                val r = android.graphics.Color.red(px)
+                val g = android.graphics.Color.green(px)
+                val b = android.graphics.Color.blue(px)
+                lumSum += (0.2126 * r + 0.7152 * g + 0.0722 * b) / 255.0
+                opaqueCount++
+            }
+            x += stepX
+        }
+        y += stepY
+    }
+    if (totalSamples == 0 || opaqueCount == 0) return WidgetPreviewStage.NONE
+    // Only stage genuinely transparent/floating widgets (e.g. Minimal Clock ~85% clear),
+    // never opaque rounded-corner cards whose 4 corner cutouts are transparent (~5-12%).
+    if (transparentSamples.toFloat() / totalSamples < 0.40f) return WidgetPreviewStage.NONE
+    return if ((lumSum / opaqueCount) >= 0.52) WidgetPreviewStage.DARK else WidgetPreviewStage.LIGHT
 }
 
 @OptIn(ExperimentalMaterial3Api::class)
@@ -454,11 +499,6 @@ fun WidgetsScreen(
                         scrollBehavior = scrollBehavior
                     ) {
                         AetherTopBarIconButton(
-                            icon = Icons.Rounded.Add,
-                            contentDescription = "Add widget",
-                            onClick = { showAddActionSheet = true }
-                        )
-                        AetherTopBarIconButton(
                             icon = Icons.Rounded.Tune,
                             contentDescription = "Widget settings",
                             onClick = { showEngineSheet = true }
@@ -482,7 +522,7 @@ fun WidgetsScreen(
                 start = windowMargin,
                 end = windowMargin,
                 top = 8.dp,
-                bottom = bottomContentPadding + if (selectionMode) 104.dp else 28.dp
+                bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
             ),
             verticalArrangement = Arrangement.spacedBy(16.dp)
         ) {
@@ -694,13 +734,11 @@ fun WidgetsScreen(
                         ) { bundle ->
                             renderWidgetCard(
                                 bundle,
-                                Modifier
-                                    .padding(start = 10.dp)
-                                    .animateItem(
-                                        fadeInSpec = AetherMotion.standardSpring(),
-                                        placementSpec = AetherMotion.offsetSpring(),
-                                        fadeOutSpec = AetherMotion.standardSpring()
-                                    )
+                                Modifier.animateItem(
+                                    fadeInSpec = AetherMotion.standardSpring(),
+                                    placementSpec = AetherMotion.offsetSpring(),
+                                    fadeOutSpec = AetherMotion.standardSpring()
+                                )
                             )
                         }
                     }
@@ -1027,14 +1065,14 @@ private fun WidgetLivePreviewCard(
     }
     val cacheKey = "${bundle.id}|$presetStamp|${recommendedSlot.name}|$ratio|${styleOverride.hashCode()}|${toggleStates.hashCode()}"
     val initialCached = remember(cacheKey) { WidgetCardPreviewCache.get(cacheKey) }
-    var renderedBitmap by remember(bundle.id) { mutableStateOf(initialCached) }
+    var renderedPreview by remember(bundle.id) { mutableStateOf(initialCached) }
     LaunchedEffect(cacheKey) {
         if (initialCached != null) {
-            renderedBitmap = initialCached
+            renderedPreview = initialCached
         }
     }
     val imageAlpha by animateFloatAsState(
-        targetValue = if (renderedBitmap != null) 1f else 0f,
+        targetValue = if (renderedPreview != null) 1f else 0f,
         animationSpec = tween(durationMillis = if (initialCached != null) 0 else 160),
         label = "widgetCardAlpha"
     )
@@ -1044,7 +1082,7 @@ private fun WidgetLivePreviewCard(
             val preset = repository.loadPreset(bundle) ?: return@withContext null
             val targetW = 720
             val targetH = (targetW / ratio).roundToInt().coerceIn(170, 1280)
-            repository.renderer.render(
+            val bmp = repository.renderer.render(
                 preset = preset,
                 bundleDir = File(bundle.bundleDirPath),
                 targetWidthPx = targetW,
@@ -1053,11 +1091,12 @@ private fun WidgetLivePreviewCard(
                 styleOverride = styleOverride,
                 fillTargetBounds = true,
                 useCachedSnapshot = true
-            )
+            ) ?: return@withContext null
+            CachedWidgetPreview(bmp, detectWidgetPreviewStage(bmp))
         }
         if (next != null) {
             WidgetCardPreviewCache.put(cacheKey, next)
-            renderedBitmap = next
+            renderedPreview = next
         }
     }
 
@@ -1103,14 +1142,28 @@ private fun WidgetLivePreviewCard(
                 .padding(horizontal = 16.dp, vertical = 16.dp),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
+            val stageColor = when (renderedPreview?.stage ?: WidgetPreviewStage.NONE) {
+                WidgetPreviewStage.DARK -> Color(0xFF1C1C22)
+                WidgetPreviewStage.LIGHT -> Color(0xFFECECF0)
+                WidgetPreviewStage.NONE -> Color.Transparent
+            }
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
                     .aspectRatio(ratio)
-                    .padding(horizontal = 2.dp, vertical = 2.dp),
+                    .then(
+                        if (stageColor != Color.Transparent) {
+                            Modifier
+                                .clip(RoundedCornerShape(18.dp))
+                                .background(stageColor)
+                                .padding(horizontal = 12.dp, vertical = 10.dp)
+                        } else {
+                            Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                        }
+                    ),
                 contentAlignment = Alignment.Center
             ) {
-                val bmp = renderedBitmap
+                val bmp = renderedPreview?.bitmap
                 if (bmp != null && !bmp.isRecycled) {
                     Image(
                         bitmap = bmp.asImageBitmap(),
