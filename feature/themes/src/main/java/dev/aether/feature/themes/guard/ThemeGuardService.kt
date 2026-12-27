@@ -1,5 +1,6 @@
 package dev.aether.feature.themes.guard
 
+import android.app.ForegroundServiceStartNotAllowedException
 import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
@@ -40,7 +41,10 @@ class ThemeGuardService : Service() {
 
     override fun onCreate() {
         super.onCreate()
-        enterForeground()
+        if (!enterForeground()) {
+            stopSelf()
+            return
+        }
         registerGuardReceiver()
         ThemeGuardState.setServiceConnected(applicationContext, true)
         Log.i(TAG, "Aether Theme Guard foreground service started")
@@ -52,13 +56,35 @@ class ThemeGuardService : Service() {
             runCatching {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
             }
-            stopSelf()
+            stopSelf(startId)
             return START_NOT_STICKY
         }
-        enterForeground()
+        if (!enterForeground()) {
+            unregisterGuardReceiver()
+            stopSelf(startId)
+            return START_NOT_STICKY
+        }
         registerGuardReceiver()
         ThemeGuardState.setServiceConnected(applicationContext, true)
         return START_STICKY
+    }
+
+    override fun onTimeout(startId: Int) {
+        handleTimeout(startId = startId, fgsType = null)
+    }
+
+    override fun onTimeout(startId: Int, fgsType: Int) {
+        handleTimeout(startId = startId, fgsType = fgsType)
+    }
+
+    private fun handleTimeout(startId: Int, fgsType: Int?) {
+        Log.w(TAG, "ThemeGuardService timed out (startId=$startId, fgsType=$fgsType) — stopping cleanly")
+        unregisterGuardReceiver()
+        runCatching {
+            ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
+        }
+        ThemeGuardState.recordTimeout(applicationContext, startId, fgsType)
+        stopSelf(startId)
     }
 
     override fun onDestroy() {
@@ -71,18 +97,32 @@ class ThemeGuardService : Service() {
         super.onDestroy()
     }
 
-    private fun enterForeground() {
-        ensureNotificationChannel(applicationContext)
-        val notification = buildSilentNotification()
-        val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
-            ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
-        } else {
-            0
-        }
-        runCatching {
+    private fun enterForeground(): Boolean {
+        return try {
+            ensureNotificationChannel(applicationContext)
+            val notification = buildSilentNotification()
+            val fgsType = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.UPSIDE_DOWN_CAKE) {
+                ServiceInfo.FOREGROUND_SERVICE_TYPE_SPECIAL_USE
+            } else {
+                0
+            }
             ServiceCompat.startForeground(this, NOTIFICATION_ID, notification, fgsType)
-        }.onFailure { err ->
-            Log.e(TAG, "Failed to enter foreground mode", err)
+            true
+        } catch (err: SecurityException) {
+            val reason = formatStartFailureReason("SecurityException", err, fromBoot = false)
+            Log.e(TAG, "Failed to enter foreground mode: $reason", err)
+            ThemeGuardState.recordStartRestricted(applicationContext, reason, fromBoot = false)
+            false
+        } catch (err: IllegalStateException) {
+            val kind = if (isFgsStartNotAllowed(err)) {
+                "ForegroundServiceStartNotAllowedException"
+            } else {
+                "IllegalStateException"
+            }
+            val reason = formatStartFailureReason(kind, err, fromBoot = false)
+            Log.e(TAG, "Failed to enter foreground mode: $reason", err)
+            ThemeGuardState.recordStartRestricted(applicationContext, reason, fromBoot = false)
+            false
         }
     }
 
@@ -171,18 +211,44 @@ class ThemeGuardService : Service() {
             nm.createNotificationChannel(channel)
         }
 
-        fun start(context: Context): Boolean {
+        fun start(context: Context): Boolean = start(context, fromBoot = false)
+
+        internal fun start(context: Context, fromBoot: Boolean): Boolean {
             val appContext = context.applicationContext
-            ensureNotificationChannel(appContext)
             val intent = Intent(appContext, ThemeGuardService::class.java).apply {
                 action = ACTION_START
             }
-            return runCatching {
+            return try {
+                ensureNotificationChannel(appContext)
                 ContextCompat.startForegroundService(appContext, intent)
                 true
-            }.onFailure { err ->
-                Log.w(TAG, "Unable to start ThemeGuardService: ${err.message}")
-            }.getOrDefault(false)
+            } catch (err: SecurityException) {
+                val reason = formatStartFailureReason("SecurityException", err, fromBoot)
+                Log.w(TAG, "Unable to start ThemeGuardService: $reason", err)
+                ThemeGuardState.recordStartRestricted(appContext, reason, fromBoot = fromBoot)
+                false
+            } catch (err: IllegalStateException) {
+                val kind = if (isFgsStartNotAllowed(err)) {
+                    "ForegroundServiceStartNotAllowedException"
+                } else {
+                    "IllegalStateException"
+                }
+                val reason = formatStartFailureReason(kind, err, fromBoot)
+                Log.w(TAG, "Unable to start ThemeGuardService: $reason", err)
+                ThemeGuardState.recordStartRestricted(appContext, reason, fromBoot = fromBoot)
+                false
+            }
+        }
+
+        private fun isFgsStartNotAllowed(err: Throwable): Boolean {
+            return Build.VERSION.SDK_INT >= Build.VERSION_CODES.S &&
+                err is ForegroundServiceStartNotAllowedException
+        }
+
+        private fun formatStartFailureReason(kind: String, err: Throwable, fromBoot: Boolean): String {
+            val origin = if (fromBoot) "boot" else "start"
+            val detail = err.message?.trim()?.takeIf { it.isNotEmpty() }
+            return if (detail != null) "$origin $kind: $detail" else "$origin $kind"
         }
 
         fun stop(context: Context) {

@@ -27,9 +27,11 @@ import dev.aether.core.storage.AppDirectories
 import dev.aether.core.storage.PreferencesStore
 import dev.aether.feature.widgets.data.WidgetRepository
 import dev.aether.feature.widgets.media.AetherMediaListenerService
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.util.concurrent.TimeUnit
@@ -57,8 +59,94 @@ object WidgetUpdateScheduler {
 
     private const val WORK_NAME = "aether_widget_periodic_refresh"
     private const val CLOCK_ALARM_REQUEST_CODE = 40917
+    internal const val EVENT_COALESCE_WINDOW_MS = 300L
     private val tickRegistered = AtomicBoolean(false)
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+
+    internal enum class RefreshKind {
+        CONNECTIVITY,
+        MEDIA,
+        ALL
+    }
+
+    internal data class CoalescedRefreshPlan(
+        val runAll: Boolean,
+        val runConnectivity: Boolean,
+        val runMedia: Boolean
+    )
+
+    internal fun resolveCoalescedRefreshPlan(events: Set<RefreshKind>): CoalescedRefreshPlan {
+        if (RefreshKind.ALL in events) {
+            return CoalescedRefreshPlan(runAll = true, runConnectivity = false, runMedia = false)
+        }
+        return CoalescedRefreshPlan(
+            runAll = false,
+            runConnectivity = RefreshKind.CONNECTIVITY in events,
+            runMedia = RefreshKind.MEDIA in events
+        )
+    }
+
+    /**
+     * Fixed-window event burst coalescer with zero idle coroutines/polling.
+     * The first event opens a single [windowMs] timer; subsequent events within that window
+     * merge into the pending batch and flush together once without starving sustained bursts.
+     */
+    internal class EventBurstCoalescer<T>(
+        private val scope: CoroutineScope,
+        private val windowMs: Long = EVENT_COALESCE_WINDOW_MS,
+        private val delayFn: suspend (Long) -> Unit = { delay(it) },
+        private val onFlush: suspend (Set<T>) -> Unit
+    ) {
+        private val lock = Any()
+        private val pending = LinkedHashSet<T>()
+        private var scheduled = false
+
+        fun submit(event: T) {
+            val shouldSchedule = synchronized(lock) {
+                pending.add(event)
+                if (scheduled) {
+                    false
+                } else {
+                    scheduled = true
+                    true
+                }
+            }
+            if (!shouldSchedule) return
+
+            scope.launch {
+                try {
+                    if (windowMs > 0L) {
+                        delayFn(windowMs)
+                    }
+                    val batch = synchronized(lock) {
+                        if (pending.isEmpty()) {
+                            scheduled = false
+                            emptySet()
+                        } else {
+                            val snapshot = LinkedHashSet(pending)
+                            pending.clear()
+                            scheduled = false
+                            snapshot
+                        }
+                    }
+                    if (batch.isNotEmpty()) {
+                        onFlush(batch)
+                    }
+                } catch (e: CancellationException) {
+                    synchronized(lock) {
+                        pending.clear()
+                        scheduled = false
+                    }
+                    throw e
+                } catch (t: Throwable) {
+                    synchronized(lock) {
+                        scheduled = false
+                    }
+                    throw t
+                }
+            }
+        }
+    }
 
     fun ensurePeriodicWork(context: Context) {
         val request = PeriodicWorkRequestBuilder<WidgetRefreshWorker>(15, TimeUnit.MINUTES)
@@ -118,6 +206,33 @@ object WidgetUpdateScheduler {
         if (!tickRegistered.compareAndSet(false, true)) return
         val appContext = context.applicationContext
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val coalescer = EventBurstCoalescer<RefreshKind>(
+            scope = scope,
+            windowMs = EVENT_COALESCE_WINDOW_MS
+        ) { events ->
+            runCatching {
+                val plan = resolveCoalescedRefreshPlan(events)
+                if (plan.runAll) {
+                    val cfg = repository.config.first()
+                    val hasWidgets = repository.dispatcher.hasAnyActiveWidgets()
+                    val hasBindings = cfg.slotBindings.isNotEmpty() || cfg.instanceBindings.isNotEmpty()
+                    if (cfg.liveTickEnabled && (hasWidgets || hasBindings)) {
+                        repository.refreshAllWidgets(cfg)
+                        syncMinuteAlarm(appContext, hasWidgets)
+                    } else {
+                        syncMinuteAlarm(appContext, false)
+                    }
+                    return@runCatching
+                }
+                if (!repository.dispatcher.hasAnyActiveWidgets()) return@runCatching
+                if (plan.runConnectivity) {
+                    repository.refreshConnectivityWidgets()
+                }
+                if (plan.runMedia) {
+                    repository.refreshMediaWidgets(bypassOptimisticHold = false)
+                }
+            }
+        }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
@@ -132,11 +247,7 @@ object WidgetUpdateScheduler {
                         val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
                         if (state != WifiManager.WIFI_STATE_ENABLED && state != WifiManager.WIFI_STATE_DISABLED) return
                     }
-                    scope.launch {
-                        if (repository.dispatcher.hasAnyActiveWidgets()) {
-                            repository.refreshConnectivityWidgets()
-                        }
-                    }
+                    coalescer.submit(RefreshKind.CONNECTIVITY)
                     return
                 }
 
@@ -149,11 +260,7 @@ object WidgetUpdateScheduler {
                         streamType == android.media.AudioManager.STREAM_RING ||
                         streamType == android.media.AudioManager.STREAM_ALARM
                     ) {
-                        scope.launch {
-                            if (repository.dispatcher.hasAnyActiveWidgets()) {
-                                repository.refreshMediaWidgets(bypassOptimisticHold = false)
-                            }
-                        }
+                        coalescer.submit(RefreshKind.MEDIA)
                     }
                     return
                 }
@@ -164,17 +271,7 @@ object WidgetUpdateScheduler {
                     AetherMediaListenerService.triggerSync(appContext)
                 }
 
-                scope.launch {
-                    val cfg = repository.config.first()
-                    val hasWidgets = repository.dispatcher.hasAnyActiveWidgets()
-                    val hasBindings = cfg.slotBindings.isNotEmpty() || cfg.instanceBindings.isNotEmpty()
-                    if (cfg.liveTickEnabled && (hasWidgets || hasBindings)) {
-                        repository.refreshAllWidgets(cfg)
-                        syncMinuteAlarm(appContext, hasWidgets)
-                    } else {
-                        syncMinuteAlarm(appContext, false)
-                    }
-                }
+                coalescer.submit(RefreshKind.ALL)
             }
         }
 
@@ -191,6 +288,9 @@ object WidgetUpdateScheduler {
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction("android.media.VOLUME_CHANGED_ACTION")
         }
+        // Audit (Android 14–17): All 11 actions above are framework protected system broadcasts
+        // dispatched by core UIDs (SYSTEM_UID / BLUETOOTH_UID). RECEIVER_NOT_EXPORTED satisfies
+        // explicit-export rules while blocking spoofed broadcasts from third-party apps.
         ContextCompat.registerReceiver(
             appContext,
             receiver,
@@ -201,11 +301,7 @@ object WidgetUpdateScheduler {
         // Observe Settings.Global toggles so Control Center / Settings changes reflect immediately
         val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
             override fun onChange(selfChange: Boolean) {
-                scope.launch {
-                    if (repository.dispatcher.hasAnyActiveWidgets()) {
-                        repository.refreshConnectivityWidgets()
-                    }
-                }
+                coalescer.submit(RefreshKind.CONNECTIVITY)
             }
         }
         val cr = appContext.contentResolver
@@ -220,19 +316,11 @@ object WidgetUpdateScheduler {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    scope.launch {
-                        if (repository.dispatcher.hasAnyActiveWidgets()) {
-                            repository.refreshConnectivityWidgets()
-                        }
-                    }
+                    coalescer.submit(RefreshKind.CONNECTIVITY)
                 }
 
                 override fun onLost(network: Network) {
-                    scope.launch {
-                        if (repository.dispatcher.hasAnyActiveWidgets()) {
-                            repository.refreshConnectivityWidgets()
-                        }
-                    }
+                    coalescer.submit(RefreshKind.CONNECTIVITY)
                 }
             })
         }

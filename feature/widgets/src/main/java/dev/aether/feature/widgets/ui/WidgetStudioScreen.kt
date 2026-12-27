@@ -520,14 +520,19 @@ fun WidgetStudioScreen(
         showJsonEditor = true
     }
 
-    BackHandler {
+    BackHandler(
+        enabled = showJsonEditor ||
+            activeFontPickTarget != null ||
+            showAppPickerSheet ||
+            showRenameSheet ||
+            showOverflowSheet
+    ) {
         when {
             showJsonEditor -> requestCloseJson()
             activeFontPickTarget != null -> activeFontPickTarget = null
             showAppPickerSheet -> showAppPickerSheet = false
             showRenameSheet -> showRenameSheet = false
             showOverflowSheet -> showOverflowSheet = false
-            else -> requestClose()
         }
     }
 

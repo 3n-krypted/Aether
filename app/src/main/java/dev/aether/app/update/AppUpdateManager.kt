@@ -43,6 +43,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
+import java.net.URI
 import java.net.URL
 import java.security.MessageDigest
 import java.security.cert.CertificateFactory
@@ -194,8 +195,13 @@ class AppUpdateManager(
 
             var conn: HttpURLConnection? = null
             try {
-                conn = openConnection(RELEASES_LATEST_URL, accept = "application/vnd.github+json").apply {
+                conn = openConnection(
+                    url = RELEASES_LATEST_URL,
+                    accept = "application/vnd.github+json",
+                    allowRedirectHosts = false
+                ).apply {
                     requestMethod = "GET"
+                    instanceFollowRedirects = false
                     if (cachedEtag.isNotBlank() && cachedBody.isNotBlank()) {
                         setRequestProperty("If-None-Match", cachedEtag)
                     }
@@ -327,6 +333,13 @@ class AppUpdateManager(
                 _state.value = UpdateUiState.Available(
                     release = release,
                     errorMessage = "Release is missing SHA-256 checksum file. Update blocked for safety."
+                )
+                return@withContext
+            }
+            if (!isAllowedReleaseAssetUrl(release.apkUrl) || !isAllowedReleaseAssetUrl(release.sha256Url)) {
+                _state.value = UpdateUiState.Available(
+                    release = release,
+                    errorMessage = "Update URL failed HTTPS GitHub host verification. Update blocked for safety."
                 )
                 return@withContext
             }
@@ -632,13 +645,17 @@ class AppUpdateManager(
         var currentUrl = url
         var conn: HttpURLConnection? = null
         try {
+            if (!isAllowedReleaseAssetUrl(currentUrl)) {
+                throw IllegalStateException("Blocked untrusted download URL.")
+            }
             var redirects = 0
             while (true) {
                 conn?.disconnect()
                 conn = openConnection(
                     url = currentUrl,
                     accept = "application/octet-stream",
-                    readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS
+                    readTimeoutMs = DOWNLOAD_READ_TIMEOUT_MS,
+                    allowRedirectHosts = redirects > 0
                 ).apply {
                     instanceFollowRedirects = false
                 }
@@ -648,7 +665,11 @@ class AppUpdateManager(
                     if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) {
                         throw IllegalStateException("Too many redirects while downloading update.")
                     }
-                    currentUrl = URL(URL(currentUrl), location).toString()
+                    val resolved = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull()
+                    if (resolved == null || !isAllowedDownloadRedirectUrl(resolved)) {
+                        throw IllegalStateException("Blocked untrusted redirect while downloading update.")
+                    }
+                    currentUrl = resolved
                     redirects++
                     continue
                 }
@@ -693,6 +714,7 @@ class AppUpdateManager(
     }
 
     private fun fetchExpectedSha256(url: String): String? {
+        if (!isAllowedReleaseAssetUrl(url)) return null
         var currentUrl = url
         var conn: HttpURLConnection? = null
         return try {
@@ -701,7 +723,8 @@ class AppUpdateManager(
                 conn?.disconnect()
                 conn = openConnection(
                     url = currentUrl,
-                    accept = "text/plain, application/octet-stream"
+                    accept = "text/plain, application/octet-stream",
+                    allowRedirectHosts = redirects > 0
                 ).apply {
                     instanceFollowRedirects = false
                 }
@@ -709,7 +732,10 @@ class AppUpdateManager(
                 if (code in 300..399) {
                     val location = conn.getHeaderField("Location")?.trim()
                     if (location.isNullOrBlank() || redirects >= MAX_REDIRECTS) return null
-                    currentUrl = URL(URL(currentUrl), location).toString()
+                    val resolved = runCatching { URL(URL(currentUrl), location).toString() }.getOrNull()
+                        ?: return null
+                    if (!isAllowedDownloadRedirectUrl(resolved)) return null
+                    currentUrl = resolved
                     redirects++
                     continue
                 }
@@ -717,7 +743,7 @@ class AppUpdateManager(
                 break
             }
             val text = conn?.inputStream?.bufferedReader(Charsets.UTF_8)?.use { it.readText() }.orEmpty()
-            SHA256_REGEX.find(text)?.value?.lowercase()
+            extractSha256Hex(text)
         } catch (_: Throwable) {
             null
         } finally {
@@ -728,9 +754,17 @@ class AppUpdateManager(
     private fun openConnection(
         url: String,
         accept: String,
-        readTimeoutMs: Int = API_READ_TIMEOUT_MS
+        readTimeoutMs: Int = API_READ_TIMEOUT_MS,
+        allowRedirectHosts: Boolean = false
     ): HttpURLConnection {
+        val allowed = if (allowRedirectHosts) {
+            isAllowedDownloadRedirectUrl(url)
+        } else {
+            isAllowedGitHubApiUrl(url) || isAllowedReleaseAssetUrl(url)
+        }
+        require(allowed) { "Blocked non-HTTPS or unpinned update URL" }
         val conn = URL(url).openConnection() as HttpURLConnection
+        conn.instanceFollowRedirects = false
         conn.connectTimeout = CONNECT_TIMEOUT_MS
         conn.readTimeout = readTimeoutMs
         conn.setRequestProperty("Accept", accept)
@@ -747,14 +781,20 @@ class AppUpdateManager(
         if (dto.draft || dto.prerelease || dto.tagName.isBlank()) return null
 
         val apkAsset = dto.assets.firstOrNull { asset ->
-            asset.name.endsWith(".apk", ignoreCase = true) && asset.browserDownloadUrl.isNotBlank()
+            asset.name.endsWith(".apk", ignoreCase = true) &&
+                asset.size >= 0L &&
+                isAllowedReleaseAssetUrl(asset.browserDownloadUrl.trim())
         } ?: return null
 
         val shaAsset = dto.assets.firstOrNull { asset ->
-            asset.name.equals("${apkAsset.name}.sha256", ignoreCase = true)
+            asset.name.equals("${apkAsset.name}.sha256", ignoreCase = true) &&
+                isAllowedReleaseAssetUrl(asset.browserDownloadUrl.trim())
         } ?: dto.assets.firstOrNull { asset ->
-            asset.name.endsWith(".sha256", ignoreCase = true)
+            asset.name.endsWith(".sha256", ignoreCase = true) &&
+                isAllowedReleaseAssetUrl(asset.browserDownloadUrl.trim())
         }
+
+        val safeHtmlUrl = dto.htmlUrl.trim().takeIf { isAllowedReleasePageUrl(it) }.orEmpty()
 
         return ReleaseInfo(
             tagName = dto.tagName.trim(),
@@ -765,7 +805,7 @@ class AppUpdateManager(
             apkUrl = apkAsset.browserDownloadUrl.trim(),
             apkSizeBytes = apkAsset.size,
             sha256Url = shaAsset?.browserDownloadUrl?.trim()?.takeIf { it.isNotBlank() },
-            htmlUrl = dto.htmlUrl.trim()
+            htmlUrl = safeHtmlUrl
         )
     }
 
@@ -793,12 +833,6 @@ class AppUpdateManager(
         }
     }
 
-    private fun sanitizeApkFileName(rawName: String, tag: String): String {
-        val base = rawName.ifBlank { "Aether-$tag.apk" }
-            .replace(Regex("[^A-Za-z0-9._-]"), "_")
-        return if (base.endsWith(".apk", ignoreCase = true)) base else "$base.apk"
-    }
-
     private suspend fun maybeNotifyUpdateAvailable(release: ReleaseInfo) {
         val prefs = preferences.dataStore.data.first()
         if (prefs[KEY_LAST_NOTIFIED_TAG] == release.tagName) return
@@ -824,9 +858,10 @@ class AppUpdateManager(
 
         val launchIntent = appContext.packageManager.getLaunchIntentForPackage(appContext.packageName)
             ?.apply {
+                setPackage(appContext.packageName)
                 addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_CLEAR_TOP)
                 putExtra(EXTRA_OPEN_UPDATE_SHEET, true)
-            } ?: return
+            }?.takeIf { it.component != null } ?: return
 
         val pendingIntent = PendingIntent.getActivity(
             appContext,
@@ -857,10 +892,21 @@ class AppUpdateManager(
         const val GITHUB_OWNER = "3n-krypted"
         const val GITHUB_REPO = "Aether"
         const val EXTRA_OPEN_UPDATE_SHEET = "dev.aether.extra.OPEN_UPDATE_SHEET"
+        internal const val ALLOWED_API_HOST = "api.github.com"
+        internal const val ALLOWED_GITHUB_HOST = "github.com"
+        internal val ALLOWED_DOWNLOAD_REDIRECT_HOSTS: Set<String> = setOf(
+            "github.com",
+            "objects.githubusercontent.com",
+            "release-assets.githubusercontent.com",
+            "github-releases.githubusercontent.com"
+        )
+        private const val API_REPO_PATH_PREFIX = "/repos/$GITHUB_OWNER/$GITHUB_REPO/"
+        private const val RELEASE_ASSET_PATH_PREFIX = "/$GITHUB_OWNER/$GITHUB_REPO/releases/download/"
+        private const val RELEASE_PAGE_PATH_PREFIX = "/$GITHUB_OWNER/$GITHUB_REPO/releases/"
         private const val NOTIFICATION_CHANNEL_ID = "aether_updates"
         private const val UPDATE_NOTIFICATION_ID = 1001
         private const val RELEASES_LATEST_URL =
-            "https://api.github.com/repos/$GITHUB_OWNER/$GITHUB_REPO/releases/latest"
+            "https://$ALLOWED_API_HOST${API_REPO_PATH_PREFIX}releases/latest"
 
         private const val AUTO_CHECK_COOLDOWN_MS = 30L * 60L * 1000L
         private const val CONNECT_TIMEOUT_MS = 12_000
@@ -869,8 +915,91 @@ class AppUpdateManager(
         private const val PROGRESS_THROTTLE_MS = 80L
         private const val MAX_REDIRECTS = 5
 
-        private val SHA256_REGEX = Regex("[0-9a-fA-F]{64}")
+        private val SHA256_EXACT_REGEX = Regex("^[0-9a-fA-F]{64}$")
+        private val SHA256_TOKEN_REGEX = Regex("(?<![0-9a-fA-F])[0-9a-fA-F]{64}(?![0-9a-fA-F])")
         private val DEBUG_CN_REGEX = Regex("(?:^|,)\\s*CN=Android Debug\\s*(?:,|$)", RegexOption.IGNORE_CASE)
+
+        internal fun isAllowedGitHubApiUrl(rawUrl: String): Boolean {
+            val uri = parseStrictHttpsUri(rawUrl) ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host != ALLOWED_API_HOST) return false
+            return hasSafePathPrefix(uri, API_REPO_PATH_PREFIX)
+        }
+
+        internal fun isAllowedReleaseAssetUrl(rawUrl: String): Boolean {
+            val uri = parseStrictHttpsUri(rawUrl) ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host != ALLOWED_GITHUB_HOST) return false
+            return hasSafePathPrefix(uri, RELEASE_ASSET_PATH_PREFIX)
+        }
+
+        internal fun isAllowedReleasePageUrl(rawUrl: String): Boolean {
+            val uri = parseStrictHttpsUri(rawUrl) ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host != ALLOWED_GITHUB_HOST) return false
+            return hasSafePathPrefix(uri, RELEASE_PAGE_PATH_PREFIX)
+        }
+
+        internal fun isAllowedDownloadRedirectUrl(rawUrl: String): Boolean {
+            val uri = parseStrictHttpsUri(rawUrl) ?: return false
+            val host = uri.host?.lowercase() ?: return false
+            if (host !in ALLOWED_DOWNLOAD_REDIRECT_HOSTS) return false
+            if (host == ALLOWED_GITHUB_HOST) {
+                return hasSafePathPrefix(uri, RELEASE_ASSET_PATH_PREFIX)
+            }
+            return hasSafePathPrefix(uri, "/")
+        }
+
+        internal fun isValidSha256Hex(raw: String): Boolean =
+            SHA256_EXACT_REGEX.matches(raw.trim())
+
+        internal fun extractSha256Hex(rawText: String): String? =
+            SHA256_TOKEN_REGEX.find(rawText)?.value?.lowercase()
+
+        internal fun sanitizeApkFileName(rawName: String, tag: String): String {
+            val cleanedTag = tag.replace(Regex("[^A-Za-z0-9._-]"), "_").trimStart('.')
+            val base = rawName.ifBlank { "Aether-${cleanedTag.ifBlank { "update" }}.apk" }
+                .replace(Regex("[^A-Za-z0-9._-]"), "_")
+                .trimStart('.')
+                .ifBlank { "Aether-${cleanedTag.ifBlank { "update" }}.apk" }
+            return if (base.endsWith(".apk", ignoreCase = true)) base else "$base.apk"
+        }
+
+        internal fun isUpdateVersionNewer(remoteTag: String, currentVersion: String): Boolean =
+            SemanticVersion.isNewer(remoteTag, currentVersion)
+
+        private fun parseStrictHttpsUri(rawUrl: String): URI? {
+            val trimmed = rawUrl.trim()
+            if (trimmed.isEmpty() || trimmed.any { it.isWhitespace() || it.isISOControl() }) {
+                return null
+            }
+            val uri = runCatching { URI(trimmed) }.getOrNull() ?: return null
+            if (!uri.scheme.equals("https", ignoreCase = true)) return null
+            if (uri.rawUserInfo != null || uri.userInfo != null) return null
+            if (uri.port != -1 && uri.port != 443) return null
+            if (uri.host.isNullOrBlank()) return null
+            return uri
+        }
+
+        private fun hasSafePathPrefix(uri: URI, prefix: String): Boolean {
+            val rawPath = uri.rawPath ?: return false
+            val decodedPath = uri.path ?: return false
+            if (rawPath.contains('\\') || decodedPath.contains('\\')) return false
+            if (rawPath.contains("%2e%2e", ignoreCase = true) ||
+                rawPath.contains("%2f", ignoreCase = true) ||
+                rawPath.contains("%5c", ignoreCase = true)
+            ) {
+                return false
+            }
+            val rawSegments = rawPath.split('/')
+            val decodedSegments = decodedPath.split('/')
+            if (rawSegments.any { it == ".." || it == "." } ||
+                decodedSegments.any { it == ".." || it == "." }
+            ) {
+                return false
+            }
+            return decodedPath.startsWith(prefix) && rawPath.startsWith(prefix)
+        }
 
         private val KEY_LAST_CHECK_MILLIS = longPreferencesKey("ota_last_check_millis_v1")
         private val KEY_LAST_ETAG = stringPreferencesKey("ota_last_etag_v1")

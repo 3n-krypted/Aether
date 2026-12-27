@@ -138,7 +138,7 @@ object MtzInspector {
                     try {
                         val outFile = File(outputDir, "preview_$savedIdx.jpg")
                         FileOutputStream(outFile).use { fos ->
-                            decoded.compress(Bitmap.CompressFormat.JPEG, 88, fos)
+                            decoded.compress(Bitmap.CompressFormat.JPEG, 95, fos)
                         }
                         if (outFile.exists() && outFile.length() > 0L) {
                             savedPaths.add(outFile.absolutePath)
@@ -216,7 +216,7 @@ object MtzInspector {
             }
             val opts = BitmapFactory.Options().apply {
                 inSampleSize = sample
-                inPreferredConfig = Bitmap.Config.RGB_565
+                inPreferredConfig = Bitmap.Config.ARGB_8888
             }
             val raw = BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts) ?: return null
             val curMax = max(raw.width, raw.height)

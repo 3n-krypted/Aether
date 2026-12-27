@@ -129,7 +129,7 @@ fun WallpaperPreviewScreen(
 
     val effectiveAdjustments = if (isComparingOriginal) WallpaperAdjustments() else draftAdjustments
 
-    BackHandler {
+    BackHandler(enabled = showAdjustments || showDeleteConfirm || showSettings) {
         when {
             showAdjustments -> {
                 showAdjustments = false
@@ -138,7 +138,6 @@ fun WallpaperPreviewScreen(
             }
             showDeleteConfirm -> showDeleteConfirm = false
             showSettings -> showSettings = false
-            else -> onClose()
         }
     }
 

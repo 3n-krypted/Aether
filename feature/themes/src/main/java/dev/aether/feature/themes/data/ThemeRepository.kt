@@ -205,25 +205,32 @@ class ThemeRepository(
         val extractedMap = mutableMapOf<String, List<String>>()
 
         for (pkg in current) {
-            val validExisting = pkg.previewPaths.filter { File(it).exists() }
-            if (validExisting.isNotEmpty()) continue
-
             val previewDir = File(directories.themePreviews, pkg.id)
+            val validExisting = pkg.previewPaths.filter { File(it).exists() }
+            val hasV2Marker = File(previewDir, PREVIEW_QUALITY_MARKER).exists()
+            val mtzFile = File(pkg.filePath)
+            if (validExisting.isNotEmpty() && (hasV2Marker || !mtzFile.exists())) continue
+
             if (File(previewDir, NO_PREVIEW_MARKER).exists()) continue
 
-            val existingOnDisk = previewDir.listFiles { f ->
-                f.isFile && f.name.startsWith("preview_") && f.name.endsWith(".jpg")
-            }?.sortedBy { it.name }?.map { it.absolutePath }.orEmpty()
+            if (hasV2Marker) {
+                val existingOnDisk = previewDir.listFiles { f ->
+                    f.isFile && f.name.startsWith("preview_") && f.name.endsWith(".jpg")
+                }?.sortedBy { it.name }?.map { it.absolutePath }.orEmpty()
 
-            if (existingOnDisk.isNotEmpty()) {
-                extractedMap[pkg.id] = existingOnDisk
-                continue
+                if (existingOnDisk.isNotEmpty()) {
+                    extractedMap[pkg.id] = existingOnDisk
+                    continue
+                }
             }
 
-            val extracted = MtzInspector.extractPreviews(File(pkg.filePath), previewDir)
+            if (!mtzFile.exists()) continue
+
+            val extracted = MtzInspector.extractPreviews(mtzFile, previewDir)
             if (extracted.isNotEmpty()) {
+                runCatching { File(previewDir, PREVIEW_QUALITY_MARKER).createNewFile() }
                 extractedMap[pkg.id] = extracted
-            } else {
+            } else if (validExisting.isEmpty()) {
                 previewDir.mkdirs()
                 runCatching { File(previewDir, NO_PREVIEW_MARKER).createNewFile() }
             }
@@ -499,6 +506,7 @@ class ThemeRepository(
 
     companion object {
         private const val NO_PREVIEW_MARKER = ".no_preview"
+        private const val PREVIEW_QUALITY_MARKER = ".preview_v2"
         private const val MAX_MTZ_BYTES = 250L * 1024L * 1024L
         private val KEY_THEMES = stringPreferencesKey("themes_packages_v1")
         private val KEY_CONFIG = stringPreferencesKey("themes_config_v1")

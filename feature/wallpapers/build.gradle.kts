@@ -44,4 +44,6 @@ dependencies {
 
     implementation(libs.coil.compose)
     implementation(libs.coil.video)
+
+    testImplementation(libs.junit)
 }

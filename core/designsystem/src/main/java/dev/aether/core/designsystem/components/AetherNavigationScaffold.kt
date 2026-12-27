@@ -15,11 +15,16 @@ import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.navigationBarsPadding
-import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.navigationBars
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.statusBars
+import androidx.compose.foundation.layout.union
 import androidx.compose.material3.FloatingActionButton
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
@@ -78,6 +83,15 @@ fun AetherNavigationScaffold(
             LocalAetherIsWideScreen provides isWideScreen
         ) {
             if (isWideScreen) {
+                val railInsets = WindowInsets.statusBars
+                    .union(WindowInsets.navigationBars)
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+                val wideContentPadding = WindowInsets.navigationBars
+                    .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
+                    .only(WindowInsetsSides.Bottom)
+                    .asPaddingValues()
+
                 Row(modifier = Modifier.fillMaxSize()) {
                     AnimatedVisibility(
                         visible = showChrome,
@@ -88,6 +102,7 @@ fun AetherNavigationScaffold(
                             modifier = Modifier.fillMaxHeight(),
                             containerColor = MaterialTheme.colorScheme.surfaceContainer,
                             contentColor = MaterialTheme.colorScheme.onSurface,
+                            windowInsets = railInsets,
                             header = if (fabIcon != null) {
                                 {
                                     Spacer(modifier = Modifier.height(12.dp))
@@ -150,7 +165,7 @@ fun AetherNavigationScaffold(
                             .weight(1f)
                             .fillMaxHeight()
                     ) {
-                        content(PaddingValues(bottom = 0.dp))
+                        content(wideContentPadding)
                     }
                 }
             } else {

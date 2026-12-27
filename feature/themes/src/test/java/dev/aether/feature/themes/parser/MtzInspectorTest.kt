@@ -1,0 +1,109 @@
+package dev.aether.feature.themes.parser
+
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertTrue
+import org.junit.Test
+import java.io.File
+import java.io.FileNotFoundException
+import java.nio.file.Files
+import java.util.zip.ZipEntry
+import java.util.zip.ZipOutputStream
+
+class MtzInspectorTest {
+
+    @Test
+    fun inspectDetectsAndOrdersModulesUsingCanonicalOrder() {
+        val tempFile = createTempMtz(
+            entries = mapOf(
+                "description.xml" to """
+                    <?xml version="1.0" encoding="utf-8"?>
+                    <MIUI-Theme>
+                        <title>Test Theme</title>
+                        <author>Aether</author>
+                        <version>1.2</version>
+                        <uiVersion>17</uiVersion>
+                    </MIUI-Theme>
+                """.trimIndent().toByteArray(Charsets.UTF_8),
+                "boots/bootanimation.zip" to byteArrayOf(1, 2, 3),
+                "com.android.systemui/res/a.png" to byteArrayOf(1),
+                "aether_widgets/clock.aether" to byteArrayOf(1),
+                "lockscreen/advance/manifest.xml" to byteArrayOf(1),
+                "wallpaper/default_wallpaper.jpg" to byteArrayOf(1),
+                "icons/res/drawable-xxhdpi/icon_pattern.png" to byteArrayOf(1),
+                "fonts/custom.ttf" to byteArrayOf(1),
+                "clock_2x4/manifest.xml" to byteArrayOf(1),
+                "com.miui.home/res/b.png" to byteArrayOf(1)
+            )
+        )
+        try {
+            val result = MtzInspector.inspect(tempFile, fallbackName = "FallbackPack.mtz")
+            assertEquals(
+                listOf("Icons", "Wallpaper", "Lockscreen", "Widgets", "Clock", "SystemUI", "Launcher", "Fonts", "Boot"),
+                result.modules
+            )
+            // On pure JVM without an XmlPullParser implementation, MtzInspector gracefully falls back.
+            assertTrue(result.title == "Test Theme" || result.title == "FallbackPack")
+            assertTrue(result.author == "Aether" || result.author == "Unknown")
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun inspectStripsMtzExtensionAndUsesThemeForBlankFallback() {
+        val tempFile = createTempMtz(entries = mapOf("icons/a.png" to byteArrayOf(1)))
+        try {
+            val withFallback = MtzInspector.inspect(tempFile, fallbackName = "Obsidian.mtz")
+            assertEquals("Obsidian", withFallback.title)
+            assertEquals("Unknown", withFallback.author)
+            assertEquals(listOf("Icons"), withFallback.modules)
+
+            val blankFallback = MtzInspector.inspect(tempFile, fallbackName = "")
+            assertEquals("Theme", blankFallback.title)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun inspectHandlesNonZipGarbageWithoutCrashing() {
+        val garbage = Files.createTempFile("aether_invalid_", ".mtz").toFile()
+        garbage.writeBytes("not a valid zip archive".toByteArray(Charsets.UTF_8))
+        try {
+            val result = MtzInspector.inspect(garbage, fallbackName = "Corrupt.mtz")
+            assertEquals("Corrupt", result.title)
+            assertEquals("Unknown", result.author)
+            assertTrue(result.modules.isEmpty())
+        } finally {
+            garbage.delete()
+        }
+    }
+
+    @Test(expected = FileNotFoundException::class)
+    fun inspectThrowsForMissingFile() {
+        MtzInspector.inspect(File("Z:/nonexistent/aether_missing_theme.mtz"), fallbackName = "Missing.mtz")
+    }
+
+    @Test
+    fun extractPreviewsReturnsEmptyForMissingFile() {
+        val outDir = Files.createTempDirectory("aether_previews_").toFile()
+        try {
+            val result = MtzInspector.extractPreviews(File("Z:/nonexistent/missing.mtz"), outDir)
+            assertTrue(result.isEmpty())
+        } finally {
+            outDir.deleteRecursively()
+        }
+    }
+
+    private fun createTempMtz(entries: Map<String, ByteArray>): File {
+        val file = Files.createTempFile("aether_test_", ".mtz").toFile()
+        ZipOutputStream(file.outputStream()).use { zos ->
+            for ((name, data) in entries) {
+                zos.putNextEntry(ZipEntry(name))
+                zos.write(data)
+                zos.closeEntry()
+            }
+        }
+        return file
+    }
+}

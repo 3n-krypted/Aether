@@ -1,0 +1,17 @@
+# Aether Baseline Profile (HRF syntax for profgen / AGP 8.9.1)
+# Startup & root shell
+Ldev/aether/app/AetherApplication;
+HSPLdev/aether/app/AetherApplication;->onCreate()V
+Ldev/aether/app/MainActivity;
+HSPLdev/aether/app/MainActivity;->onCreate(Landroid/os/Bundle;)V
+HSPLdev/aether/app/MainActivity;->onResume()V
+Ldev/aether/app/ui/**;
+HSPLdev/aether/app/ui/**;->**(**)**
+
+# Shared Material 3 design system
+Ldev/aether/core/designsystem/**;
+HSPLdev/aether/core/designsystem/**;->**(**)**
+
+# Feature modules (wallpapers, widgets, themes)
+Ldev/aether/feature/**;
+HSPLdev/aether/feature/**;->**(**)**

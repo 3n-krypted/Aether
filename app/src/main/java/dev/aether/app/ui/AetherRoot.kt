@@ -1,7 +1,10 @@
 package dev.aether.app.ui
 
+import androidx.activity.BackEventCompat
+import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.scaleIn
@@ -48,6 +51,7 @@ import dev.aether.app.update.UpdateCheckOutcome
 import dev.aether.app.update.UpdateUiState
 import dev.aether.core.designsystem.components.AetherBannerState
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherModalSheetState
 import dev.aether.core.designsystem.components.AetherNavItem
 import dev.aether.core.designsystem.components.AetherNavigationScaffold
 import dev.aether.core.designsystem.components.AetherStatusBanner
@@ -77,6 +81,7 @@ import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
 import java.io.File
+import kotlin.coroutines.cancellation.CancellationException
 
 private enum class AetherTab(
     val label: String,
@@ -92,6 +97,24 @@ private sealed interface MtzStudioTarget {
     data object CreateNew : MtzStudioTarget
     data class Edit(val theme: ThemePackage) : MtzStudioTarget
 }
+
+private sealed interface PendingOverlayClose {
+    data object WidgetStudio : PendingOverlayClose
+    data object MtzStudio : PendingOverlayClose
+}
+
+private fun Modifier.predictiveBackLayer(progress: Float, swipeEdge: Int): Modifier =
+    graphicsLayer {
+        val p = progress.coerceIn(0f, 1f)
+        if (p > 0f) {
+            val scale = 1f - 0.08f * p
+            scaleX = scale
+            scaleY = scale
+            translationX = (if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f) *
+                size.width * 0.06f * p
+            alpha = 1f - 0.12f * p
+        }
+    }
 
 @Composable
 fun AetherRoot(
@@ -131,6 +154,13 @@ fun AetherRoot(
     var studioDirty by remember { mutableStateOf(false) }
     var studioBusy by remember { mutableStateOf(false) }
     var pendingRouteTab by remember { mutableStateOf<Int?>(null) }
+    var pendingOverlayClose by remember { mutableStateOf<PendingOverlayClose?>(null) }
+    val previewBackProgress = remember { Animatable(0f) }
+    var previewBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val widgetBackProgress = remember { Animatable(0f) }
+    var widgetBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    val mtzBackProgress = remember { Animatable(0f) }
+    var mtzBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     val applyRoute: (Int) -> Unit = { tab ->
         selectedTabIndex = tab.coerceIn(0, AetherTab.entries.lastIndex)
         previewWallpaper = null
@@ -230,6 +260,9 @@ fun AetherRoot(
         if (previewWallpaper != null || studioWidget != null || mtzStudioTarget != null) {
             isSelectionModeActive = false
         }
+        if (previewWallpaper == null) previewBackProgress.snapTo(0f)
+        if (studioWidget == null) widgetBackProgress.snapTo(0f)
+        if (mtzStudioTarget == null) mtzBackProgress.snapTo(0f)
     }
     LaunchedEffect(wallpaperConfig.activeWallpaperId, studioWidget) {
         isAetherWallpaperLive = container.wallpapers.isSystemAetherWallpaperActive()
@@ -436,13 +469,43 @@ fun AetherRoot(
             )
         ) {
             lastPreviewWallpaper?.let { item ->
-                WallpaperPreviewScreen(
-                    item = item,
-                    config = wallpaperConfig,
-                    repository = container.wallpapers,
-                    onClose = { previewWallpaper = null },
-                    onBanner = showBanner
-                )
+                // Placed before the overlay composable so inner sub-panel BackHandlers sit above it in OnBackPressedDispatcher.
+                PredictiveBackHandler(
+                    enabled = previewWallpaper != null && !AetherModalSheetState.isAnySheetOpen
+                ) { progress ->
+                    try {
+                        progress.collect { backEvent ->
+                            previewBackEdge = backEvent.swipeEdge
+                            if (!reducedMotion) {
+                                previewBackProgress.snapTo(backEvent.progress.coerceIn(0f, 1f))
+                            }
+                        }
+                        previewBackProgress.snapTo(0f)
+                        previewWallpaper = null
+                    } catch (ce: CancellationException) {
+                        scope.launch {
+                            if (reducedMotion) {
+                                previewBackProgress.snapTo(0f)
+                            } else {
+                                previewBackProgress.animateTo(0f, AetherMotion.defaultSpatialSpring())
+                            }
+                        }
+                        throw ce
+                    }
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .predictiveBackLayer(previewBackProgress.value, previewBackEdge)
+                ) {
+                    WallpaperPreviewScreen(
+                        item = item,
+                        config = wallpaperConfig,
+                        repository = container.wallpapers,
+                        onClose = { previewWallpaper = null },
+                        onBanner = showBanner
+                    )
+                }
             }
         }
 
@@ -460,45 +523,88 @@ fun AetherRoot(
         ) {
             lastStudioWidget?.let { bundle ->
                 val appContext = LocalContext.current.applicationContext
-                WidgetStudioScreen(
-                    bundle = bundle,
-                    repository = container.widgets,
-                    activeWallpaperPath = activeWallpaper?.filePath,
-                    activeWallpaperIsVideo = activeWallpaper?.type == WallpaperType.VIDEO,
-                    activeWallpaperColorMatrix = activeWallpaperColorMatrix,
-                    onClose = {
-                        revealSystemWallpaper = false
-                        onRevealSystemWallpaperChange(false)
-                        studioWidget = null
-                    },
-                    onBanner = showBanner,
-                    onDirtyChange = { studioDirty = it },
-                    onRevealSystemWallpaperChange = { show ->
-                        revealSystemWallpaper = show
-                        onRevealSystemWallpaperChange(show)
-                    },
-                    wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
-                    filePickerBackend = filePickerBackend,
-                    onFetchSystemWallpaperFile = {
-                        if (shizukuState !is ShizukuState.Connected) return@WidgetStudioScreen null
-                        val cacheRoot = appContext.externalCacheDir ?: return@WidgetStudioScreen null
-                        val tmpOut = File(cacheRoot, "aether_wp_palette_tmp.img")
-                        val candidates = listOf(
-                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
-                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.png",
-                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpeg",
-                            "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp"
-                        )
-                        for (src in candidates) {
-                            val res = container.shizuku.copyFile(src, tmpOut.absolutePath)
-                            if (res.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
-                                return@WidgetStudioScreen tmpOut
+                PredictiveBackHandler(
+                    enabled = studioWidget != null && !AetherModalSheetState.isAnySheetOpen
+                ) { progress ->
+                    try {
+                        progress.collect { backEvent ->
+                            widgetBackEdge = backEvent.swipeEdge
+                            if (!reducedMotion) {
+                                val factor = if (studioDirty) 0.35f else 1f
+                                widgetBackProgress.snapTo((backEvent.progress * factor).coerceIn(0f, 1f))
                             }
                         }
-                        runCatching { tmpOut.delete() }
-                        null
+                        if (studioDirty) {
+                            scope.launch {
+                                if (reducedMotion) {
+                                    widgetBackProgress.snapTo(0f)
+                                } else {
+                                    widgetBackProgress.animateTo(0f, AetherMotion.defaultSpatialSpring())
+                                }
+                            }
+                            pendingOverlayClose = PendingOverlayClose.WidgetStudio
+                        } else {
+                            widgetBackProgress.snapTo(0f)
+                            revealSystemWallpaper = false
+                            onRevealSystemWallpaperChange(false)
+                            studioWidget = null
+                        }
+                    } catch (ce: CancellationException) {
+                        scope.launch {
+                            if (reducedMotion) {
+                                widgetBackProgress.snapTo(0f)
+                            } else {
+                                widgetBackProgress.animateTo(0f, AetherMotion.defaultSpatialSpring())
+                            }
+                        }
+                        throw ce
                     }
-                )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .predictiveBackLayer(widgetBackProgress.value, widgetBackEdge)
+                ) {
+                    WidgetStudioScreen(
+                        bundle = bundle,
+                        repository = container.widgets,
+                        activeWallpaperPath = activeWallpaper?.filePath,
+                        activeWallpaperIsVideo = activeWallpaper?.type == WallpaperType.VIDEO,
+                        activeWallpaperColorMatrix = activeWallpaperColorMatrix,
+                        onClose = {
+                            revealSystemWallpaper = false
+                            onRevealSystemWallpaperChange(false)
+                            studioWidget = null
+                        },
+                        onBanner = showBanner,
+                        onDirtyChange = { studioDirty = it },
+                        onRevealSystemWallpaperChange = { show ->
+                            revealSystemWallpaper = show
+                            onRevealSystemWallpaperChange(show)
+                        },
+                        wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
+                        filePickerBackend = filePickerBackend,
+                        onFetchSystemWallpaperFile = {
+                            if (shizukuState !is ShizukuState.Connected) return@WidgetStudioScreen null
+                            val cacheRoot = appContext.externalCacheDir ?: return@WidgetStudioScreen null
+                            val tmpOut = File(cacheRoot, "aether_wp_palette_tmp.img")
+                            val candidates = listOf(
+                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
+                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.png",
+                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpeg",
+                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp"
+                            )
+                            for (src in candidates) {
+                                val res = container.shizuku.copyFile(src, tmpOut.absolutePath)
+                                if (res.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
+                                    return@WidgetStudioScreen tmpOut
+                                }
+                            }
+                            runCatching { tmpOut.delete() }
+                            null
+                        }
+                    )
+                }
             }
         }
 
@@ -525,20 +631,68 @@ fun AetherRoot(
                         AttachableWidgetOption(id = b.id, name = b.name, subtitle = sub)
                     }
                 }
-                MtzStudioScreen(
-                    sourceTheme = (target as? MtzStudioTarget.Edit)?.theme,
-                    repository = container.themes,
-                    isShizukuConnected = shizukuState is ShizukuState.Connected,
-                    onClose = { mtzStudioTarget = null },
-                    onBanner = showBanner,
-                    onDirtyChange = { studioDirty = it },
-                    onBusyChange = { studioBusy = it },
-                    filePickerBackend = filePickerBackend,
-                    availableWidgets = attachableWidgets,
-                    onExportWidgetsForAttach = { ids, stageDir ->
-                        container.widgets.exportBundlesForMtzAttach(ids, stageDir)
+                PredictiveBackHandler(
+                    enabled = mtzStudioTarget != null && !AetherModalSheetState.isAnySheetOpen
+                ) { progress ->
+                    try {
+                        progress.collect { backEvent ->
+                            mtzBackEdge = backEvent.swipeEdge
+                            if (!reducedMotion && !studioBusy) {
+                                val factor = if (studioDirty) 0.35f else 1f
+                                mtzBackProgress.snapTo((backEvent.progress * factor).coerceIn(0f, 1f))
+                            }
+                        }
+                        when {
+                            studioBusy -> {
+                                mtzBackProgress.snapTo(0f)
+                                showBanner("Wait for .mtz build to finish", AetherBannerTone.INFO)
+                            }
+                            studioDirty -> {
+                                scope.launch {
+                                    if (reducedMotion) {
+                                        mtzBackProgress.snapTo(0f)
+                                    } else {
+                                        mtzBackProgress.animateTo(0f, AetherMotion.defaultSpatialSpring())
+                                    }
+                                }
+                                pendingOverlayClose = PendingOverlayClose.MtzStudio
+                            }
+                            else -> {
+                                mtzBackProgress.snapTo(0f)
+                                mtzStudioTarget = null
+                            }
+                        }
+                    } catch (ce: CancellationException) {
+                        scope.launch {
+                            if (reducedMotion) {
+                                mtzBackProgress.snapTo(0f)
+                            } else {
+                                mtzBackProgress.animateTo(0f, AetherMotion.defaultSpatialSpring())
+                            }
+                        }
+                        throw ce
                     }
-                )
+                }
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .predictiveBackLayer(mtzBackProgress.value, mtzBackEdge)
+                ) {
+                    MtzStudioScreen(
+                        sourceTheme = (target as? MtzStudioTarget.Edit)?.theme,
+                        repository = container.themes,
+                        isShizukuConnected = shizukuState is ShizukuState.Connected,
+                        onClose = { mtzStudioTarget = null },
+                        onBanner = showBanner,
+                        onDirtyChange = { studioDirty = it },
+                        onBusyChange = { studioBusy = it },
+                        filePickerBackend = filePickerBackend,
+                        availableWidgets = attachableWidgets,
+                        onExportWidgetsForAttach = { ids, stageDir ->
+                            container.widgets.exportBundlesForMtzAttach(ids, stageDir)
+                        }
+                    )
+                }
             }
         }
 
@@ -556,19 +710,33 @@ fun AetherRoot(
         )
 
         DiscardChangesDialog(
-            visible = pendingRouteTab != null,
-            onKeepEditing = { pendingRouteTab = null },
+            visible = pendingRouteTab != null || pendingOverlayClose != null,
+            onKeepEditing = {
+                pendingRouteTab = null
+                pendingOverlayClose = null
+            },
             onDiscard = {
                 if (studioBusy) {
                     pendingRouteTab = null
+                    pendingOverlayClose = null
                     showBanner("Wait for .mtz build to finish", AetherBannerTone.INFO)
                     return@DiscardChangesDialog
                 }
                 val tab = pendingRouteTab
+                val closeTarget = pendingOverlayClose
                 pendingRouteTab = null
+                pendingOverlayClose = null
                 studioDirty = false
-                if (tab != null) {
-                    applyRoute(tab)
+                when {
+                    tab != null -> applyRoute(tab)
+                    closeTarget == PendingOverlayClose.WidgetStudio -> {
+                        revealSystemWallpaper = false
+                        onRevealSystemWallpaperChange(false)
+                        studioWidget = null
+                    }
+                    closeTarget == PendingOverlayClose.MtzStudio -> {
+                        mtzStudioTarget = null
+                    }
                 }
             }
         )

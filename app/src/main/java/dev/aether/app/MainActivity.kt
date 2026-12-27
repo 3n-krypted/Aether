@@ -12,12 +12,14 @@ import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
+import androidx.compose.ui.graphics.toArgb
 import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
@@ -36,7 +38,7 @@ class MainActivity : ComponentActivity() {
     private var routeRequestSeq by mutableLongStateOf(0L)
     private var routeTargetTab by mutableIntStateOf(0)
     private var revealSystemWallpaper by mutableStateOf(false)
-    private var currentIsDark by mutableStateOf(true)
+    private var currentWindowBgArgb by mutableIntStateOf(Color.TRANSPARENT)
     private var externalBannerSeq by mutableLongStateOf(0L)
     private var externalBannerMessage by mutableStateOf("")
     private var externalBannerTone by mutableStateOf(AetherBannerTone.INFO)
@@ -61,29 +63,31 @@ class MainActivity : ComponentActivity() {
             )
             val isDark = resolveAetherIsDark(appearance.themeMode)
 
-            DisposableEffect(isDark) {
-                currentIsDark = isDark
-                enableEdgeToEdge(
-                    statusBarStyle = if (isDark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    },
-                    navigationBarStyle = if (isDark) {
-                        SystemBarStyle.dark(Color.TRANSPARENT)
-                    } else {
-                        SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
-                    }
-                )
-                applySystemWallpaperWindow(revealSystemWallpaper, isDark)
-                onDispose {}
-            }
-
             AetherTheme(
                 themeMode = appearance.themeMode,
                 colorSource = appearance.colorSource,
                 transparentCanvas = revealSystemWallpaper
             ) {
+                val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()
+
+                DisposableEffect(revealSystemWallpaper, windowBgArgb, isDark) {
+                    currentWindowBgArgb = windowBgArgb
+                    enableEdgeToEdge(
+                        statusBarStyle = if (isDark) {
+                            SystemBarStyle.dark(Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        },
+                        navigationBarStyle = if (isDark) {
+                            SystemBarStyle.dark(Color.TRANSPARENT)
+                        } else {
+                            SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
+                        }
+                    )
+                    applySystemWallpaperWindow(revealSystemWallpaper, windowBgArgb)
+                    onDispose {}
+                }
+
                 AetherRoot(
                     container = container,
                     appearance = appearance,
@@ -107,7 +111,7 @@ class MainActivity : ComponentActivity() {
                     onRevealSystemWallpaperChange = { show ->
                         if (revealSystemWallpaper != show) {
                             revealSystemWallpaper = show
-                            applySystemWallpaperWindow(show, currentIsDark)
+                            applySystemWallpaperWindow(show, currentWindowBgArgb)
                         }
                     }
                 )
@@ -131,14 +135,13 @@ class MainActivity : ComponentActivity() {
         }
     }
 
-    private fun applySystemWallpaperWindow(reveal: Boolean, isDark: Boolean) {
+    private fun applySystemWallpaperWindow(reveal: Boolean, backgroundArgb: Int) {
         if (reveal) {
             window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
         } else {
             window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-            val surfaceHex = if (isDark) 0xFF111114.toInt() else 0xFFFAF9F6.toInt()
-            window.setBackgroundDrawable(ColorDrawable(surfaceHex))
+            window.setBackgroundDrawable(ColorDrawable(backgroundArgb))
         }
         window.decorView.invalidate()
     }

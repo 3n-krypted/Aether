@@ -22,7 +22,13 @@ data class ThemeGuardSnapshot(
     val isEnabledInSettings: Boolean = false,
     val isServiceConnected: Boolean = false,
     val blockedCount: Int = 0,
-    val lastBlockedAtMs: Long = 0L
+    val lastBlockedAtMs: Long = 0L,
+    val isBootStartBlocked: Boolean = false,
+    val lastStartRestrictedAtMs: Long = 0L,
+    val lastStartRestrictedReason: String? = null,
+    val isTimedOut: Boolean = false,
+    val lastTimeoutAtMs: Long = 0L,
+    val lastTimeoutReason: String? = null
 ) {
     val isActive: Boolean
         get() = isServiceConnected
@@ -43,6 +49,12 @@ object ThemeGuardState {
     private const val KEY_GUARD_ENABLED = "guard_foreground_enabled"
     private const val KEY_BLOCKED_COUNT = "blocked_count"
     private const val KEY_LAST_BLOCKED_AT = "last_blocked_at"
+    private const val KEY_BOOT_START_BLOCKED = "boot_start_blocked"
+    private const val KEY_LAST_START_RESTRICTED_AT = "last_start_restricted_at"
+    private const val KEY_LAST_START_RESTRICTED_REASON = "last_start_restricted_reason"
+    private const val KEY_TIMED_OUT = "fgs_timed_out"
+    private const val KEY_LAST_TIMEOUT_AT = "last_timeout_at"
+    private const val KEY_LAST_TIMEOUT_REASON = "last_timeout_reason"
 
     @Volatile
     private var serviceConnectedFlag: Boolean = false
@@ -74,7 +86,13 @@ object ThemeGuardState {
             isEnabledInSettings = isDesiredEnabled(appContext),
             isServiceConnected = serviceConnectedFlag,
             blockedCount = prefs.getInt(KEY_BLOCKED_COUNT, 0),
-            lastBlockedAtMs = prefs.getLong(KEY_LAST_BLOCKED_AT, 0L)
+            lastBlockedAtMs = prefs.getLong(KEY_LAST_BLOCKED_AT, 0L),
+            isBootStartBlocked = prefs.getBoolean(KEY_BOOT_START_BLOCKED, false),
+            lastStartRestrictedAtMs = prefs.getLong(KEY_LAST_START_RESTRICTED_AT, 0L),
+            lastStartRestrictedReason = prefs.getString(KEY_LAST_START_RESTRICTED_REASON, null),
+            isTimedOut = prefs.getBoolean(KEY_TIMED_OUT, false),
+            lastTimeoutAtMs = prefs.getLong(KEY_LAST_TIMEOUT_AT, 0L),
+            lastTimeoutReason = prefs.getString(KEY_LAST_TIMEOUT_REASON, null)
         )
         _state.value = snap
         return snap
@@ -87,14 +105,126 @@ object ThemeGuardState {
         }
     }
 
+    internal fun applyConnectedTransition(
+        current: ThemeGuardSnapshot,
+        connected: Boolean
+    ): ThemeGuardSnapshot = if (connected) {
+        current.copy(
+            isServiceConnected = true,
+            isBootStartBlocked = false,
+            lastStartRestrictedReason = null,
+            isTimedOut = false,
+            lastTimeoutReason = null
+        )
+    } else {
+        current.copy(isServiceConnected = false)
+    }
+
+    internal fun applyBlockedTransition(
+        current: ThemeGuardSnapshot,
+        timestampMs: Long
+    ): ThemeGuardSnapshot = current.copy(
+        blockedCount = current.blockedCount + 1,
+        lastBlockedAtMs = timestampMs
+    )
+
+    internal fun applyStartRestrictedTransition(
+        current: ThemeGuardSnapshot,
+        timestampMs: Long,
+        reason: String
+    ): ThemeGuardSnapshot {
+        val normalizedReason = reason.trim().ifEmpty { "Foreground service start restricted by OS" }
+        return current.copy(
+            isServiceConnected = false,
+            isBootStartBlocked = true,
+            lastStartRestrictedAtMs = timestampMs,
+            lastStartRestrictedReason = normalizedReason
+        )
+    }
+
+    internal fun applyTimeoutTransition(
+        current: ThemeGuardSnapshot,
+        timestampMs: Long,
+        reason: String
+    ): ThemeGuardSnapshot {
+        val normalizedReason = reason.trim().ifEmpty { "Foreground service timeout reached" }
+        return current.copy(
+            isServiceConnected = false,
+            isTimedOut = true,
+            lastTimeoutAtMs = timestampMs,
+            lastTimeoutReason = normalizedReason
+        )
+    }
+
+    internal fun applyResetStatsTransition(
+        current: ThemeGuardSnapshot
+    ): ThemeGuardSnapshot = current.copy(
+        blockedCount = 0,
+        lastBlockedAtMs = 0L
+    )
+
     internal fun setServiceConnected(context: Context, connected: Boolean) {
+        val appContext = context.applicationContext
         serviceConnectedFlag = connected
-        refresh(context)
+        if (connected) {
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BOOT_START_BLOCKED, false)
+                .remove(KEY_LAST_START_RESTRICTED_REASON)
+                .putBoolean(KEY_TIMED_OUT, false)
+                .remove(KEY_LAST_TIMEOUT_REASON)
+                .apply()
+        }
+        refresh(appContext)
         if (connected) {
             onGuardEvent?.invoke("[guard] Theme Guard active (silent foreground service) — intercepting CHECK_TIME_UP")
         } else {
             onGuardEvent?.invoke("[guard] Theme Guard stopped")
         }
+    }
+
+    internal fun recordStartRestricted(
+        context: Context,
+        reason: String,
+        fromBoot: Boolean = false
+    ) {
+        val appContext = context.applicationContext
+        val now = System.currentTimeMillis()
+        val next = applyStartRestrictedTransition(_state.value, now, reason)
+        serviceConnectedFlag = false
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_BOOT_START_BLOCKED, next.isBootStartBlocked)
+            .putLong(KEY_LAST_START_RESTRICTED_AT, next.lastStartRestrictedAtMs)
+            .putString(KEY_LAST_START_RESTRICTED_REASON, next.lastStartRestrictedReason)
+            .apply()
+        refresh(appContext)
+        val tag = if (fromBoot) "Boot start blocked" else "Start restricted"
+        onGuardEvent?.invoke("[guard] $tag: ${next.lastStartRestrictedReason}")
+    }
+
+    internal fun recordTimeout(
+        context: Context,
+        startId: Int,
+        fgsType: Int? = null
+    ) {
+        val appContext = context.applicationContext
+        val now = System.currentTimeMillis()
+        val reason = if (fgsType != null) {
+            "FGS timeout (startId=$startId, fgsType=$fgsType)"
+        } else {
+            "FGS timeout (startId=$startId)"
+        }
+        val next = applyTimeoutTransition(_state.value, now, reason)
+        serviceConnectedFlag = false
+        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            .edit()
+            .putBoolean(KEY_TIMED_OUT, next.isTimedOut)
+            .putLong(KEY_LAST_TIMEOUT_AT, next.lastTimeoutAtMs)
+            .putString(KEY_LAST_TIMEOUT_REASON, next.lastTimeoutReason)
+            .apply()
+        refresh(appContext)
+        onGuardEvent?.invoke("[guard] Timed out — stopped cleanly (${next.lastTimeoutReason})")
     }
 
     internal fun recordBlocked(context: Context, action: String) {
@@ -168,7 +298,13 @@ object ThemeGuardState {
                 )
             }
         } else {
-            prefs.edit().putBoolean(KEY_GUARD_ENABLED, false).apply()
+            prefs.edit()
+                .putBoolean(KEY_GUARD_ENABLED, false)
+                .putBoolean(KEY_BOOT_START_BLOCKED, false)
+                .remove(KEY_LAST_START_RESTRICTED_REASON)
+                .putBoolean(KEY_TIMED_OUT, false)
+                .remove(KEY_LAST_TIMEOUT_REASON)
+                .apply()
             ThemeGuardService.stop(appContext)
 
             if (shizuku.state.value is ShizukuState.Connected) {

@@ -87,7 +87,7 @@ import java.util.zip.CRC32
 import java.util.zip.ZipFile
 
 internal object ThemePreviewBitmapCache {
-    private val cache = object : LruCache<String, Bitmap>(16 * 1024) {
+    private val cache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
 
@@ -112,7 +112,7 @@ internal object ThemePreviewBitmapCache {
                 }
                 val opts = BitmapFactory.Options().apply {
                     inSampleSize = sample
-                    inPreferredConfig = Bitmap.Config.RGB_565
+                    inPreferredConfig = Bitmap.Config.ARGB_8888
                 }
                 BitmapFactory.decodeFile(file.absolutePath, opts)
             }.getOrNull()?.also { bmp ->

@@ -41,10 +41,13 @@ import dev.aether.feature.widgets.schema.ShapeLayer
 import dev.aether.feature.widgets.schema.TextLayer
 import dev.aether.feature.widgets.schema.WidgetLayer
 import dev.aether.feature.widgets.schema.WidgetPreset
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -213,6 +216,7 @@ class WidgetRepository(
                 cfg.copy(styleOverrides = next)
             }
             refreshAllWidgets(updated)
+            scheduleGeneratedPreviewsForBundle(bundleId, updated)
         }
 
     suspend fun resetStyleOverride(bundleId: String) = withContext(Dispatchers.IO) {
@@ -220,6 +224,7 @@ class WidgetRepository(
             cfg.copy(styleOverrides = cfg.styleOverrides - bundleId)
         }
         refreshAllWidgets(updated)
+        scheduleGeneratedPreviewsForBundle(bundleId, updated)
     }
 
     suspend fun importJsonString(rawJson: String): Result<WidgetBundleRecord> =
@@ -498,6 +503,9 @@ class WidgetRepository(
                 }
             }
             refreshAllWidgets(updatedCfg)
+            if (bundleRecord != null) {
+                scheduleGeneratedPreviewsForBundle(bundleRecord.id, updatedCfg, bundleOverride = bundleRecord)
+            }
         }
         res
     }
@@ -530,7 +538,9 @@ class WidgetRepository(
             )
             updateBundles { list -> list.map { if (it.id == bundleId) updated else it } }
             if (refreshAfter) {
-                refreshAllWidgets()
+                val cfg = config.first()
+                refreshAllWidgets(cfg)
+                scheduleGeneratedPreviewsForBundle(bundleId, cfg, bundleOverride = updated)
             }
             updated to report.skippedLayers
         }
@@ -1737,6 +1747,9 @@ class WidgetRepository(
             val bundle = bundles.first().firstOrNull { it.id == bundleId }
             val styleOverride = updatedCfg.styleOverrides[bundleId] ?: WidgetStyleOverride()
             dispatcher.updateSingleWidget(appWidgetId, slot, bundle, updatedCfg.toggleStates, styleOverride)
+            if (bundle != null) {
+                scheduleGeneratedPreview(slot, bundle, updatedCfg)
+            }
             WidgetUpdateScheduler.syncMinuteAlarm(
                 appContext,
                 updatedCfg.liveTickEnabled && dispatcher.hasAnyActiveWidgets()
@@ -1808,6 +1821,9 @@ class WidgetRepository(
             cfg.copy(slotBindings = mutable)
         }
         refreshAllWidgets(updatedConfig)
+        if (slot != null) {
+            scheduleGeneratedPreviewsForSlot(slot, bundleId, updatedConfig)
+        }
     }
 
     suspend fun setLiveTickEnabled(enabled: Boolean) {
@@ -2149,7 +2165,70 @@ class WidgetRepository(
         return result
     }
 
+    private fun scheduleGeneratedPreview(
+        slot: WidgetSlot,
+        bundle: WidgetBundleRecord,
+        cfg: WidgetEngineConfig
+    ) {
+        previewScope.launch {
+            val styleOverride = cfg.styleOverrides[bundle.id] ?: WidgetStyleOverride()
+            dispatcher.publishGeneratedPreviewIfEligible(
+                slot = slot,
+                bundle = bundle,
+                toggleStates = cfg.toggleStates,
+                styleOverride = styleOverride,
+                cycleStates = cfg.cycleStates
+            )
+        }
+    }
+
+    private fun scheduleGeneratedPreviewsForSlot(
+        slot: WidgetSlot,
+        bundleId: String,
+        cfg: WidgetEngineConfig
+    ) {
+        previewScope.launch {
+            val bundle = lastBundles.firstOrNull { it.id == bundleId }
+                ?: runCatching { bundles.first().firstOrNull { it.id == bundleId } }.getOrNull()
+                ?: return@launch
+            val styleOverride = cfg.styleOverrides[bundle.id] ?: WidgetStyleOverride()
+            dispatcher.publishGeneratedPreviewIfEligible(
+                slot = slot,
+                bundle = bundle,
+                toggleStates = cfg.toggleStates,
+                styleOverride = styleOverride,
+                cycleStates = cfg.cycleStates
+            )
+        }
+    }
+
+    private fun scheduleGeneratedPreviewsForBundle(
+        bundleId: String,
+        cfg: WidgetEngineConfig,
+        bundleOverride: WidgetBundleRecord? = null
+    ) {
+        val targetSlots = WidgetSlot.entries.filter { cfg.slotBindings[it] == bundleId }
+        if (targetSlots.isEmpty()) return
+        previewScope.launch {
+            val bundle = bundleOverride
+                ?: lastBundles.firstOrNull { it.id == bundleId }
+                ?: runCatching { bundles.first().firstOrNull { it.id == bundleId } }.getOrNull()
+                ?: return@launch
+            val styleOverride = cfg.styleOverrides[bundle.id] ?: WidgetStyleOverride()
+            for (slot in targetSlots) {
+                dispatcher.publishGeneratedPreviewIfEligible(
+                    slot = slot,
+                    bundle = bundle,
+                    toggleStates = cfg.toggleStates,
+                    styleOverride = styleOverride,
+                    cycleStates = cfg.cycleStates
+                )
+            }
+        }
+    }
+
     companion object {
+        private val previewScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private const val MTZ_AETHER_WIDGETS_PREFIX = "aether_widgets/"
         private const val MAX_IMPORT_BYTES = 100 * 1024 * 1024
         private const val MAX_CANDIDATE_JSON_BYTES = 2L * 1024L * 1024L

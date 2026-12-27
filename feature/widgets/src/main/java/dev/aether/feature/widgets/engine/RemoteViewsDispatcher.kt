@@ -2,6 +2,7 @@ package dev.aether.feature.widgets.engine
 
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
+import android.appwidget.AppWidgetProviderInfo
 import android.content.ComponentName
 import android.content.Context
 import android.content.Intent
@@ -71,6 +72,7 @@ import dev.aether.feature.widgets.schema.VolumeUpAction
 import dev.aether.feature.widgets.schema.WidgetPreset
 import java.io.File
 import java.io.FileOutputStream
+import java.security.MessageDigest
 import java.util.Locale
 import kotlin.math.sqrt
 
@@ -730,6 +732,115 @@ class RemoteViewsDispatcher(
         }
     }
 
+    /**
+     * Publishes a bounded, slot-matched generated widget preview on Android 15+ (API 35+)
+     * via [AppWidgetManager.setWidgetPreview], gated by a >=35-minute per-slot cooldown and
+     * deterministic content hash deduplication. Never mutates live widget state.
+     */
+    fun publishGeneratedPreviewIfEligible(
+        slot: WidgetSlot,
+        bundle: WidgetBundleRecord?,
+        toggleStates: Map<String, Boolean>,
+        styleOverride: WidgetStyleOverride = WidgetStyleOverride(),
+        cycleStates: Map<String, Int> = emptyMap(),
+        nowEpochMs: Long = System.currentTimeMillis()
+    ): Boolean {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.VANILLA_ICE_CREAM) return false
+        if (bundle == null) return false
+
+        return synchronized(previewLocks.getOrPut(slot) { Any() }) {
+            runCatching {
+                val bundleDir = File(bundle.bundleDirPath)
+                val presetFile = File(bundleDir, "preset.json")
+                if (!presetFile.exists()) return@runCatching false
+
+                val rawPreset = presetFile.readText(Charsets.UTF_8)
+                val nightMode = appContext.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK
+                val (previewW, previewH) = computePreviewDimensions(slot)
+                val candidateHash = computePreviewHash(
+                    slot = slot,
+                    bundleId = bundle.id,
+                    presetJson = rawPreset,
+                    styleOverride = styleOverride,
+                    nightModeMask = nightMode,
+                    widthPx = previewW,
+                    heightPx = previewH
+                )
+
+                val prefs = appContext.getSharedPreferences(PREVIEW_PREFS_NAME, Context.MODE_PRIVATE)
+                val hashKey = "h_${slot.name}"
+                val timeKey = "ts_${slot.name}"
+                val lastHash = prefs.getString(hashKey, null)
+                val lastPublishedMs = prefs.getLong(timeKey, 0L)
+
+                val decision = evaluatePreviewPublishEligibility(
+                    nowEpochMs = nowEpochMs,
+                    lastPublishedEpochMs = lastPublishedMs,
+                    lastPublishedHash = lastHash,
+                    candidateHash = candidateHash
+                )
+                if (!decision.shouldPublish) {
+                    Log.d(TAG, "Skip generated preview slot=$slot reason=${decision.reason}")
+                    return@runCatching false
+                }
+
+                val preset = loadPresetCached(presetFile) ?: return@runCatching false
+                val rawBitmap = renderer.render(
+                    preset = preset,
+                    bundleDir = bundleDir,
+                    targetWidthPx = previewW,
+                    targetHeightPx = previewH,
+                    toggleStates = toggleStates,
+                    styleOverride = styleOverride,
+                    fillTargetBounds = true,
+                    cycleStates = cycleStates
+                )
+                val safeBitmap = try {
+                    downsampleUnderBinderLimit(rawBitmap, MAX_PREVIEW_BITMAP_BYTES)
+                } catch (t: Throwable) {
+                    if (!rawBitmap.isRecycled) rawBitmap.recycle()
+                    throw t
+                }
+                val sentW = safeBitmap.width
+                val sentH = safeBitmap.height
+
+                val accepted = try {
+                    val previewViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                        setImageViewBitmap(R.id.widget_canvas_image, safeBitmap)
+                        setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
+                        setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                        setViewVisibility(R.id.widget_canvas_back, View.GONE)
+                        setContentDescription(R.id.widget_root, bundle.name)
+                    }
+                    widgetManager.setWidgetPreview(
+                        providerComponent(slot),
+                        AppWidgetProviderInfo.WIDGET_CATEGORY_HOME_SCREEN,
+                        previewViews
+                    )
+                } finally {
+                    if (safeBitmap !== rawBitmap && !safeBitmap.isRecycled) safeBitmap.recycle()
+                    if (!rawBitmap.isRecycled) rawBitmap.recycle()
+                }
+
+                // Back off >=35 min even when OS rate-limits, but only store hash when accepted
+                // so a throttled update retries cleanly once cooldown expires.
+                prefs.edit()
+                    .putLong(timeKey, nowEpochMs)
+                    .apply {
+                        if (accepted) {
+                            putString(hashKey, candidateHash)
+                        }
+                    }
+                    .apply()
+
+                Log.d(TAG, "Generated preview slot=$slot accepted=$accepted size=${sentW}x${sentH}")
+                accepted
+            }.onFailure { err ->
+                Log.w(TAG, "publishGeneratedPreviewIfEligible failed for slot=$slot: ${err.message}")
+            }.getOrDefault(false)
+        }
+    }
+
     private fun resolveTargetPixels(
         appWidgetId: Int,
         slot: WidgetSlot,
@@ -1376,6 +1487,7 @@ class RemoteViewsDispatcher(
         private val activeAnimIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         private val animLayerVisibleIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         private val widgetLocks = ConcurrentHashMap<Int, Any>()
+        private val previewLocks = ConcurrentHashMap<WidgetSlot, Any>()
         private val animGenerations = ConcurrentHashMap<Int, AtomicLong>()
         private val optimisticHoldUntilMs = ConcurrentHashMap<Int, Long>()
         private val presetCache = ConcurrentHashMap<String, Pair<String, WidgetPreset>>()
@@ -1387,6 +1499,87 @@ class RemoteViewsDispatcher(
 
         private const val LAYOUT_PREFS_NAME = "aether_widget_layout_v2"
         private const val CURRENT_LAYOUT_VERSION = 3
+
+        internal const val PREVIEW_PREFS_NAME = "aether_widget_previews_v1"
+        internal const val PREVIEW_COOLDOWN_MS = 35L * 60L * 1000L
+        internal const val MAX_PREVIEW_BITMAP_BYTES = 660_000
+        private const val PREVIEW_SCHEMA_VERSION = 1
+
+        internal data class PreviewPublishDecision(
+            val shouldPublish: Boolean,
+            val reason: String
+        )
+
+        internal fun evaluatePreviewPublishEligibility(
+            nowEpochMs: Long,
+            lastPublishedEpochMs: Long,
+            lastPublishedHash: String?,
+            candidateHash: String,
+            cooldownMs: Long = PREVIEW_COOLDOWN_MS
+        ): PreviewPublishDecision {
+            if (candidateHash.isBlank()) {
+                return PreviewPublishDecision(false, "empty_hash")
+            }
+            if (lastPublishedHash == candidateHash) {
+                return PreviewPublishDecision(false, "hash_unchanged")
+            }
+            if (lastPublishedEpochMs > 0L) {
+                val elapsedMs = nowEpochMs - lastPublishedEpochMs
+                if (elapsedMs in 0L until cooldownMs) {
+                    return PreviewPublishDecision(false, "cooldown_active")
+                }
+            }
+            return PreviewPublishDecision(true, "eligible")
+        }
+
+        internal fun computePreviewDimensions(
+            slot: WidgetSlot,
+            scale: Float = 3f,
+            maxEdgePx: Int = 960,
+            maxBytes: Int = MAX_PREVIEW_BITMAP_BYTES
+        ): Pair<Int, Int> {
+            val rawW = (slot.defaultWidthDp * scale).coerceAtLeast(1f)
+            val rawH = (slot.defaultHeightDp * scale).coerceAtLeast(1f)
+            val edgeFactor = min(1f, maxEdgePx.toFloat() / max(rawW, rawH))
+            val edgeW = rawW * edgeFactor
+            val edgeH = rawH * edgeFactor
+            val rawBytes = edgeW * edgeH * 4f
+            val byteFactor = if (rawBytes > maxBytes) {
+                sqrt(maxBytes.toDouble() / rawBytes.toDouble()).toFloat() * 0.98f
+            } else {
+                1f
+            }
+            val w = (edgeW * byteFactor).roundToInt().coerceAtLeast(64)
+            val h = (edgeH * byteFactor).roundToInt().coerceAtLeast(64)
+            return w to h
+        }
+
+        internal fun computePreviewHash(
+            slot: WidgetSlot,
+            bundleId: String,
+            presetJson: String,
+            styleOverride: WidgetStyleOverride,
+            nightModeMask: Int,
+            widthPx: Int,
+            heightPx: Int
+        ): String {
+            val payload = buildString {
+                append(PREVIEW_SCHEMA_VERSION).append('|')
+                append(slot.name).append('|')
+                append(bundleId).append('|')
+                append(widthPx).append('x').append(heightPx).append('|')
+                append(nightModeMask).append('|')
+                append(styleOverride.toString()).append('|')
+                append(presetJson.replace("\r\n", "\n").replace("\r", "\n").trim())
+            }
+            val digest = MessageDigest.getInstance("SHA-256")
+                .digest(payload.toByteArray(Charsets.UTF_8))
+            return buildString(digest.size * 2) {
+                for (b in digest) {
+                    append(String.format(Locale.US, "%02x", b))
+                }
+            }
+        }
 
         /**
          * Returns true ONLY when a preset uses spatial/dynamic motion tokens (`animX`, `animY`,

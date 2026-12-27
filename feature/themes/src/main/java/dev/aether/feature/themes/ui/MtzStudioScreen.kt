@@ -569,7 +569,18 @@ fun MtzStudioScreen(
         }
     }
 
-    BackHandler {
+    BackHandler(
+        enabled = isBuilding ||
+            filePickerImageTarget != null ||
+            showDiscard ||
+            showOverflowSheet ||
+            showWidgetAttachPicker ||
+            mixTargetTheme != null ||
+            showMixThemePicker ||
+            selectedSpecialAsset != null ||
+            selectedIconKey != null ||
+            showAppPicker
+    ) {
         when {
             isBuilding -> Unit
             filePickerImageTarget != null -> filePickerImageTarget = null
@@ -584,7 +595,6 @@ fun MtzStudioScreen(
             selectedSpecialAsset != null -> selectedSpecialAsset = null
             selectedIconKey != null -> selectedIconKey = null
             showAppPicker -> showAppPicker = false
-            else -> requestClose()
         }
     }
 
