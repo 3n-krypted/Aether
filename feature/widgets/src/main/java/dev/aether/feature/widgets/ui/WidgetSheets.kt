@@ -43,9 +43,6 @@ fun WidgetEngineSheet(
     onOpenExactAlarm: () -> Unit = {},
     onOpenMediaAccess: () -> Unit,
     onOpenAutostart: () -> Unit,
-    onCreateNewWidget: () -> Unit = {},
-    onOpenAetherEngine: () -> Unit = {},
-    onPasteJson: () -> Unit,
     onRefreshAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -54,17 +51,6 @@ fun WidgetEngineSheet(
         title = "Widget settings",
         onDismiss = onDismiss
     ) {
-        AetherSection(title = "Widget Studio") {
-            AetherActionRow(
-                label = "Create new widget",
-                labelColor = AetherColors.Accent,
-                showChevron = true,
-                onClick = onCreateNewWidget
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
         AetherSection(title = "Sync & permissions") {
             val mode = config.effectiveUpdateMode
             AetherConnectedRow(
@@ -148,24 +134,6 @@ fun WidgetEngineSheet(
                 label = "Background autostart",
                 showChevron = true,
                 onClick = onOpenAutostart
-            )
-        }
-
-        Spacer(modifier = Modifier.height(14.dp))
-
-        AetherSection(title = "Import tools") {
-            AetherActionRow(
-                label = "Smart paste JSON from clipboard",
-                labelColor = AetherColors.Accent,
-                showChevron = true,
-                onClick = onPasteJson
-            )
-            AetherDivider(startIndent = true)
-            AetherActionRow(
-                label = "Aether Engine",
-                trailingText = "GitHub & prompt",
-                showChevron = true,
-                onClick = onOpenAetherEngine
             )
         }
 

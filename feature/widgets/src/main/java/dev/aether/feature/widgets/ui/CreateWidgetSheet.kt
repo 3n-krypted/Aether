@@ -19,11 +19,14 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.CalendarToday
 import androidx.compose.material.icons.rounded.CropSquare
+import androidx.compose.material.icons.rounded.GridView
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Schedule
 import androidx.compose.material.icons.rounded.WatchLater
+import androidx.compose.material.icons.rounded.WbSunny
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -173,19 +176,15 @@ fun CreateWidgetSheet(
         onDismiss = { if (!isCreating) onDismiss() }
     ) {
         Column(
-            modifier = Modifier
-                .fillMaxWidth()
-                .heightIn(max = 600.dp)
-                .verticalScroll(rememberScrollState()),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
+            modifier = Modifier.fillMaxWidth()
         ) {
             Box(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .height(148.dp)
+                    .height(132.dp)
                     .clip(RoundedCornerShape(20.dp))
                     .background(MaterialTheme.colorScheme.surfaceContainerLowest)
-                    .padding(14.dp),
+                    .padding(12.dp),
                 contentAlignment = Alignment.Center
             ) {
                 val bmp = previewBitmap
@@ -196,7 +195,7 @@ fun CreateWidgetSheet(
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
                             .fillMaxWidth()
-                            .height(114.dp)
+                            .height(104.dp)
                     )
                 }
 
@@ -215,80 +214,92 @@ fun CreateWidgetSheet(
                 }
             }
 
-            OutlinedTextField(
-                value = widgetName,
-                onValueChange = { next -> widgetName = next.take(48) },
-                label = { Text("Name") },
-                placeholder = { Text(selectedTemplate.defaultName) },
-                singleLine = true,
-                shape = RoundedCornerShape(16.dp),
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Column(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .heightIn(min = 52.dp)
-            )
-
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Row(
+                    .weight(1f, fill = false)
+                    .verticalScroll(rememberScrollState()),
+                verticalArrangement = Arrangement.spacedBy(14.dp)
+            ) {
+                OutlinedTextField(
+                    value = widgetName,
+                    onValueChange = { next -> widgetName = next.take(48) },
+                    label = { Text("Name") },
+                    placeholder = { Text(selectedTemplate.defaultName) },
+                    singleLine = true,
+                    shape = RoundedCornerShape(16.dp),
                     modifier = Modifier
                         .fillMaxWidth()
-                        .padding(horizontal = 4.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Text(
-                        text = "Canvas size",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary
-                    )
-                    Text(
-                        text = selectedSize.subtitle,
-                        style = MaterialTheme.typography.bodySmall,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant
+                        .heightIn(min = 52.dp)
+                )
+
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 4.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text(
+                            text = "Canvas size",
+                            style = MaterialTheme.typography.labelLarge,
+                            color = MaterialTheme.colorScheme.primary
+                        )
+                        Text(
+                            text = selectedSize.subtitle,
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onSurfaceVariant
+                        )
+                    }
+                    AetherConnectedButtonGroup(
+                        options = WidgetCanvasPreset.entries.map { it to it.label },
+                        selected = selectedSize,
+                        onSelect = { selectedSize = it },
+                        itemHorizontalPadding = 4.dp,
+                        modifier = Modifier.fillMaxWidth()
                     )
                 }
-                AetherConnectedButtonGroup(
-                    options = WidgetCanvasPreset.entries.map { it to it.label },
-                    selected = selectedSize,
-                    onSelect = { selectedSize = it },
-                    itemHorizontalPadding = 4.dp,
-                    modifier = Modifier.fillMaxWidth()
-                )
-            }
 
-            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text(
-                    text = "Starter template",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
-                    modifier = Modifier.padding(start = 4.dp)
-                )
-                val rows = WidgetStarterTemplate.entries.chunked(2)
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    rows.forEach { rowTemplates ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp)
-                        ) {
-                            rowTemplates.forEach { template ->
-                                StarterTemplateCard(
-                                    template = template,
-                                    selected = template == selectedTemplate,
-                                    onClick = {
-                                        haptics.tick()
-                                        selectedTemplate = template
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                            if (rowTemplates.size == 1) {
-                                Spacer(modifier = Modifier.weight(1f))
+                    Text(
+                        text = "Starter template",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                        modifier = Modifier.padding(start = 4.dp)
+                    )
+                    val rows = WidgetStarterTemplate.entries.chunked(2)
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        rows.forEach { rowTemplates ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp)
+                            ) {
+                                rowTemplates.forEach { template ->
+                                    StarterTemplateCard(
+                                        template = template,
+                                        selected = template == selectedTemplate,
+                                        onClick = {
+                                            haptics.tick()
+                                            selectedTemplate = template
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                                if (rowTemplates.size == 1) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
                             }
                         }
                     }
                 }
+
+                Spacer(modifier = Modifier.height(2.dp))
             }
 
-            Spacer(modifier = Modifier.height(2.dp))
+            Spacer(modifier = Modifier.height(12.dp))
 
             AetherButton(
                 label = if (isCreating) "Creating…" else "Create & open Studio",
@@ -318,6 +329,9 @@ private fun StarterTemplateCard(
         WidgetStarterTemplate.LIVE_ANALOG_CLOCK -> Icons.Rounded.WatchLater
         WidgetStarterTemplate.MEDIA_DECK -> Icons.Rounded.MusicNote
         WidgetStarterTemplate.SYSTEM_PILL -> Icons.Rounded.Memory
+        WidgetStarterTemplate.WEATHER -> Icons.Rounded.WbSunny
+        WidgetStarterTemplate.CALENDAR_AGENDA -> Icons.Rounded.CalendarToday
+        WidgetStarterTemplate.QUICK_CONTROLS -> Icons.Rounded.GridView
     }
     val shape = RoundedCornerShape(16.dp)
 
@@ -344,8 +358,8 @@ private fun StarterTemplateCard(
         }
     ) {
         Column(
-            modifier = Modifier.padding(horizontal = 14.dp, vertical = 12.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp)
+            modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+            verticalArrangement = Arrangement.spacedBy(3.dp)
         ) {
             Icon(
                 imageVector = icon,

@@ -29,7 +29,10 @@ enum class WidgetStarterTemplate(
     MINIMAL_CLOCK("minimal_clock", "Minimal Clock", "Adaptive time & date", "Minimal Clock"),
     LIVE_ANALOG_CLOCK("live_analog_clock", "Live Analog", "Ticking seconds hand", "Live Analog Clock"),
     MEDIA_DECK("media_deck", "Media Deck", "Art, progress & controls", "Media Deck"),
-    SYSTEM_PILL("system_pill", "System Pill", "Battery, RAM & disk", "System Pill")
+    SYSTEM_PILL("system_pill", "System Pill", "Battery, RAM & disk", "System Pill"),
+    WEATHER("weather", "Weather", "Temp, condition & forecast", "Weather"),
+    CALENDAR_AGENDA("calendar_agenda", "Calendar Agenda", "Next event & countdown", "Agenda"),
+    QUICK_CONTROLS("quick_controls", "Quick Controls", "Wi-Fi, BT, data & torch", "Quick Controls")
 }
 
 object WidgetTemplates {
@@ -52,9 +55,19 @@ object WidgetTemplates {
     private const val ICON_PLAY = "M8 5v14l11-7z"
     private const val ICON_PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z"
     private const val ICON_MUSIC = "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"
+    private const val ICON_CLOUD = "M19.35 10.04C18.67 6.59 15.64 4 12 4 9.11 4 6.6 5.64 5.35 8.04 2.34 8.36 0 10.91 0 14c0 3.31 2.69 6 6 6h13c2.76 0 5-2.24 5-5 0-2.64-2.05-4.78-4.65-4.96z"
+    private const val ICON_REFRESH = "M17.65 6.35C16.2 4.9 14.21 4 12 4c-4.42 0-7.99 3.58-7.99 8s3.57 8 7.99 8c3.73 0 6.84-2.55 7.73-6h-2.08c-.82 2.33-3.04 4-5.65 4-3.31 0-6-2.69-6-6s2.69-6 6-6c1.66 0 3.14.69 4.22 1.78L13 11h7V4l-2.35 2.35z"
+    private const val ICON_WIFI = "M12 16.4 C11.01 16.4 10.2 17.21 10.2 18.2 S11.01 20 12 20 S13.8 19.19 13.8 18.2 S12.99 16.4 12 16.4 Z M7.62 14.62 A6.2 6.2 0 0 1 16.38 14.62 L14.97 16.03 A4.2 4.2 0 0 0 9.03 16.03 Z M4.65 11.65 A10.4 10.4 0 0 1 19.35 11.65 L17.94 13.06 A8.4 8.4 0 0 0 6.06 13.06 Z M1.68 8.68 A14.6 14.6 0 0 1 22.32 8.68 L20.91 10.09 A12.6 12.6 0 0 0 3.09 10.09 Z"
+    private const val ICON_BLUETOOTH = "M17.71 7.71L12 2h-1v7.59L6.41 5 5 6.41 10.59 12 5 17.59 6.41 19 11 14.41V22h1l5.71-5.71-4.3-4.29 4.3-4.29zM13 5.83l1.88 1.88L13 9.59V5.83zm1.88 10.46L13 18.17v-3.76l1.88 1.88z"
+    private const val ICON_DATA = "M16 17.01V10h-2v7.01h-3L15 21l4-3.99h-3zM9 3L5 6.99h3V14h2V6.99h3L9 3z"
+    private const val ICON_TORCH = "M6 2h12v3H6V2zm0 5l2 3v12h8V10l2-3H6zm6 8.5c-.83 0-1.5-.67-1.5-1.5s.67-1.5 1.5-1.5 1.5.67 1.5 1.5-.67 1.5-1.5 1.5z"
+    private const val ICON_DND = "M12 2C6.48 2 2 6.48 2 12s4.48 10 10 10 10-4.48 10-10S17.52 2 12 2zm5 11H7v-2h10v2z"
+    private const val ICON_MOON = "M12 3 A9 9 0 1 0 21 12 A7 7 0 0 1 12 3 Z"
 
     private const val VISIBLE_PLAYING = "\$if(mi(state)=PLAYING, 1, 0)\$"
     private const val VISIBLE_NOT_PLAYING = "\$if(mi(state)=PLAYING, 0, 1)\$"
+    private const val VISIBLE_CAL2 = "\$if(ci(title, 1)!=\"\", 1, 0)\$"
+    private const val VISIBLE_CAL3 = "\$if(ci(title, 2)!=\"\", 1, 0)\$"
     private const val ALARM_OR_STATUS = "\$if(si(alarmt)!=\"\", si(alarmt), bi(status))\$"
 
     fun buildPreset(
@@ -129,6 +142,30 @@ object WidgetTemplates {
             )
 
             WidgetStarterTemplate.SYSTEM_PILL -> buildSystemPill(
+                id = slug,
+                name = cleanName,
+                canvas = canvas,
+                backdrop = backdrop,
+                preset = canvasPreset
+            )
+
+            WidgetStarterTemplate.WEATHER -> buildWeather(
+                id = slug,
+                name = cleanName,
+                canvas = canvas,
+                backdrop = backdrop,
+                preset = canvasPreset
+            )
+
+            WidgetStarterTemplate.CALENDAR_AGENDA -> buildCalendarAgenda(
+                id = slug,
+                name = cleanName,
+                canvas = canvas,
+                backdrop = backdrop,
+                preset = canvasPreset
+            )
+
+            WidgetStarterTemplate.QUICK_CONTROLS -> buildQuickControls(
                 id = slug,
                 name = cleanName,
                 canvas = canvas,
@@ -1976,6 +2013,1600 @@ object WidgetTemplates {
                     action = RefreshAction
                 )
             )
+        )
+    }
+
+    private fun buildRefreshChipLayers(
+        x: Float,
+        y: Float,
+        size: Float
+    ): List<WidgetLayer> {
+        val iconSize = size * 0.52f
+        return listOf(
+            ShapeLayer(
+                shape = "circle",
+                x = x,
+                y = y,
+                width = size,
+                height = size,
+                fillColor = SURFACE_BTN
+            ),
+            PathLayer(
+                x = x + (size - iconSize) * 0.5f,
+                y = y + (size - iconSize) * 0.5f,
+                width = iconSize,
+                height = iconSize,
+                viewportWidth = 24f,
+                viewportHeight = 24f,
+                pathData = ICON_REFRESH,
+                fillColor = INK_SECONDARY
+            )
+        )
+    }
+
+    private fun buildWeather(
+        id: String,
+        name: String,
+        canvas: CanvasSpec,
+        backdrop: ShapeLayer,
+        preset: WidgetCanvasPreset
+    ): WidgetPreset {
+        val w = canvas.width
+        val h = canvas.height
+        val layers = mutableListOf<WidgetLayer>(backdrop)
+        val zones = mutableListOf<TouchZone>()
+
+        when (preset) {
+            WidgetCanvasPreset.SLOT_2X1 -> {
+                layers += PathLayer(
+                    x = 16f,
+                    y = 18f,
+                    width = 26f,
+                    height = 26f,
+                    viewportWidth = 24f,
+                    viewportHeight = 24f,
+                    pathData = ICON_CLOUD,
+                    fillColor = INK_PRIMARY
+                )
+                layers += TextLayer(
+                    x = 48f,
+                    y = 12f,
+                    width = 104f,
+                    height = 36f,
+                    text = "{{weather_temp}}",
+                    fontSize = 28f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.02f
+                )
+                layers += buildRefreshChipLayers(x = 158f, y = 16f, size = 26f)
+                layers += TextLayer(
+                    x = 16f,
+                    y = 50f,
+                    width = 168f,
+                    height = 20f,
+                    text = "{{weather_cond}}",
+                    fontSize = 12f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 16f,
+                    y = 71f,
+                    width = 168f,
+                    height = 17f,
+                    text = "H {{weather_hi}}  ·  L {{weather_lo}}",
+                    fontSize = 10.5f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                zones += TouchZone("refresh_weather", 148f, 0f, 52f, 48f, RefreshWeatherAction)
+                zones += TouchZone("open_weather_top", 0f, 0f, 148f, 48f, OpenUriAction("aether://weather"))
+                zones += TouchZone("open_weather_body", 0f, 48f, w, h - 48f, OpenUriAction("aether://weather"))
+            }
+
+            WidgetCanvasPreset.SLOT_4X1 -> {
+                layers += PathLayer(
+                    x = 18f,
+                    y = 35f,
+                    width = 30f,
+                    height = 30f,
+                    viewportWidth = 24f,
+                    viewportHeight = 24f,
+                    pathData = ICON_CLOUD,
+                    fillColor = INK_PRIMARY
+                )
+                layers += TextLayer(
+                    x = 56f,
+                    y = 20f,
+                    width = 92f,
+                    height = 60f,
+                    text = "{{weather_temp}}",
+                    fontSize = 36f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.03f
+                )
+                layers += TextLayer(
+                    x = 154f,
+                    y = 27f,
+                    width = 94f,
+                    height = 22f,
+                    text = "{{weather_city}}",
+                    fontSize = 13.5f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 154f,
+                    y = 51f,
+                    width = 94f,
+                    height = 20f,
+                    text = "{{weather_cond}}",
+                    fontSize = 11.5f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 250f,
+                    y = 28f,
+                    width = 92f,
+                    height = 20f,
+                    text = "{{weather_hi}} / {{weather_lo}}",
+                    fontSize = 12f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "right",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 250f,
+                    y = 52f,
+                    width = 92f,
+                    height = 18f,
+                    text = "HUM {{weather_humidity}}",
+                    fontSize = 10.5f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "right",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += buildRefreshChipLayers(x = 354f, y = 34f, size = 32f)
+                zones += TouchZone("refresh_weather", 344f, 0f, 56f, h, RefreshWeatherAction)
+                zones += TouchZone("open_weather", 0f, 0f, 344f, h, OpenUriAction("aether://weather"))
+            }
+
+            WidgetCanvasPreset.SLOT_2X2 -> {
+                layers += TextLayer(
+                    x = 18f,
+                    y = 18f,
+                    width = 126f,
+                    height = 24f,
+                    text = "{{weather_city}}",
+                    fontSize = 11.5f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.12f,
+                    uppercase = true,
+                    maxLines = 1
+                )
+                layers += buildRefreshChipLayers(x = 156f, y = 16f, size = 28f)
+                layers += PathLayer(
+                    x = 80f,
+                    y = 48f,
+                    width = 40f,
+                    height = 40f,
+                    viewportWidth = 24f,
+                    viewportHeight = 24f,
+                    pathData = ICON_CLOUD,
+                    fillColor = INK_PRIMARY
+                )
+                layers += TextLayer(
+                    x = 16f,
+                    y = 92f,
+                    width = 168f,
+                    height = 48f,
+                    text = "{{weather_temp}}",
+                    fontSize = 42f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    letterSpacing = -0.03f
+                )
+                layers += TextLayer(
+                    x = 16f,
+                    y = 142f,
+                    width = 168f,
+                    height = 20f,
+                    text = "{{weather_cond}}",
+                    fontSize = 12.5f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 16f,
+                    y = 166f,
+                    width = 168f,
+                    height = 18f,
+                    text = "H {{weather_hi}}  ·  L {{weather_lo}}",
+                    fontSize = 11f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                zones += TouchZone("refresh_weather", 146f, 0f, 54f, 54f, RefreshWeatherAction)
+                zones += TouchZone("open_weather_top", 0f, 0f, 146f, 54f, OpenUriAction("aether://weather"))
+                zones += TouchZone("open_weather_body", 0f, 54f, w, h - 54f, OpenUriAction("aether://weather"))
+            }
+
+            WidgetCanvasPreset.SLOT_4X2 -> {
+                layers += TextLayer(
+                    x = 22f,
+                    y = 20f,
+                    width = 156f,
+                    height = 20f,
+                    text = "{{weather_city}}",
+                    fontSize = 11.5f,
+                    fontWeight = "bold",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f,
+                    uppercase = true,
+                    maxLines = 1
+                )
+                layers += PathLayer(
+                    x = 22f,
+                    y = 48f,
+                    width = 34f,
+                    height = 34f,
+                    viewportWidth = 24f,
+                    viewportHeight = 24f,
+                    pathData = ICON_CLOUD,
+                    fillColor = INK_PRIMARY
+                )
+                layers += TextLayer(
+                    x = 64f,
+                    y = 42f,
+                    width = 116f,
+                    height = 46f,
+                    text = "{{weather_temp}}",
+                    fontSize = 38f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.03f
+                )
+                layers += TextLayer(
+                    x = 22f,
+                    y = 98f,
+                    width = 156f,
+                    height = 22f,
+                    text = "{{weather_cond}}",
+                    fontSize = 13.5f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 22f,
+                    y = 124f,
+                    width = 156f,
+                    height = 18f,
+                    text = "H {{weather_hi}}  ·  L {{weather_lo}}",
+                    fontSize = 11.5f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 22f,
+                    y = 148f,
+                    width = 156f,
+                    height = 18f,
+                    text = "FEELS {{weather_feels}} · {{weather_wind}}",
+                    fontSize = 10f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += ShapeLayer(
+                    shape = "rect",
+                    x = 190f,
+                    y = 24f,
+                    width = 1.5f,
+                    height = 142f,
+                    cornerRadius = 1f,
+                    fillColor = DIVIDER_COLOR
+                )
+                layers += TextLayer(
+                    x = 208f,
+                    y = 20f,
+                    width = 124f,
+                    height = 20f,
+                    text = "HOURLY",
+                    fontSize = 10.5f,
+                    fontWeight = "bold",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f
+                )
+                layers += buildRefreshChipLayers(x = 354f, y = 16f, size = 26f)
+
+                val hrTimes = listOf("{{weather_hr1_time}}", "{{weather_hr2_time}}", "{{weather_hr3_time}}")
+                val hrIcons = listOf("{{weather_hr1_icon}}", "{{weather_hr2_icon}}", "{{weather_hr3_icon}}")
+                val hrTemps = listOf("{{weather_hr1_temp}}", "{{weather_hr2_temp}}", "{{weather_hr3_temp}}")
+                for (i in 0 until 3) {
+                    val colX = 208f + i * 58f
+                    layers += ShapeLayer(
+                        shape = "rect",
+                        x = colX,
+                        y = 52f,
+                        width = 52f,
+                        height = 96f,
+                        cornerRadius = 14f,
+                        fillColor = SURFACE_CHIP
+                    )
+                    layers += TextLayer(
+                        x = colX,
+                        y = 62f,
+                        width = 52f,
+                        height = 18f,
+                        text = hrTimes[i],
+                        fontSize = 9.5f,
+                        fontWeight = "semibold",
+                        color = INK_SECONDARY,
+                        align = "center",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    layers += TextLayer(
+                        x = colX,
+                        y = 87f,
+                        width = 52f,
+                        height = 26f,
+                        text = hrIcons[i],
+                        fontSize = 17f,
+                        fontWeight = "normal",
+                        color = INK_PRIMARY,
+                        align = "center",
+                        verticalAlign = "center"
+                    )
+                    layers += TextLayer(
+                        x = colX,
+                        y = 119f,
+                        width = 52f,
+                        height = 20f,
+                        text = hrTemps[i],
+                        fontSize = 12f,
+                        fontWeight = "semibold",
+                        color = INK_PRIMARY,
+                        align = "center",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                }
+                layers += TextLayer(
+                    x = 208f,
+                    y = 156f,
+                    width = 168f,
+                    height = 18f,
+                    text = "HUM {{weather_humidity}}  ·  AQI {{weather_aqi}}",
+                    fontSize = 10f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                zones += TouchZone("refresh_weather", 344f, 0f, 56f, 50f, RefreshWeatherAction)
+                zones += TouchZone("open_weather_top", 0f, 0f, 344f, 50f, OpenUriAction("aether://weather"))
+                zones += TouchZone("open_weather_body", 0f, 50f, w, h - 50f, OpenUriAction("aether://weather"))
+            }
+
+            WidgetCanvasPreset.SLOT_4X4 -> {
+                layers += TextLayer(
+                    x = 26f,
+                    y = 24f,
+                    width = 296f,
+                    height = 26f,
+                    text = "{{weather_city}}",
+                    fontSize = 13f,
+                    fontWeight = "bold",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f,
+                    uppercase = true,
+                    maxLines = 1
+                )
+                layers += buildRefreshChipLayers(x = 342f, y = 20f, size = 32f)
+                layers += PathLayer(
+                    x = 28f,
+                    y = 64f,
+                    width = 56f,
+                    height = 56f,
+                    viewportWidth = 24f,
+                    viewportHeight = 24f,
+                    pathData = ICON_CLOUD,
+                    fillColor = INK_PRIMARY
+                )
+                layers += TextLayer(
+                    x = 96f,
+                    y = 56f,
+                    width = 162f,
+                    height = 68f,
+                    text = "{{weather_temp}}",
+                    fontSize = 54f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.04f
+                )
+                layers += TextLayer(
+                    x = 258f,
+                    y = 68f,
+                    width = 116f,
+                    height = 22f,
+                    text = "{{weather_cond}}",
+                    fontSize = 14f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "right",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 258f,
+                    y = 94f,
+                    width = 116f,
+                    height = 20f,
+                    text = "H {{weather_hi}} · L {{weather_lo}}",
+                    fontSize = 12f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "right",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+
+                val hrTimes = listOf("{{weather_hr1_time}}", "{{weather_hr2_time}}", "{{weather_hr3_time}}")
+                val hrIcons = listOf("{{weather_hr1_icon}}", "{{weather_hr2_icon}}", "{{weather_hr3_icon}}")
+                val hrTemps = listOf("{{weather_hr1_temp}}", "{{weather_hr2_temp}}", "{{weather_hr3_temp}}")
+                for (i in 0 until 3) {
+                    val colX = 26f + i * 122f
+                    layers += ShapeLayer(
+                        shape = "rect",
+                        x = colX,
+                        y = 140f,
+                        width = 104f,
+                        height = 78f,
+                        cornerRadius = 18f,
+                        fillColor = SURFACE_CHIP
+                    )
+                    layers += TextLayer(
+                        x = colX,
+                        y = 148f,
+                        width = 104f,
+                        height = 18f,
+                        text = hrTimes[i],
+                        fontSize = 10.5f,
+                        fontWeight = "semibold",
+                        color = INK_SECONDARY,
+                        align = "center",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    layers += TextLayer(
+                        x = colX,
+                        y = 167f,
+                        width = 104f,
+                        height = 24f,
+                        text = hrIcons[i],
+                        fontSize = 18f,
+                        fontWeight = "normal",
+                        color = INK_PRIMARY,
+                        align = "center",
+                        verticalAlign = "center"
+                    )
+                    layers += TextLayer(
+                        x = colX,
+                        y = 192f,
+                        width = 104f,
+                        height = 20f,
+                        text = hrTemps[i],
+                        fontSize = 13f,
+                        fontWeight = "semibold",
+                        color = INK_PRIMARY,
+                        align = "center",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                }
+
+                layers += ShapeLayer(
+                    shape = "rect",
+                    x = 26f,
+                    y = 234f,
+                    width = 348f,
+                    height = 1.5f,
+                    cornerRadius = 1f,
+                    fillColor = DIVIDER_COLOR
+                )
+                layers += TextLayer(
+                    x = 26f,
+                    y = 246f,
+                    width = 220f,
+                    height = 18f,
+                    text = "3-DAY FORECAST",
+                    fontSize = 10.5f,
+                    fontWeight = "bold",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f
+                )
+
+                val dayLabels = listOf("{{weather_d1_day}}", "{{weather_d2_day}}", "{{weather_d3_day}}")
+                val dayIcons = listOf("{{weather_d1_icon}}", "{{weather_d2_icon}}", "{{weather_d3_icon}}")
+                val dayLow = listOf("{{weather_d1_lo}}", "{{weather_d2_lo}}", "{{weather_d3_lo}}")
+                val dayHigh = listOf("{{weather_d1_hi}}", "{{weather_d2_hi}}", "{{weather_d3_hi}}")
+                for (i in 0 until 3) {
+                    val rowY = 269f + i * 26f
+                    layers += TextLayer(
+                        x = 26f,
+                        y = rowY,
+                        width = 76f,
+                        height = 22f,
+                        text = dayLabels[i],
+                        fontSize = 12.5f,
+                        fontWeight = "semibold",
+                        color = INK_PRIMARY,
+                        align = "left",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    layers += TextLayer(
+                        x = 112f,
+                        y = rowY,
+                        width = 40f,
+                        height = 22f,
+                        text = dayIcons[i],
+                        fontSize = 15f,
+                        fontWeight = "normal",
+                        color = INK_PRIMARY,
+                        align = "center",
+                        verticalAlign = "center"
+                    )
+                    layers += TextLayer(
+                        x = 188f,
+                        y = rowY,
+                        width = 58f,
+                        height = 22f,
+                        text = dayLow[i],
+                        fontSize = 12f,
+                        fontWeight = "medium",
+                        color = INK_MUTED,
+                        align = "right",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    layers += ShapeLayer(
+                        shape = "pill",
+                        x = 256f,
+                        y = rowY + 9f,
+                        width = 56f,
+                        height = 4f,
+                        fillColor = TRACK_COLOR
+                    )
+                    layers += TextLayer(
+                        x = 318f,
+                        y = rowY,
+                        width = 56f,
+                        height = 22f,
+                        text = dayHigh[i],
+                        fontSize = 12.5f,
+                        fontWeight = "semibold",
+                        color = INK_PRIMARY,
+                        align = "right",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                }
+
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 26f,
+                    y = 354f,
+                    width = 348f,
+                    height = 28f,
+                    fillColor = SURFACE_CHIP
+                )
+                layers += TextLayer(
+                    x = 36f,
+                    y = 354f,
+                    width = 328f,
+                    height = 28f,
+                    text = "FEELS {{weather_feels}}  ·  HUM {{weather_humidity}}  ·  {{weather_wind}}  ·  AQI {{weather_aqi}}",
+                    fontSize = 10f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+
+                zones += TouchZone("refresh_weather", 332f, 0f, 68f, 60f, RefreshWeatherAction)
+                zones += TouchZone("open_weather_top", 0f, 0f, 332f, 60f, OpenUriAction("aether://weather"))
+                zones += TouchZone("open_weather_body", 0f, 60f, w, h - 60f, OpenUriAction("aether://weather"))
+            }
+        }
+
+        return WidgetPreset(
+            schemaVersion = 2,
+            id = id,
+            name = name,
+            author = "Aether Studio",
+            canvas = canvas,
+            layers = layers,
+            touchZones = zones
+        )
+    }
+
+    private fun buildDateBadgeLayers(
+        x: Float,
+        y: Float,
+        width: Float,
+        height: Float,
+        cornerRadius: Float,
+        daySize: Float,
+        numSize: Float
+    ): List<WidgetLayer> = listOf(
+        ShapeLayer(
+            shape = "rect",
+            x = x,
+            y = y,
+            width = width,
+            height = height,
+            cornerRadius = cornerRadius,
+            fillColor = SURFACE_CHIP
+        ),
+        TextLayer(
+            x = x + 4f,
+            y = y + height * 0.14f,
+            width = width - 8f,
+            height = height * 0.24f,
+            text = "{{day_short}}",
+            fontSize = daySize,
+            fontWeight = "bold",
+            color = SECOND_ACCENT,
+            align = "center",
+            verticalAlign = "center",
+            letterSpacing = 0.12f,
+            uppercase = true,
+            maxLines = 1
+        ),
+        TextLayer(
+            x = x + 2f,
+            y = y + height * 0.36f,
+            width = width - 4f,
+            height = height * 0.54f,
+            text = "{{day_num}}",
+            fontSize = numSize,
+            fontWeight = "semibold",
+            color = INK_PRIMARY,
+            align = "center",
+            verticalAlign = "center",
+            letterSpacing = -0.02f
+        )
+    )
+
+    private fun buildCalendarAgenda(
+        id: String,
+        name: String,
+        canvas: CanvasSpec,
+        backdrop: ShapeLayer,
+        preset: WidgetCanvasPreset
+    ): WidgetPreset {
+        val w = canvas.width
+        val h = canvas.height
+        val layers = mutableListOf<WidgetLayer>(backdrop)
+
+        when (preset) {
+            WidgetCanvasPreset.SLOT_2X1 -> {
+                layers += buildDateBadgeLayers(x = 14f, y = 16f, width = 56f, height = 68f, cornerRadius = 16f, daySize = 9.5f, numSize = 26f)
+                layers += TextLayer(
+                    x = 80f,
+                    y = 18f,
+                    width = 106f,
+                    height = 38f,
+                    text = "{{cal_title}}",
+                    fontSize = 13f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 2
+                )
+                layers += TextLayer(
+                    x = 80f,
+                    y = 59f,
+                    width = 106f,
+                    height = 20f,
+                    text = "{{cal_time}}  ·  {{cal_countdown}}",
+                    fontSize = 10f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_4X1 -> {
+                layers += buildDateBadgeLayers(x = 16f, y = 16f, width = 68f, height = 68f, cornerRadius = 16f, daySize = 10.5f, numSize = 28f)
+                layers += TextLayer(
+                    x = 98f,
+                    y = 22f,
+                    width = 196f,
+                    height = 26f,
+                    text = "{{cal_title}}",
+                    fontSize = 15.5f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 98f,
+                    y = 50f,
+                    width = 196f,
+                    height = 20f,
+                    text = "{{cal_date}}  ·  {{cal_time}}",
+                    fontSize = 11.5f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 304f,
+                    y = 34f,
+                    width = 78f,
+                    height = 32f,
+                    fillColor = SURFACE_CHIP
+                )
+                layers += TextLayer(
+                    x = 306f,
+                    y = 34f,
+                    width = 74f,
+                    height = 32f,
+                    text = "{{cal_countdown}}",
+                    fontSize = 11f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_2X2 -> {
+                layers += TextLayer(
+                    x = 18f,
+                    y = 18f,
+                    width = 96f,
+                    height = 18f,
+                    text = "{{day_short}}",
+                    fontSize = 11f,
+                    fontWeight = "bold",
+                    color = SECOND_ACCENT,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f,
+                    uppercase = true
+                )
+                layers += TextLayer(
+                    x = 116f,
+                    y = 18f,
+                    width = 66f,
+                    height = 18f,
+                    text = "{{month_short}}",
+                    fontSize = 11f,
+                    fontWeight = "semibold",
+                    color = INK_MUTED,
+                    align = "right",
+                    verticalAlign = "center",
+                    letterSpacing = 0.12f,
+                    uppercase = true
+                )
+                layers += TextLayer(
+                    x = 18f,
+                    y = 34f,
+                    width = 110f,
+                    height = 54f,
+                    text = "{{day_num}}",
+                    fontSize = 44f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.03f
+                )
+                layers += ShapeLayer(
+                    shape = "rect",
+                    x = 18f,
+                    y = 94f,
+                    width = 164f,
+                    height = 1.5f,
+                    cornerRadius = 1f,
+                    fillColor = DIVIDER_COLOR
+                )
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 18f,
+                    y = 110f,
+                    width = 3.5f,
+                    height = 34f,
+                    fillColor = SECOND_ACCENT
+                )
+                layers += TextLayer(
+                    x = 29f,
+                    y = 107f,
+                    width = 153f,
+                    height = 40f,
+                    text = "{{cal_title}}",
+                    fontSize = 13.5f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 2
+                )
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 18f,
+                    y = 156f,
+                    width = 164f,
+                    height = 26f,
+                    fillColor = SURFACE_CHIP
+                )
+                layers += TextLayer(
+                    x = 24f,
+                    y = 156f,
+                    width = 152f,
+                    height = 26f,
+                    text = "{{cal_time}}  ·  {{cal_countdown}}",
+                    fontSize = 10.5f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_4X2 -> {
+                layers += TextLayer(
+                    x = 22f,
+                    y = 24f,
+                    width = 92f,
+                    height = 20f,
+                    text = "{{day_short}}",
+                    fontSize = 12f,
+                    fontWeight = "bold",
+                    color = SECOND_ACCENT,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f,
+                    uppercase = true
+                )
+                layers += TextLayer(
+                    x = 22f,
+                    y = 44f,
+                    width = 92f,
+                    height = 66f,
+                    text = "{{day_num}}",
+                    fontSize = 54f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.04f
+                )
+                layers += TextLayer(
+                    x = 22f,
+                    y = 110f,
+                    width = 92f,
+                    height = 20f,
+                    text = "{{month_short}}",
+                    fontSize = 12f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.12f,
+                    uppercase = true
+                )
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 22f,
+                    y = 142f,
+                    width = 88f,
+                    height = 26f,
+                    fillColor = SURFACE_CHIP
+                )
+                layers += TextLayer(
+                    x = 26f,
+                    y = 142f,
+                    width = 80f,
+                    height = 26f,
+                    text = "{{cal_countdown}}",
+                    fontSize = 10.5f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += ShapeLayer(
+                    shape = "rect",
+                    x = 128f,
+                    y = 22f,
+                    width = 1.5f,
+                    height = 146f,
+                    cornerRadius = 1f,
+                    fillColor = DIVIDER_COLOR
+                )
+                layers += TextLayer(
+                    x = 146f,
+                    y = 20f,
+                    width = 230f,
+                    height = 18f,
+                    text = "UP NEXT",
+                    fontSize = 10.5f,
+                    fontWeight = "bold",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f
+                )
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 146f,
+                    y = 49f,
+                    width = 3.5f,
+                    height = 44f,
+                    fillColor = SECOND_ACCENT
+                )
+                layers += TextLayer(
+                    x = 158f,
+                    y = 46f,
+                    width = 220f,
+                    height = 24f,
+                    text = "{{cal_title}}",
+                    fontSize = 15f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 158f,
+                    y = 72f,
+                    width = 220f,
+                    height = 20f,
+                    text = "{{cal_time}}  ·  {{cal_date}}",
+                    fontSize = 11.5f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 146f,
+                    y = 115f,
+                    width = 3.5f,
+                    height = 42f,
+                    fillColor = INK_MUTED,
+                    visibleWhen = VISIBLE_CAL2
+                )
+                layers += TextLayer(
+                    x = 158f,
+                    y = 112f,
+                    width = 220f,
+                    height = 22f,
+                    text = "{{cal2_title}}",
+                    fontSize = 13.5f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1,
+                    visibleWhen = VISIBLE_CAL2
+                )
+                layers += TextLayer(
+                    x = 158f,
+                    y = 136f,
+                    width = 220f,
+                    height = 18f,
+                    text = "{{cal2_time}}  ·  {{cal2_countdown}}",
+                    fontSize = 11f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1,
+                    visibleWhen = VISIBLE_CAL2
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_4X4 -> {
+                layers += TextLayer(
+                    x = 26f,
+                    y = 24f,
+                    width = 200f,
+                    height = 20f,
+                    text = "{{day_of_week}}",
+                    fontSize = 12f,
+                    fontWeight = "bold",
+                    color = SECOND_ACCENT,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.16f,
+                    uppercase = true,
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 226f,
+                    y = 24f,
+                    width = 148f,
+                    height = 20f,
+                    text = "{{month_full}}",
+                    fontSize = 12f,
+                    fontWeight = "semibold",
+                    color = INK_MUTED,
+                    align = "right",
+                    verticalAlign = "center",
+                    letterSpacing = 0.12f,
+                    uppercase = true,
+                    maxLines = 1
+                )
+                layers += TextLayer(
+                    x = 26f,
+                    y = 44f,
+                    width = 150f,
+                    height = 72f,
+                    text = "{{day_num}}",
+                    fontSize = 62f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.04f
+                )
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 282f,
+                    y = 66f,
+                    width = 92f,
+                    height = 28f,
+                    fillColor = SURFACE_CHIP
+                )
+                layers += TextLayer(
+                    x = 286f,
+                    y = 66f,
+                    width = 84f,
+                    height = 28f,
+                    text = "{{cal_countdown}}",
+                    fontSize = 11f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1
+                )
+                layers += ShapeLayer(
+                    shape = "rect",
+                    x = 26f,
+                    y = 126f,
+                    width = 348f,
+                    height = 1.5f,
+                    cornerRadius = 1f,
+                    fillColor = DIVIDER_COLOR
+                )
+
+                val titles = listOf("{{cal_title}}", "{{cal2_title}}", "{{cal3_title}}")
+                val meta = listOf(
+                    "{{cal_time}}  ·  {{cal_date}}",
+                    "{{cal2_time}}  ·  {{cal2_date}}",
+                    "{{cal3_time}}  ·  {{cal3_date}}"
+                )
+                val countdowns = listOf("{{cal_countdown}}", "{{cal2_countdown}}", "{{cal3_countdown}}")
+                val vis = listOf<String?>(null, VISIBLE_CAL2, VISIBLE_CAL3)
+                for (i in 0 until 3) {
+                    val cardY = 144f + i * 79f
+                    layers += ShapeLayer(
+                        shape = "rect",
+                        x = 26f,
+                        y = cardY,
+                        width = 348f,
+                        height = 67f,
+                        cornerRadius = 18f,
+                        fillColor = SURFACE_CHIP,
+                        visibleWhen = vis[i]
+                    )
+                    layers += ShapeLayer(
+                        shape = "pill",
+                        x = 40f,
+                        y = cardY + 14f,
+                        width = 3.5f,
+                        height = 39f,
+                        fillColor = if (i == 0) SECOND_ACCENT else INK_SECONDARY,
+                        visibleWhen = vis[i]
+                    )
+                    layers += TextLayer(
+                        x = 53f,
+                        y = cardY + 12f,
+                        width = 228f,
+                        height = 22f,
+                        text = titles[i],
+                        fontSize = 14.5f,
+                        fontWeight = "semibold",
+                        color = INK_PRIMARY,
+                        align = "left",
+                        verticalAlign = "center",
+                        maxLines = 1,
+                        visibleWhen = vis[i]
+                    )
+                    layers += TextLayer(
+                        x = 53f,
+                        y = cardY + 36f,
+                        width = 228f,
+                        height = 18f,
+                        text = meta[i],
+                        fontSize = 11.5f,
+                        fontWeight = "medium",
+                        color = INK_SECONDARY,
+                        align = "left",
+                        verticalAlign = "center",
+                        maxLines = 1,
+                        visibleWhen = vis[i]
+                    )
+                    layers += TextLayer(
+                        x = 285f,
+                        y = cardY + 21f,
+                        width = 76f,
+                        height = 24f,
+                        text = countdowns[i],
+                        fontSize = 11f,
+                        fontWeight = "semibold",
+                        color = INK_SECONDARY,
+                        align = "right",
+                        verticalAlign = "center",
+                        maxLines = 1,
+                        visibleWhen = vis[i]
+                    )
+                }
+            }
+        }
+
+        return WidgetPreset(
+            schemaVersion = 2,
+            id = id,
+            name = name,
+            author = "Aether Studio",
+            canvas = canvas,
+            layers = layers,
+            touchZones = listOf(
+                TouchZone(
+                    id = "open_calendar",
+                    x = 0f,
+                    y = 0f,
+                    width = w,
+                    height = h,
+                    action = OpenUriAction("aether://calendar")
+                )
+            )
+        )
+    }
+
+    private data class QuickControlSpec(
+        val id: String,
+        val ncKey: String,
+        val shortLabel: String,
+        val fullLabel: String,
+        val iconPath: String,
+        val fillType: String = "nonZero",
+        val action: TouchAction
+    )
+
+    private fun toggleFillColor(ncKey: String): String =
+        "\$if(nc($ncKey)=1, if(si(darkmode)=1, #FFF2F2F4, #FF161618), if(si(darkmode)=1, #FF26262A, #FFE4E4E8))\$"
+
+    private fun toggleInkColor(ncKey: String): String =
+        "\$if(nc($ncKey)=1, if(si(darkmode)=1, #FF161618, #FFF5F5F7), if(si(darkmode)=1, #FFF2F2F4, #FF161618))\$"
+
+    private fun toggleSubInkColor(ncKey: String): String =
+        "\$if(nc($ncKey)=1, if(si(darkmode)=1, #FF5E5E66, #FFD4D4DA), if(si(darkmode)=1, #FFA0A0A8, #FF5E5E66))\$"
+
+    private fun toggleStateText(ncKey: String): String =
+        "\$if(nc($ncKey)=1, On, Off)\$"
+
+    private fun buildQuickControls(
+        id: String,
+        name: String,
+        canvas: CanvasSpec,
+        backdrop: ShapeLayer,
+        preset: WidgetCanvasPreset
+    ): WidgetPreset {
+        val controls = listOf(
+            QuickControlSpec("wifi", "wifi", "Wi-Fi", "Wi-Fi", ICON_WIFI, action = ToggleWifiAction),
+            QuickControlSpec("bt", "bt", "BT", "Bluetooth", ICON_BLUETOOTH, action = ToggleBluetoothAction),
+            QuickControlSpec("data", "data", "Data", "Mobile Data", ICON_DATA, action = ToggleDataAction),
+            QuickControlSpec("torch", "flashlight", "Torch", "Flashlight", ICON_TORCH, fillType = "evenOdd", action = ToggleFlashlightAction),
+            QuickControlSpec("dnd", "dnd", "DND", "Do Not Disturb", ICON_DND, action = ToggleDndAction),
+            QuickControlSpec("dark", "dark", "Dark", "Dark Mode", ICON_MOON, action = ToggleDarkModeAction)
+        )
+        val layers = mutableListOf<WidgetLayer>(backdrop)
+        val zones = mutableListOf<TouchZone>()
+
+        when (preset) {
+            WidgetCanvasPreset.SLOT_2X1 -> {
+                val size = 38f
+                val gap = 6f
+                val startX = 15f
+                val y = 26f
+                for (i in 0 until 4) {
+                    val spec = controls[i]
+                    val x = startX + i * (size + gap)
+                    layers += ShapeLayer(
+                        shape = "circle",
+                        x = x,
+                        y = y,
+                        width = size,
+                        height = size,
+                        fillColor = toggleFillColor(spec.ncKey)
+                    )
+                    layers += PathLayer(
+                        x = x + 10f,
+                        y = y + 10f,
+                        width = 18f,
+                        height = 18f,
+                        viewportWidth = 24f,
+                        viewportHeight = 24f,
+                        pathData = spec.iconPath,
+                        fillColor = toggleInkColor(spec.ncKey),
+                        fillType = spec.fillType
+                    )
+                    layers += TextLayer(
+                        x = x - 2f,
+                        y = 70f,
+                        width = size + 4f,
+                        height = 16f,
+                        text = spec.shortLabel,
+                        fontSize = 9.5f,
+                        fontWeight = "semibold",
+                        color = INK_SECONDARY,
+                        align = "center",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    zones += TouchZone(
+                        id = "toggle_${spec.id}",
+                        x = (x - 3f).coerceAtLeast(0f),
+                        y = 0f,
+                        width = size + 6f,
+                        height = canvas.height,
+                        action = spec.action
+                    )
+                }
+            }
+
+            WidgetCanvasPreset.SLOT_4X1 -> {
+                val tileW = 85f
+                val tileH = 64f
+                val gap = 10f
+                val startX = 15f
+                val y = 18f
+                for (i in 0 until 4) {
+                    val spec = controls[i]
+                    val x = startX + i * (tileW + gap)
+                    layers += ShapeLayer(
+                        shape = "rect",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        cornerRadius = 20f,
+                        fillColor = toggleFillColor(spec.ncKey)
+                    )
+                    layers += PathLayer(
+                        x = x + (tileW - 20f) * 0.5f,
+                        y = y + 12f,
+                        width = 20f,
+                        height = 20f,
+                        viewportWidth = 24f,
+                        viewportHeight = 24f,
+                        pathData = spec.iconPath,
+                        fillColor = toggleInkColor(spec.ncKey),
+                        fillType = spec.fillType
+                    )
+                    layers += TextLayer(
+                        x = x + 4f,
+                        y = y + 36f,
+                        width = tileW - 8f,
+                        height = 18f,
+                        text = spec.shortLabel,
+                        fontSize = 10.5f,
+                        fontWeight = "semibold",
+                        color = toggleInkColor(spec.ncKey),
+                        align = "center",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    zones += TouchZone(
+                        id = "toggle_${spec.id}",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        action = spec.action
+                    )
+                }
+            }
+
+            WidgetCanvasPreset.SLOT_2X2 -> {
+                val tileW = 82f
+                val tileH = 82f
+                val gap = 12f
+                for (i in 0 until 4) {
+                    val spec = controls[i]
+                    val col = i % 2
+                    val row = i / 2
+                    val x = 12f + col * (tileW + gap)
+                    val y = 12f + row * (tileH + gap)
+                    layers += ShapeLayer(
+                        shape = "rect",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        cornerRadius = 22f,
+                        fillColor = toggleFillColor(spec.ncKey)
+                    )
+                    layers += PathLayer(
+                        x = x + (tileW - 24f) * 0.5f,
+                        y = y + 18f,
+                        width = 24f,
+                        height = 24f,
+                        viewportWidth = 24f,
+                        viewportHeight = 24f,
+                        pathData = spec.iconPath,
+                        fillColor = toggleInkColor(spec.ncKey),
+                        fillType = spec.fillType
+                    )
+                    layers += TextLayer(
+                        x = x + 6f,
+                        y = y + 48f,
+                        width = tileW - 12f,
+                        height = 20f,
+                        text = spec.shortLabel,
+                        fontSize = 11f,
+                        fontWeight = "semibold",
+                        color = toggleInkColor(spec.ncKey),
+                        align = "center",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    zones += TouchZone(
+                        id = "toggle_${spec.id}",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        action = spec.action
+                    )
+                }
+            }
+
+            WidgetCanvasPreset.SLOT_4X2 -> {
+                val tileW = 178f
+                val tileH = 74f
+                val gap = 12f
+                for (i in 0 until 4) {
+                    val spec = controls[i]
+                    val col = i % 2
+                    val row = i / 2
+                    val x = 16f + col * (tileW + gap)
+                    val y = 15f + row * (tileH + gap)
+                    layers += ShapeLayer(
+                        shape = "rect",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        cornerRadius = 22f,
+                        fillColor = toggleFillColor(spec.ncKey)
+                    )
+                    layers += PathLayer(
+                        x = x + 18f,
+                        y = y + 25f,
+                        width = 24f,
+                        height = 24f,
+                        viewportWidth = 24f,
+                        viewportHeight = 24f,
+                        pathData = spec.iconPath,
+                        fillColor = toggleInkColor(spec.ncKey),
+                        fillType = spec.fillType
+                    )
+                    layers += TextLayer(
+                        x = x + 52f,
+                        y = y + 18f,
+                        width = tileW - 64f,
+                        height = 21f,
+                        text = spec.fullLabel,
+                        fontSize = 13.5f,
+                        fontWeight = "semibold",
+                        color = toggleInkColor(spec.ncKey),
+                        align = "left",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    layers += TextLayer(
+                        x = x + 52f,
+                        y = y + 40f,
+                        width = tileW - 64f,
+                        height = 17f,
+                        text = toggleStateText(spec.ncKey),
+                        fontSize = 11f,
+                        fontWeight = "medium",
+                        color = toggleSubInkColor(spec.ncKey),
+                        align = "left",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    zones += TouchZone(
+                        id = "toggle_${spec.id}",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        action = spec.action
+                    )
+                }
+            }
+
+            WidgetCanvasPreset.SLOT_4X4 -> {
+                layers += TextLayer(
+                    x = 24f,
+                    y = 22f,
+                    width = 352f,
+                    height = 20f,
+                    text = "QUICK CONTROLS",
+                    fontSize = 11.5f,
+                    fontWeight = "bold",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.18f
+                )
+                val tileW = 170f
+                val tileH = 96f
+                val gap = 14f
+                for (i in 0 until 6) {
+                    val spec = controls[i]
+                    val col = i % 2
+                    val row = i / 2
+                    val x = 23f + col * (tileW + gap)
+                    val y = 56f + row * (tileH + gap)
+                    layers += ShapeLayer(
+                        shape = "rect",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        cornerRadius = 26f,
+                        fillColor = toggleFillColor(spec.ncKey)
+                    )
+                    layers += PathLayer(
+                        x = x + 20f,
+                        y = y + 18f,
+                        width = 24f,
+                        height = 24f,
+                        viewportWidth = 24f,
+                        viewportHeight = 24f,
+                        pathData = spec.iconPath,
+                        fillColor = toggleInkColor(spec.ncKey),
+                        fillType = spec.fillType
+                    )
+                    layers += TextLayer(
+                        x = x + 20f,
+                        y = y + 50f,
+                        width = tileW - 36f,
+                        height = 21f,
+                        text = spec.fullLabel,
+                        fontSize = 13.5f,
+                        fontWeight = "semibold",
+                        color = toggleInkColor(spec.ncKey),
+                        align = "left",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    layers += TextLayer(
+                        x = x + 20f,
+                        y = y + 71f,
+                        width = tileW - 36f,
+                        height = 16f,
+                        text = toggleStateText(spec.ncKey),
+                        fontSize = 11f,
+                        fontWeight = "medium",
+                        color = toggleSubInkColor(spec.ncKey),
+                        align = "left",
+                        verticalAlign = "center",
+                        maxLines = 1
+                    )
+                    zones += TouchZone(
+                        id = "toggle_${spec.id}",
+                        x = x,
+                        y = y,
+                        width = tileW,
+                        height = tileH,
+                        action = spec.action
+                    )
+                }
+            }
+        }
+
+        return WidgetPreset(
+            schemaVersion = 2,
+            id = id,
+            name = name,
+            author = "Aether Studio",
+            canvas = canvas,
+            layers = layers,
+            touchZones = zones
         )
     }
 }

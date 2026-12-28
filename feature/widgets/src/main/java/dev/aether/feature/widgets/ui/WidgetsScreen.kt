@@ -820,18 +820,6 @@ fun WidgetsScreen(
                 showEngineSheet = false
                 openBackgroundAutostart()
             },
-            onCreateNewWidget = {
-                showEngineSheet = false
-                showCreateWidgetSheet = true
-            },
-            onOpenAetherEngine = {
-                showEngineSheet = false
-                onOpenAetherEngine()
-            },
-            onPasteJson = {
-                showEngineSheet = false
-                pasteFromClipboard()
-            },
             onRefreshAll = {
                 scope.launch {
                     renderTick++
