@@ -132,6 +132,7 @@ import dev.aether.feature.themes.data.ThemeRepository
 import dev.aether.feature.themes.model.ThemeEngineConfig
 import dev.aether.feature.themes.model.ThemePackage
 import dev.aether.feature.themes.studio.AttachableWidgetOption
+import dev.aether.feature.themes.studio.FolderBgMode
 import dev.aether.feature.themes.studio.MtzIconEntry
 import dev.aether.feature.themes.studio.MtzIconThumbCache
 import dev.aether.feature.themes.studio.MtzModuleItem
@@ -387,11 +388,19 @@ fun MtzStudioScreen(
                             squircleSmoothing = MtzStudioEngine.FOLDER_SQUIRCLE_SMOOTHING
                         )
                         res.onSuccess { saved ->
-                            workspace = ws.copy(
+                            val currentWs = workspace ?: return@onSuccess
+                            val oldOriginal = currentWs.folderBgOriginalFilePath
+                            if (!oldOriginal.isNullOrBlank() && oldOriginal != saved.absolutePath) {
+                                val oldFile = File(oldOriginal)
+                                if (oldFile.name.startsWith("staged_folder_") && oldFile.parentFile == currentWs.workDir) {
+                                    runCatching { oldFile.delete() }
+                                }
+                            }
+                            workspace = currentWs.copy(
                                 folderBgFilePath = saved.absolutePath,
                                 folderBgModified = true,
-                                folderBgTransparent = false,
-                                folderBgBackupFilePath = null
+                                folderBgMode = FolderBgMode.ORIGINAL,
+                                folderBgOriginalFilePath = saved.absolutePath
                             )
                             hasChanges = true
                             imageVersionTick++
@@ -518,6 +527,7 @@ fun MtzStudioScreen(
                 buildStatus = status
             }
             buildRes.onFailure { err ->
+                runCatching { tempTarget.delete() }
                 isBuilding = false
                 onBanner(err.message ?: "Failed to build .mtz", AetherBannerTone.ERROR)
                 return@launch
@@ -981,10 +991,11 @@ fun MtzStudioScreen(
             val isPattern = displaySpecialAsset == SpecialAssetTarget.ICON_PATTERN
             val assetTitle = if (isPattern) "Unthemed Base" else "Folder BG (×4)"
             val assetFileName = if (isPattern) "icon_pattern.png" else "icon_folder.png"
+            val folderMode = ws.folderBgMode
             val assetFilePath = if (isPattern) ws.iconPatternFilePath else ws.folderBgFilePath
-            val isTransparentFolder = !isPattern && ws.folderBgTransparent
             val assetSubtitle = when {
-                isTransparentFolder -> "900×900 transparent PNG · 4 slots"
+                !isPattern && folderMode == FolderBgMode.TRANSPARENT -> "900×900 transparent PNG · 4 slots"
+                !isPattern && folderMode == FolderBgMode.NATIVE -> "Removed from .mtz · HyperOS default"
                 assetFilePath.isNullOrBlank() -> "Not set in this .mtz"
                 isPattern -> "512×512 PNG · unthemed mask base"
                 else -> "900×900 PNG · synced to 4 folder slots"
@@ -998,38 +1009,59 @@ fun MtzStudioScreen(
                 placeholderIcon = if (isPattern) Icons.Rounded.Layers else Icons.Rounded.Folder,
                 previewShape = if (isPattern) IconSquirclePreviewShape else FolderMaskPreviewShape,
                 imageVersionTick = imageVersionTick,
-                isTransparentPreview = isTransparentFolder,
-                transparentEnabled = ws.folderBgTransparent,
-                onTransparentChange = if (isPattern) null else { enabled ->
+                folderBgMode = if (isPattern) null else folderMode,
+                onFolderBgModeChange = if (isPattern) null else { nextMode ->
                     scope.launch {
-                        if (enabled) {
-                            val backupPath = if (!ws.folderBgTransparent) ws.folderBgFilePath else ws.folderBgBackupFilePath
-                            val transparentFile = File(ws.workDir, "staged_transparent_folder.png")
-                            val res = MtzStudioEngine.createTransparentFolderPng(transparentFile)
-                            res.onSuccess { saved ->
-                                workspace = ws.copy(
-                                    folderBgFilePath = saved.absolutePath,
+                        val currentWs = workspace ?: return@launch
+                        when (nextMode) {
+                            FolderBgMode.ORIGINAL -> {
+                                val origPath = currentWs.folderBgOriginalFilePath
+                                if (origPath.isNullOrBlank() || !File(origPath).isFile) {
+                                    haptics.tick()
+                                    onBanner("No original folder PNG in this .mtz — replace from Gallery or Files", AetherBannerTone.INFO)
+                                    return@launch
+                                }
+                                workspace = currentWs.copy(
+                                    folderBgFilePath = origPath,
                                     folderBgModified = true,
-                                    folderBgTransparent = true,
-                                    folderBgBackupFilePath = backupPath
+                                    folderBgMode = FolderBgMode.ORIGINAL
                                 )
                                 hasChanges = true
                                 imageVersionTick++
                                 haptics.confirm()
-                                onBanner("Folder BG set to transparent (4 slots)", AetherBannerTone.SUCCESS)
-                            }.onFailure { err ->
-                                onBanner(err.message ?: "Failed to create transparent folder PNG", AetherBannerTone.ERROR)
+                                onBanner("Restored original folder background", AetherBannerTone.INFO)
                             }
-                        } else {
-                            workspace = ws.copy(
-                                folderBgFilePath = ws.folderBgBackupFilePath,
-                                folderBgModified = true,
-                                folderBgTransparent = false
-                            )
-                            hasChanges = true
-                            imageVersionTick++
-                            haptics.tick()
-                            onBanner("Restored previous folder background", AetherBannerTone.INFO)
+
+                            FolderBgMode.TRANSPARENT -> {
+                                val transparentFile = File(currentWs.workDir, "staged_transparent_folder.png")
+                                val res = MtzStudioEngine.createTransparentFolderPng(transparentFile)
+                                res.onSuccess { saved ->
+                                    val latestWs = workspace ?: return@onSuccess
+                                    workspace = latestWs.copy(
+                                        folderBgFilePath = saved.absolutePath,
+                                        folderBgModified = true,
+                                        folderBgMode = FolderBgMode.TRANSPARENT
+                                    )
+                                    hasChanges = true
+                                    imageVersionTick++
+                                    haptics.confirm()
+                                    onBanner("Folder BG set to transparent (4 slots)", AetherBannerTone.SUCCESS)
+                                }.onFailure { err ->
+                                    onBanner(err.message ?: "Failed to create transparent folder PNG", AetherBannerTone.ERROR)
+                                }
+                            }
+
+                            FolderBgMode.NATIVE -> {
+                                workspace = currentWs.copy(
+                                    folderBgFilePath = null,
+                                    folderBgModified = true,
+                                    folderBgMode = FolderBgMode.NATIVE
+                                )
+                                hasChanges = true
+                                imageVersionTick++
+                                haptics.confirm()
+                                onBanner("Folder BG removed — HyperOS native fallback", AetherBannerTone.INFO)
+                            }
                         }
                     }
                 },
@@ -1646,11 +1678,15 @@ private fun MtzIconsTab(
                                 )
                                 SpecialAssetTile(
                                     title = "Folder BG (×4)",
-                                    subtitle = if (workspace.folderBgTransparent) "Transparent" else "900×900 PNG",
+                                    subtitle = when (workspace.folderBgMode) {
+                                        FolderBgMode.ORIGINAL -> "900×900 PNG"
+                                        FolderBgMode.TRANSPARENT -> "Transparent"
+                                        FolderBgMode.NATIVE -> "Native"
+                                    },
                                     bitmap = folderThumb,
                                     placeholderIcon = Icons.Rounded.Folder,
                                     previewShape = FolderMaskPreviewShape,
-                                    isTransparentPreview = workspace.folderBgTransparent,
+                                    folderBgMode = workspace.folderBgMode,
                                     onClick = onReplaceFolder,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -1900,10 +1936,12 @@ private fun SpecialAssetTile(
     bitmap: Bitmap?,
     placeholderIcon: ImageVector,
     previewShape: Shape = IconSquirclePreviewShape,
-    isTransparentPreview: Boolean = false,
+    folderBgMode: FolderBgMode? = null,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val isTransparentPreview = folderBgMode == FolderBgMode.TRANSPARENT
+    val isNativePreview = folderBgMode == FolderBgMode.NATIVE
     Row(
         modifier = modifier
             .heightIn(min = 56.dp)
@@ -1937,6 +1975,12 @@ private fun SpecialAssetTile(
                 AetherIcon(
                     imageVector = placeholderIcon,
                     tint = AetherColors.Accent.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
+            } else if (isNativePreview) {
+                AetherIcon(
+                    imageVector = placeholderIcon,
+                    tint = AetherColors.LabelSecondary,
                     modifier = Modifier.size(18.dp)
                 )
             } else if (bitmap != null && !bitmap.isRecycled) {
@@ -2228,9 +2272,8 @@ private fun MtzSpecialAssetSheet(
     placeholderIcon: ImageVector,
     previewShape: Shape = IconSquirclePreviewShape,
     imageVersionTick: Int,
-    isTransparentPreview: Boolean = false,
-    transparentEnabled: Boolean = false,
-    onTransparentChange: ((Boolean) -> Unit)? = null,
+    folderBgMode: FolderBgMode? = null,
+    onFolderBgModeChange: ((FolderBgMode) -> Unit)? = null,
     maskLabel: String,
     applyMask: Boolean,
     onApplyMaskChange: (Boolean) -> Unit,
@@ -2239,6 +2282,8 @@ private fun MtzSpecialAssetSheet(
     onDownloadPng: () -> Unit,
     onDismiss: () -> Unit
 ) {
+    val isTransparentPreview = folderBgMode == FolderBgMode.TRANSPARENT
+    val isNativePreview = folderBgMode == FolderBgMode.NATIVE
     var previewBmp by remember(filePath, imageVersionTick) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(filePath, 256))
     }
@@ -2294,6 +2339,14 @@ private fun MtzSpecialAssetSheet(
                                 fontWeight = FontWeight.SemiBold
                             )
                         )
+                    } else if (isNativePreview) {
+                        BasicText(
+                            text = "System",
+                            style = AetherTypography.TabLabel.copy(
+                                color = AetherColors.LabelSecondary,
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
                     } else if (bmp != null && !bmp.isRecycled) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
@@ -2323,15 +2376,27 @@ private fun MtzSpecialAssetSheet(
                 }
             }
 
-            AetherSection {
-                if (onTransparentChange != null) {
-                    AetherToggleRow(
-                        label = "Transparent Folder BG",
-                        checked = transparentEnabled,
-                        onCheckedChange = onTransparentChange
+            if (folderBgMode != null && onFolderBgModeChange != null) {
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AetherConnectedButtonGroup(
+                        options = FolderBgMode.entries.map { it to it.label },
+                        selected = folderBgMode,
+                        onSelect = onFolderBgModeChange,
+                        modifier = Modifier.fillMaxWidth()
                     )
-                    AetherDivider(startIndent = true)
+                    BasicText(
+                        text = when (folderBgMode) {
+                            FolderBgMode.ORIGINAL -> "Uses the folder PNG from this .mtz or your last custom replace."
+                            FolderBgMode.TRANSPARENT -> "Writes a 900×900 invisible PNG to all 4 folder slots."
+                            FolderBgMode.NATIVE -> "Deletes folder PNGs so HyperOS uses its native system folder."
+                        },
+                        style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary),
+                        modifier = Modifier.padding(horizontal = 4.dp)
+                    )
                 }
+            }
+
+            AetherSection {
                 AetherToggleRow(
                     label = maskLabel,
                     checked = applyMask,

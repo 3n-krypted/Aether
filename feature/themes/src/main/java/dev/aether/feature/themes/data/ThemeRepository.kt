@@ -254,10 +254,35 @@ class ThemeRepository(
         if (themeIds.isEmpty()) return@withContext
         val idSet = themeIds.toSet()
         val current = themes.first()
+        val studioRoot = File(appContext.cacheDir, "mtz_studio_work")
+        val extStageRoot = appContext.getExternalFilesDir("mtz_stage")
+        val stageRoots = listOfNotNull(directories.themesStaging, extStageRoot).distinctBy { it.absolutePath }
+        val cleanTags = idSet.map { sanitizeStudioTag(it) }.toSet()
+
         current.filter { it.id in idSet }.forEach { pkg ->
             runCatching { File(pkg.filePath).delete() }
-            runCatching { File(directories.themePreviews, pkg.id).deleteRecursively() }
         }
+        idSet.forEach { id ->
+            runCatching { File(directories.themes, "$id.mtz").delete() }
+            runCatching { File(directories.themes, "$id.tmp").delete() }
+            runCatching { File(directories.themes, "$id.save.tmp").delete() }
+            runCatching { File(directories.themePreviews, id).deleteRecursively() }
+            stageRoots.forEach { root ->
+                runCatching { File(root, id).deleteRecursively() }
+                runCatching { File(root, "store_extract_$id").deleteRecursively() }
+            }
+        }
+        if (studioRoot.isDirectory) {
+            runCatching {
+                studioRoot.listFiles()?.forEach { child ->
+                    if (cleanTags.any { tag -> child.name.startsWith("${tag}_") }) {
+                        child.deleteRecursively()
+                    }
+                }
+            }
+        }
+        runCatching { dev.aether.feature.themes.studio.MtzIconThumbCache.clear() }
+        runCatching { dev.aether.feature.themes.ui.ThemePreviewBitmapCache.invalidateAll() }
         updateThemes { list -> list.filterNot { it.id in idSet } }
     }
 
@@ -273,11 +298,25 @@ class ThemeRepository(
 
     fun createStudioWorkDir(tag: String): File {
         val root = File(appContext.cacheDir, "mtz_studio_work")
-        val cleanTag = tag.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)
-        val dir = File(root, "${cleanTag}_${System.currentTimeMillis()}")
+        val now = System.currentTimeMillis()
+        val staleCutoffMs = 24L * 60L * 60L * 1000L
+        if (root.isDirectory) {
+            runCatching {
+                root.listFiles()?.forEach { child ->
+                    if (now - child.lastModified() > staleCutoffMs) {
+                        child.deleteRecursively()
+                    }
+                }
+            }
+        }
+        val cleanTag = sanitizeStudioTag(tag)
+        val dir = File(root, "${cleanTag}_$now")
         dir.mkdirs()
         return dir
     }
+
+    private fun sanitizeStudioTag(tag: String): String =
+        tag.replace(Regex("[^a-zA-Z0-9_-]"), "_").take(24)
 
     suspend fun saveStudioMtz(
         sourceThemeId: String?,

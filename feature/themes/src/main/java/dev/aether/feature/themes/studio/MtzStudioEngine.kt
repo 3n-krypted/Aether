@@ -91,6 +91,12 @@ data class AttachableWidgetOption(
     val subtitle: String
 )
 
+enum class FolderBgMode(val label: String) {
+    ORIGINAL("Original"),
+    TRANSPARENT("Transparent"),
+    NATIVE("Native")
+}
+
 data class MtzStudioWorkspace(
     val sourceTheme: ThemePackage?,
     val workDir: File,
@@ -104,8 +110,8 @@ data class MtzStudioWorkspace(
     val iconPatternModified: Boolean,
     val folderBgFilePath: String?,
     val folderBgModified: Boolean,
-    val folderBgTransparent: Boolean = false,
-    val folderBgBackupFilePath: String? = null,
+    val folderBgMode: FolderBgMode = FolderBgMode.ORIGINAL,
+    val folderBgOriginalFilePath: String? = null,
     val previewFilePath: String?,
     val previewModified: Boolean,
     val previewCleared: Boolean,
@@ -221,6 +227,8 @@ object MtzStudioEngine {
             iconPatternModified = false,
             folderBgFilePath = null,
             folderBgModified = false,
+            folderBgMode = FolderBgMode.NATIVE,
+            folderBgOriginalFilePath = null,
             previewFilePath = null,
             previewModified = false,
             previewCleared = false,
@@ -433,6 +441,13 @@ object MtzStudioEngine {
                 }
                 .sortedBy { it.packageKey.lowercase(Locale.US) }
 
+            val initialFolderBgMode = when {
+                folderBgPath == null -> FolderBgMode.NATIVE
+                isTransparentPng(folderBgPath) -> FolderBgMode.TRANSPARENT
+                else -> FolderBgMode.ORIGINAL
+            }
+            val initialFolderBgOriginal = if (initialFolderBgMode == FolderBgMode.ORIGINAL) folderBgPath else null
+
             MtzStudioWorkspace(
                 sourceTheme = theme,
                 workDir = workDir,
@@ -446,7 +461,8 @@ object MtzStudioEngine {
                 iconPatternModified = false,
                 folderBgFilePath = folderBgPath,
                 folderBgModified = false,
-                folderBgTransparent = isTransparentPng(folderBgPath),
+                folderBgMode = initialFolderBgMode,
+                folderBgOriginalFilePath = initialFolderBgOriginal,
                 previewFilePath = previewFilePath,
                 previewModified = false,
                 previewCleared = false,
@@ -881,7 +897,7 @@ object MtzStudioEngine {
             }
         }
 
-        if (workspace.folderBgModified && !workspace.folderBgFilePath.isNullOrBlank()) {
+        if (workspace.folderBgModified && workspace.folderBgMode != FolderBgMode.NATIVE && !workspace.folderBgFilePath.isNullOrBlank()) {
             val ff = File(workspace.folderBgFilePath)
             if (ff.isFile) {
                 for (name in FOLDER_ASSET_NAMES) {
