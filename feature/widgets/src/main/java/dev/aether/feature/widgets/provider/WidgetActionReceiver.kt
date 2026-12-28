@@ -7,6 +7,7 @@ import android.appwidget.AppWidgetManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
+import android.graphics.RectF
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
@@ -174,7 +175,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 fromSnapshot = beforeSnap,
                                 toSnapshot = optimisticSnap,
                                 pulseScale = true,
-                                overrideConfig = cfg
+                                overrideConfig = cfg,
+                                tappedZoneVirtual = extractZoneRect(intent)
                             )
                         } else {
                             repo.refreshMediaWidgets(cfg)
@@ -199,7 +201,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 fromSnapshot = beforeSnap,
                                 toSnapshot = beforeSnap,
                                 pulseScale = true,
-                                overrideConfig = cfg
+                                overrideConfig = cfg,
+                                tappedZoneVirtual = extractZoneRect(intent)
                             )
                         } else {
                             delay(120L)
@@ -228,7 +231,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
                                 fromSnapshot = beforeSnap,
                                 toSnapshot = beforeSnap,
                                 pulseScale = true,
-                                overrideConfig = cfg
+                                overrideConfig = cfg,
+                                tappedZoneVirtual = extractZoneRect(intent)
                             )
                         } else {
                             delay(120L)
@@ -467,7 +471,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
                 fromSnapshot = beforeSnap,
                 toSnapshot = afterSnap,
                 pulseScale = true,
-                overrideConfig = cfg
+                overrideConfig = cfg,
+                tappedZoneVirtual = extractZoneRect(intent)
             )
         }
         repo.refreshMediaWidgets(overrideConfig = cfg, bypassOptimisticHold = false)
@@ -616,6 +621,21 @@ class WidgetActionReceiver : BroadcastReceiver() {
         }
     }
 
+    private fun extractZoneRect(intent: Intent): RectF? {
+        if (!intent.hasExtra(EXTRA_ZONE_LEFT) ||
+            !intent.hasExtra(EXTRA_ZONE_TOP) ||
+            !intent.hasExtra(EXTRA_ZONE_RIGHT) ||
+            !intent.hasExtra(EXTRA_ZONE_BOTTOM)
+        ) {
+            return null
+        }
+        val l = intent.getFloatExtra(EXTRA_ZONE_LEFT, 0f)
+        val t = intent.getFloatExtra(EXTRA_ZONE_TOP, 0f)
+        val r = intent.getFloatExtra(EXTRA_ZONE_RIGHT, 0f)
+        val b = intent.getFloatExtra(EXTRA_ZONE_BOTTOM, 0f)
+        return if (r > l && b > t) RectF(l, t, r, b) else null
+    }
+
     private fun openClockApp(context: Context) {
         val candidates = listOf(
             Intent(AlarmClock.ACTION_SHOW_ALARMS),
@@ -684,5 +704,9 @@ class WidgetActionReceiver : BroadcastReceiver() {
         const val EXTRA_STATE_KEY = "extra_state_key"
         const val EXTRA_CYCLE_COUNT = "extra_cycle_count"
         const val EXTRA_BUNDLE_ID = "extra_bundle_id"
+        const val EXTRA_ZONE_LEFT = "extra_zone_left"
+        const val EXTRA_ZONE_TOP = "extra_zone_top"
+        const val EXTRA_ZONE_RIGHT = "extra_zone_right"
+        const val EXTRA_ZONE_BOTTOM = "extra_zone_bottom"
     }
 }

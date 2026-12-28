@@ -373,7 +373,6 @@ fun ThemeConsoleSheet(
     onToggleGuard: (Boolean) -> Unit,
     onOpenGuardSettings: () -> Unit,
     onOpenBatterySettings: () -> Unit,
-    onCreateNewIconPack: () -> Unit,
     onOpenThemeManager: () -> Unit,
     onCreateApplyMeCloneChange: (Boolean) -> Unit,
     onCleanAetherThemes: () -> Unit,
@@ -440,17 +439,6 @@ fun ThemeConsoleSheet(
                         label = "Background autostart",
                         showChevron = true,
                         onClick = onOpenBatterySettings
-                    )
-                }
-
-                Spacer(modifier = Modifier.height(14.dp))
-
-                AetherSection(title = "MTZ Studio") {
-                    AetherActionRow(
-                        label = "Create new icon pack (.mtz)",
-                        labelColor = AetherColors.Accent,
-                        showChevron = true,
-                        onClick = onCreateNewIconPack
                     )
                 }
 

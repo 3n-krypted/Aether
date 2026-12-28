@@ -108,7 +108,8 @@ object MediaStateStore {
     @Volatile
     private var optimisticUntilElapsedMs: Long = 0L
 
-    private const val OPTIMISTIC_TTL_MS = 480L
+    // Covers render + 210ms ROI glide + 260ms URI settle + 520ms reconcile; clears early once player confirms.
+    private const val OPTIMISTIC_TTL_MS = 1200L
 
     fun isListenerEnabled(context: Context): Boolean {
         val appContext = context.applicationContext

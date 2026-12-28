@@ -9,6 +9,7 @@ import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Bitmap
+import android.graphics.RectF
 import android.net.Uri
 import android.os.Build
 import android.os.Bundle
@@ -16,6 +17,7 @@ import android.os.SystemClock
 import android.provider.Settings
 import android.util.Log
 import android.util.SizeF
+import android.util.TypedValue
 import android.view.View
 import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
@@ -38,6 +40,7 @@ import dev.aether.feature.widgets.provider.Slot4x2WidgetProvider
 import dev.aether.feature.widgets.provider.Slot4x4WidgetProvider
 import dev.aether.feature.widgets.provider.WidgetActionReceiver
 import dev.aether.feature.widgets.provider.WidgetLaunchActivity
+import kotlin.math.abs
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -395,9 +398,10 @@ class RemoteViewsDispatcher(
     }
 
     /**
-     * Plays a smooth 6-frame (~260ms) iOS ease-in-out glide using synchronous Binder Bitmaps
-     * (zero async URI decode flicker or wallpaper bleed), then anchors a dual-buffer back-frame
-     * while silently upgrading the front layer to full native hi-res FileProvider URI sharpness.
+     * Plays a crisp ~33 fps (8 frames x 30ms, ~210ms glide) Option B transition using up to 2
+     * disjoint full-resolution dirty-region ROI overlays layered over the untouched full-res
+     * `widget_canvas_image` WebP. Falls back cleanly to a crisp full-res WebP URI swap when
+     * API < 31, > 2 disjoint regions change, or combined ROI bytes exceed [MAX_ANIM_SYNC_BYTES].
      */
     suspend fun animateWidgetTransition(
         appWidgetId: Int,
@@ -408,14 +412,15 @@ class RemoteViewsDispatcher(
         fromSnapshot: SystemSnapshot,
         toSnapshot: SystemSnapshot,
         pulseScale: Boolean = true,
-        cycleStates: Map<String, Int> = emptyMap()
+        cycleStates: Map<String, Int> = emptyMap(),
+        tappedZoneVirtual: RectF? = null
     ) {
         val bundleDir = File(bundle.bundleDirPath)
         val presetFile = File(bundleDir, "preset.json")
         if (!presetFile.exists()) return
         val preset = loadPresetCached(presetFile) ?: return
 
-        // If layout v2 (with widget_canvas_anim overlay) isn't inflated yet for this widget ID,
+        // If layout v4 (with widget_canvas_roi_0/1 overlays) isn't inflated yet for this widget ID,
         // perform one full updateAppWidget() render to inflate it cleanly before future animated taps.
         if (!hasCurrentLayout(appWidgetId)) {
             updateSingleWidget(
@@ -433,20 +438,25 @@ class RemoteViewsDispatcher(
         val genCounter = animGenerations.getOrPut(appWidgetId) { AtomicLong(0L) }
         val myGen = genCounter.incrementAndGet()
         activeAnimIds.add(appWidgetId)
-        val (targetW, targetH) = resolveTargetPixels(appWidgetId, slot, null)
-        val (syncW, syncH) = computeSyncDimensions(targetW, targetH, MAX_ANIM_SYNC_BYTES)
+        val geom = resolveTargetGeometry(appWidgetId, slot, null)
+        val targetW = geom.targetW
+        val targetH = geom.targetH
         val useVectorAnim = isAnimBundle(bundle)
+        val launcherHash = resolveHomeLauncherPackages().hashCode()
+        val sameSnapshot = fromSnapshot == toSnapshot
 
-        val syncFrames = ArrayList<Bitmap>(ANIM_FRAME_PROGRESS.size)
-        var finalHiResBmp: Bitmap? = null
-        var finalSyncFromHiRes: Bitmap? = null
+        var fromHiResBmp: Bitmap? = null
+        var toHiResBmp: Bitmap? = null
+        val roiFromCrops = ArrayList<Bitmap>(WidgetRoiPlanner.MAX_ROI_REGIONS)
+        val roiToCrops = ArrayList<Bitmap>(WidgetRoiPlanner.MAX_ROI_REGIONS)
+        val roiBackdrops = ArrayList<Bitmap?>(WidgetRoiPlanner.MAX_ROI_REGIONS)
+        val roiFrames = ArrayList<ArrayList<Bitmap>>(WidgetRoiPlanner.MAX_ROI_REGIONS)
         var finalHiResUri: Uri? = null
         var finalSignature: String? = null
-        val launcherHash = resolveHomeLauncherPackages().hashCode()
 
         try {
-            // 1. Render final full-resolution target state; defer WebP encode to overlap the INVISIBLE pre-warm window.
-            val hiRes = renderer.render(
+            // 1. Render matched full-resolution start and end frames (never mix low-res sync and hi-res sources).
+            val toHiRes = renderer.render(
                 preset = preset,
                 bundleDir = bundleDir,
                 targetWidthPx = targetW,
@@ -458,26 +468,209 @@ class RemoteViewsDispatcher(
                 snapshotOverride = toSnapshot.copy(animT = 1f),
                 cycleStates = cycleStates
             )
-            finalHiResBmp = hiRes
-            val finalSync = downsampleUnderBinderLimit(hiRes, MAX_ANIM_SYNC_BYTES)
-            finalSyncFromHiRes = finalSync
+            toHiResBmp = toHiRes
+            if (genCounter.get() != myGen) return
 
-            if (genCounter.get() != myGen) {
+            val fromHiRes = if (sameSnapshot && !useVectorAnim) {
+                toHiRes
+            } else {
+                val fromSnapEff = if (sameSnapshot && useVectorAnim) {
+                    toSnapshot.copy(animT = 0f)
+                } else {
+                    fromSnapshot.copy(animT = 1f)
+                }
+                val fromAnimT = if (sameSnapshot && useVectorAnim) 0f else 1f
+                renderer.render(
+                    preset = preset,
+                    bundleDir = bundleDir,
+                    targetWidthPx = targetW,
+                    targetHeightPx = targetH,
+                    toggleStates = toggleStates,
+                    styleOverride = styleOverride,
+                    fillTargetBounds = true,
+                    animT = fromAnimT,
+                    snapshotOverride = fromSnapEff,
+                    cycleStates = cycleStates
+                ).also { fromHiResBmp = it }
+            }
+            if (genCounter.get() != myGen) return
+
+            val outW = toHiRes.width
+            val outH = toHiRes.height
+            val pixelCount = outW * outH
+            val fromPixels = IntArray(pixelCount)
+            val toPixels = IntArray(pixelCount)
+            fromHiRes.getPixels(fromPixels, 0, outW, 0, 0, outW, outH)
+            if (fromHiRes !== toHiRes) {
+                toHiRes.getPixels(toPixels, 0, outW, 0, 0, outW, outH)
+            } else {
+                System.arraycopy(fromPixels, 0, toPixels, 0, pixelCount)
+            }
+
+            // 2. Plan up to 2 disjoint full-res dirty ROIs and isolate button-only pulse target.
+            val transform = WidgetRenderTransform.compute(
+                preset = preset,
+                targetWidthPx = targetW,
+                targetHeightPx = targetH,
+                styleOverride = styleOverride,
+                fillTargetBounds = true
+            )
+            val buttonCandidatesPx = if (pulseScale) {
+                WidgetRoiPlanner.collectButtonCandidateRects(preset)
+                    .map { WidgetRoiPlanner.virtualRectToPixelRect(it, transform, outW, outH) }
+                    .filter { !it.isEmpty() }
+            } else {
+                emptyList()
+            }
+            val tappedZonePx = if (pulseScale && tappedZoneVirtual != null) {
+                WidgetRoiPlanner.virtualRectToPixelRect(tappedZoneVirtual, transform, outW, outH)
+                    .takeIf { !it.isEmpty() }
+            } else {
+                null
+            }
+            val initialDirty = if (fromHiRes === toHiRes) {
+                emptyList<RoiRect>() to RoiFallbackReason.NO_CHANGE
+            } else {
+                WidgetRoiPlanner.findDirtyRegions(fromPixels, toPixels, outW, outH)
+            }
+            val buttonRectPx = if (pulseScale) {
+                WidgetRoiPlanner.resolveButtonRectPx(buttonCandidatesPx, tappedZonePx, initialDirty.first)
+            } else {
+                null
+            }
+            val avoidRects = if (buttonRectPx != null) {
+                buttonCandidatesPx.filter { !it.intersects(buttonRectPx) }
+            } else {
+                emptyList()
+            }
+
+            // Stream up to 2 disjoint full-res Bitmap ROI overlays (API 31+, combined <= 660KB):
+            // HyperOS 4.0 hyos_spawner rejects setImageIcon (BAD_VALUE), ignores setImageAlpha/setAlpha,
+            // skips INVISIBLE URIs, and flashes 8ms on every mid-animation setImageViewUri push,
+            // whereas setImageViewBitmap delivers 8/8 zero-blink frames at ~33 fps with 0ms encode.
+            val plan = WidgetRoiPlanner.planRoiTransition(
+                fromPixels = fromPixels,
+                toPixels = toPixels,
+                width = outW,
+                height = outH,
+                sdkInt = Build.VERSION.SDK_INT,
+                maxBytes = MAX_ANIM_SYNC_BYTES,
+                pulseScale = pulseScale,
+                buttonRectPx = buttonRectPx,
+                avoidRectsForPulse = avoidRects,
+                precomputedDirty = initialDirty
+            )
+
+            if (!plan.canUseRoi) {
+                if (plan.fallbackReason == RoiFallbackReason.NO_CHANGE) {
+                    if (appWidgetId in roiOverlayVisibleIds || appWidgetId in animLayerVisibleIds) {
+                        synchronized(widgetLocks.getOrPut(appWidgetId) { Any() }) {
+                            if (genCounter.get() == myGen) {
+                                val clearViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                                    setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
+                                    setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                                    setImageViewBitmap(R.id.widget_canvas_anim, null)
+                                    resetRoiViews(this)
+                                }
+                                widgetManager.partiallyUpdateAppWidget(appWidgetId, clearViews)
+                                animLayerVisibleIds.remove(appWidgetId)
+                                roiOverlayVisibleIds.remove(appWidgetId)
+                                lastRoiLayoutKeys.remove(appWidgetId)
+                            }
+                        }
+                    }
+                    return
+                }
+                Log.d(TAG, "ROI fallback id=$appWidgetId reason=${plan.fallbackReason} -> full-res WebP URI swap")
+                        val sig = "${pixelHash(toHiRes)}|${outW}x$outH|${bundle.id}|$slot|" +
+                            "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
+                        finalSignature = sig
+                        finalHiResUri = writeRenderAndGrantUri(appWidgetId, toHiRes, keepAtLeast = 6)
+                        synchronized(widgetLocks.getOrPut(appWidgetId) { Any() }) {
+                            if (genCounter.get() == myGen) {
+                                val fallbackViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                                    if (finalHiResUri != null) {
+                                        setImageViewUri(R.id.widget_canvas_image, finalHiResUri)
+                                    } else {
+                                        val safe = downsampleUnderBinderLimit(toHiRes)
+                                        setImageViewBitmap(R.id.widget_canvas_image, safe)
+                                        if (safe !== toHiRes) safe.recycle()
+                                    }
+                                    setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
+                                    setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                                    setImageViewBitmap(R.id.widget_canvas_anim, null)
+                                    resetRoiViews(this)
+                                }
+                                widgetManager.partiallyUpdateAppWidget(appWidgetId, fallbackViews)
+                                animLayerVisibleIds.remove(appWidgetId)
+                                roiOverlayVisibleIds.remove(appWidgetId)
+                                lastRoiLayoutKeys.remove(appWidgetId)
+                                lastRenderedBundleIds[appWidgetId] = bundle.id
+                                lastSignatures[appWidgetId] = sig
+                            }
+                        }
                 return
             }
 
-            // 2. Render intermediate synchronous frames directly at compact syncW x syncH (4x faster, zero URI gap)
-            if (useVectorAnim) {
-                for (i in 0 until ANIM_FRAME_PROGRESS.lastIndex) {
-                    if (genCounter.get() != myGen) {
-                        return
+            val rois = plan.regions
+            val roiCount = rois.size
+            val hasPixelChange = initialDirty.second != RoiFallbackReason.NO_CHANGE || useVectorAnim
+            val hostScale = resolveOverlayHostScale()
+            val overlayHostW = geom.hostWidthDp * hostScale
+            val overlayHostH = geom.hostHeightDp * hostScale
+            val roiRectsDp = rois.map {
+                WidgetRoiPlanner.computeHostOverlayRectDp(it.rect, outW, outH, overlayHostW, overlayHostH)
+            }
+            val layoutKey = roiRectsDp.joinToString(";") {
+                "${it.leftDp},${it.topDp},${it.widthDp},${it.heightDp}"
+            }
+
+            // 3. Extract matched full-res ROI crops and build opaque local backdrops strictly for pulsed buttons.
+            for (planned in rois) {
+                val r = planned.rect
+                val fromCrop = Bitmap.createBitmap(fromHiRes, r.left, r.top, r.width, r.height)
+                roiFromCrops.add(fromCrop)
+                val toCrop = if (fromHiRes === toHiRes) {
+                    fromCrop
+                } else {
+                    Bitmap.createBitmap(toHiRes, r.left, r.top, r.width, r.height)
+                }
+                roiToCrops.add(toCrop)
+
+                val backdropBmp = if (planned.isPulseTarget) {
+                    val cropPixels = IntArray(r.width * r.height)
+                    fromCrop.getPixels(cropPixels, 0, r.width, 0, 0, r.width, r.height)
+                    WidgetRoiPlanner.buildCoonsBackdropPixels(cropPixels, r.width, r.height)?.let { bg ->
+                        Bitmap.createBitmap(bg, r.width, r.height, Bitmap.Config.ARGB_8888)
                     }
+                } else {
+                    null
+                }
+                roiBackdrops.add(backdropBmp)
+                roiFrames.add(ArrayList(ANIM_FRAME_PROGRESS.size))
+            }
+
+            // Done reading full-res `fromHiRes`; free it only when no ROI crop aliases the full Bitmap.
+            if (fromHiRes !== toHiRes &&
+                roiFromCrops.none { it === fromHiRes } &&
+                roiToCrops.none { it === fromHiRes } &&
+                !fromHiRes.isRecycled
+            ) {
+                fromHiRes.recycle()
+                fromHiResBmp = null
+            }
+
+            // 4. Generate 8 full-res ROI frames at ~33 fps (30ms cadence, ~210ms glide).
+            val lastIdx = ANIM_FRAME_PROGRESS.lastIndex
+            if (useVectorAnim) {
+                for (i in 0 until lastIdx) {
+                    if (genCounter.get() != myGen) return
                     val t = ANIM_FRAME_PROGRESS[i]
-                    val rawBmp = renderer.render(
+                    val fullFrame = renderer.render(
                         preset = preset,
                         bundleDir = bundleDir,
-                        targetWidthPx = syncW,
-                        targetHeightPx = syncH,
+                        targetWidthPx = targetW,
+                        targetHeightPx = targetH,
                         toggleStates = toggleStates,
                         styleOverride = styleOverride,
                         fillTargetBounds = true,
@@ -485,73 +678,102 @@ class RemoteViewsDispatcher(
                         snapshotOverride = toSnapshot.copy(animT = t),
                         cycleStates = cycleStates
                     )
-                    val pulse = if (pulseScale) ANIM_PULSE_SCALES[i] else 1f
-                    val syncBmp = if (kotlin.math.abs(pulse - 1f) > 0.0005f) {
-                        val pulsed = WidgetCanvasRenderer.renderCompositeFrame(rawBmp, rawBmp, 1f, pulse)
-                        rawBmp.recycle()
-                        downsampleUnderBinderLimit(pulsed, MAX_ANIM_SYNC_BYTES).also {
-                            if (it !== pulsed) pulsed.recycle()
+                    try {
+                        for (ri in 0 until roiCount) {
+                            val planned = rois[ri]
+                            val r = planned.rect
+                            val rawCrop = Bitmap.createBitmap(fullFrame, r.left, r.top, r.width, r.height)
+                            val cropped = if (rawCrop === fullFrame) {
+                                fullFrame.copy(Bitmap.Config.ARGB_8888, false) ?: rawCrop
+                            } else {
+                                rawCrop
+                            }
+                            val pulse = if (planned.isPulseTarget && roiBackdrops[ri] != null) ANIM_PULSE_SCALES[i] else 1f
+                            val frameBmp = if (abs(pulse - 1f) > 0.0005f) {
+                                WidgetCanvasRenderer.renderRoiCompositeFrame(
+                                    fromCrop = cropped,
+                                    toCrop = cropped,
+                                    progress = 1f,
+                                    pulseScale = pulse,
+                                    backdropBitmap = roiBackdrops[ri]
+                                ).also { if (it !== cropped && it !== fullFrame) cropped.recycle() }
+                            } else {
+                                cropped
+                            }
+                            roiFrames[ri].add(frameBmp)
                         }
-                    } else {
-                        downsampleUnderBinderLimit(rawBmp, MAX_ANIM_SYNC_BYTES).also {
-                            if (it !== rawBmp) rawBmp.recycle()
+                    } finally {
+                        if (!fullFrame.isRecycled && roiFrames.none { list -> list.any { it === fullFrame } }) {
+                            fullFrame.recycle()
                         }
                     }
-                    syncFrames.add(syncBmp)
                 }
-                syncFrames.add(finalSync)
+                for (ri in 0 until roiCount) {
+                    roiFrames[ri].add(roiToCrops[ri])
+                }
             } else {
-                val fromSyncBmp = renderer.render(
-                    preset = preset,
-                    bundleDir = bundleDir,
-                    targetWidthPx = syncW,
-                    targetHeightPx = syncH,
-                    toggleStates = toggleStates,
-                    styleOverride = styleOverride,
-                    fillTargetBounds = true,
-                    animT = 1f,
-                    snapshotOverride = fromSnapshot.copy(animT = 1f),
-                    cycleStates = cycleStates
-                )
-                val toSyncBmp = if (finalSync.width == syncW && finalSync.height == syncH) {
-                    finalSync
-                } else {
-                    Bitmap.createScaledBitmap(finalSync, syncW, syncH, true)
-                }
-                try {
-                    for (i in 0 until ANIM_FRAME_PROGRESS.lastIndex) {
-                        if (genCounter.get() != myGen) {
-                            return
-                        }
+                for (ri in 0 until roiCount) {
+                    val planned = rois[ri]
+                    val fromCrop = roiFromCrops[ri]
+                    val toCrop = roiToCrops[ri]
+                    val backdrop = roiBackdrops[ri]
+                    val canPulse = planned.isPulseTarget && backdrop != null
+                    for (i in 0 until lastIdx) {
+                        if (genCounter.get() != myGen) return
                         val t = ANIM_FRAME_PROGRESS[i]
-                        val pulse = if (pulseScale) ANIM_PULSE_SCALES[i] else 1f
-                        val comp = WidgetCanvasRenderer.renderCompositeFrame(fromSyncBmp, toSyncBmp, t, pulse)
-                        val syncBmp = downsampleUnderBinderLimit(comp, MAX_ANIM_SYNC_BYTES).also {
-                            if (it !== comp) comp.recycle()
-                        }
-                        syncFrames.add(syncBmp)
+                        val pulse = if (canPulse) ANIM_PULSE_SCALES[i] else 1f
+                        roiFrames[ri].add(
+                            WidgetCanvasRenderer.renderRoiCompositeFrame(
+                                fromCrop = fromCrop,
+                                toCrop = toCrop,
+                                progress = t,
+                                pulseScale = pulse,
+                                backdropBitmap = backdrop
+                            )
+                        )
                     }
-                } finally {
-                    fromSyncBmp.recycle()
-                    if (toSyncBmp !== finalSync) toSyncBmp.recycle()
+                    roiFrames[ri].add(toCrop)
                 }
-                syncFrames.add(finalSync)
             }
 
-            // 3. Pre-warm widget_canvas_anim while INVISIBLE (never GONE) and overlap WebP encode with the 34ms window,
-            // then atomically flip visibility so POCO Launcher never drops to bare wallpaper during frame 0.
-            if (shouldPrimeAnimLayer(appWidgetId in animLayerVisibleIds)) {
+            // 5. Pre-warm ROI overlay(s) while INVISIBLE (never GONE) and overlap lossless WebP encode
+            // with the 34ms layout/upload window; widget_canvas_image stays VISIBLE underneath throughout.
+            val boundsChanged = lastRoiLayoutKeys[appWidgetId] != layoutKey
+            val needsPrime = shouldPrimeAnimLayer(appWidgetId in roiOverlayVisibleIds) || boundsChanged
+            if (needsPrime) {
                 val primeViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                    setImageViewBitmap(R.id.widget_canvas_anim, syncFrames[0])
+                    setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                    setImageViewBitmap(R.id.widget_canvas_anim, null)
+                    for (ri in ROI_VIEW_IDS.indices) {
+                        val viewId = ROI_VIEW_IDS[ri]
+                        setViewVisibility(viewId, View.INVISIBLE)
+                        if (ri < roiCount) {
+                            applyRoiOverlayGeometry(this, viewId, roiRectsDp[ri])
+                            setImageViewBitmap(viewId, roiFrames[ri][0])
+                        } else {
+                            setImageViewBitmap(viewId, null)
+                        }
+                    }
                 }
                 widgetManager.partiallyUpdateAppWidget(appWidgetId, primeViews)
                 val primeSentAt = SystemClock.elapsedRealtime()
 
-                finalSignature = "${pixelHash(hiRes)}|${hiRes.width}x${hiRes.height}|${bundle.id}|$slot|" +
-                    "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
-                finalHiResUri = writeRenderAndGrantUri(appWidgetId, hiRes, keepAtLeast = 6)
-                hiRes.recycle()
-                finalHiResBmp = null
+                if (hasPixelChange) {
+                    finalSignature = "${pixelHash(toHiRes)}|${outW}x$outH|${bundle.id}|$slot|" +
+                        "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
+                    finalHiResUri = writeRenderAndGrantUri(appWidgetId, toHiRes, keepAtLeast = 6)
+                }
+                if ((!hasPixelChange || finalHiResUri != null) &&
+                    roiFromCrops.none { it === toHiRes } &&
+                    roiToCrops.none { it === toHiRes } &&
+                    !toHiRes.isRecycled
+                ) {
+                    toHiRes.recycle()
+                    toHiResBmp = null
+                }
+                if (fromHiRes !== toHiRes) {
+                    fromHiResBmp = null
+                }
 
                 if (genCounter.get() != myGen) return
                 val remainingPrime = computeRemainingPrimeDelayMs(SystemClock.elapsedRealtime() - primeSentAt)
@@ -560,59 +782,100 @@ class RemoteViewsDispatcher(
                 }
                 if (genCounter.get() != myGen) return
 
-                val swapViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                    setViewVisibility(R.id.widget_canvas_anim, View.VISIBLE)
-                    setViewVisibility(R.id.widget_canvas_image, View.INVISIBLE)
+                val showViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                    for (ri in 0 until roiCount) {
+                        setViewVisibility(ROI_VIEW_IDS[ri], View.VISIBLE)
+                    }
                 }
-                widgetManager.partiallyUpdateAppWidget(appWidgetId, swapViews)
-                animLayerVisibleIds.add(appWidgetId)
+                widgetManager.partiallyUpdateAppWidget(appWidgetId, showViews)
+                roiOverlayVisibleIds.add(appWidgetId)
+                animLayerVisibleIds.remove(appWidgetId)
+                lastRoiLayoutKeys[appWidgetId] = layoutKey
                 delay(ANIM_FRAME_DELAY_MS)
             } else {
-                finalSignature = "${pixelHash(hiRes)}|${hiRes.width}x${hiRes.height}|${bundle.id}|$slot|" +
-                    "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
-                finalHiResUri = writeRenderAndGrantUri(appWidgetId, hiRes, keepAtLeast = 6)
-                hiRes.recycle()
-                finalHiResBmp = null
+                if (hasPixelChange) {
+                    finalSignature = "${pixelHash(toHiRes)}|${outW}x$outH|${bundle.id}|$slot|" +
+                        "${preset.hashCode()}|${styleOverride.hashCode()}|$launcherHash"
+                    finalHiResUri = writeRenderAndGrantUri(appWidgetId, toHiRes, keepAtLeast = 6)
+                }
+                if ((!hasPixelChange || finalHiResUri != null) &&
+                    roiFromCrops.none { it === toHiRes } &&
+                    roiToCrops.none { it === toHiRes } &&
+                    !toHiRes.isRecycled
+                ) {
+                    toHiRes.recycle()
+                    toHiResBmp = null
+                }
+                if (fromHiRes !== toHiRes) {
+                    fromHiResBmp = null
+                }
 
                 if (genCounter.get() != myGen) return
                 val frame0Views = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                    setImageViewBitmap(R.id.widget_canvas_anim, syncFrames[0])
+                    for (ri in 0 until roiCount) {
+                        setImageViewBitmap(ROI_VIEW_IDS[ri], roiFrames[ri][0])
+                    }
                 }
                 widgetManager.partiallyUpdateAppWidget(appWidgetId, frame0Views)
                 delay(ANIM_FRAME_DELAY_MS)
             }
 
-            // Stream remaining synchronous frames strictly onto widget_canvas_anim (NEVER touch widget_canvas_image
-            // with setImageViewBitmap so mergeRemoteViews() cannot append a trailing low-res bitmap over the URI).
-            for (i in 1..syncFrames.lastIndex) {
+            Log.d(
+                TAG,
+                "ROI bitmap id=$appWidgetId ${outW}x$outH regions=$roiCount scale=$hostScale bytes=${rois.sumOf { it.rect.byteCount }} pulse=${rois.any { it.isPulseTarget }}"
+            )
+
+            // Stream remaining frames strictly onto the active ROI overlay(s).
+            for (i in 1..lastIdx) {
                 if (genCounter.get() != myGen) return
                 val frameViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                    setImageViewBitmap(R.id.widget_canvas_anim, syncFrames[i])
-                    if (i == syncFrames.lastIndex && finalHiResUri != null) {
-                        // Start silent async WebP decode underneath widget_canvas_anim while image is INVISIBLE
+                    for (ri in 0 until roiCount) {
+                        setImageViewBitmap(ROI_VIEW_IDS[ri], roiFrames[ri][i])
+                    }
+                    if (i == lastIdx && finalHiResUri != null) {
+                        // Start silent async full-res WebP decode underneath the settled ROI overlay(s)
                         setImageViewUri(R.id.widget_canvas_image, finalHiResUri)
                     }
                 }
                 widgetManager.partiallyUpdateAppWidget(appWidgetId, frameViews)
-                if (i < syncFrames.lastIndex) {
+                if (i < lastIdx) {
                     delay(ANIM_FRAME_DELAY_MS)
                 }
             }
 
-            // 4. Atomic swap to hi-res URI once POCO Launcher finishes decoding; keep widget_canvas_anim INVISIBLE (never GONE).
-            if (finalHiResUri != null && genCounter.get() == myGen) {
-                delay(260L)
+            // 6. Hold settled ROI pixels during async WebP decode (260ms), then clear overlays cleanly.
+            if (genCounter.get() == myGen) {
+                delay(if (finalHiResUri != null) 260L else ANIM_FRAME_DELAY_MS)
                 synchronized(widgetLocks.getOrPut(appWidgetId) { Any() }) {
                     if (genCounter.get() == myGen) {
-                        val commitViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
-                            setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
-                            setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
-                            setImageViewBitmap(R.id.widget_canvas_anim, null)
+                        val fallbackBitmap = if (hasPixelChange && finalHiResUri == null && !toHiRes.isRecycled) {
+                            downsampleUnderBinderLimit(toHiRes)
+                        } else {
+                            null
                         }
-                        widgetManager.partiallyUpdateAppWidget(appWidgetId, commitViews)
+                        try {
+                            val commitViews = RemoteViews(appContext.packageName, R.layout.widget_canvas_host).apply {
+                                if (fallbackBitmap != null) {
+                                    setImageViewBitmap(R.id.widget_canvas_image, fallbackBitmap)
+                                }
+                                setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
+                                setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                                setImageViewBitmap(R.id.widget_canvas_anim, null)
+                                resetRoiViews(this)
+                            }
+                            widgetManager.partiallyUpdateAppWidget(appWidgetId, commitViews)
+                        } finally {
+                            if (fallbackBitmap != null && fallbackBitmap !== toHiRes && !fallbackBitmap.isRecycled) {
+                                fallbackBitmap.recycle()
+                            }
+                        }
                         animLayerVisibleIds.remove(appWidgetId)
-                        lastRenderedBundleIds[appWidgetId] = bundle.id
-                        if (finalSignature != null) lastSignatures[appWidgetId] = finalSignature
+                        roiOverlayVisibleIds.remove(appWidgetId)
+                        lastRoiLayoutKeys.remove(appWidgetId)
+                        if (finalHiResUri != null || fallbackBitmap != null) {
+                            lastRenderedBundleIds[appWidgetId] = bundle.id
+                            if (finalSignature != null) lastSignatures[appWidgetId] = finalSignature
+                        }
                     }
                 }
             }
@@ -620,9 +883,54 @@ class RemoteViewsDispatcher(
             if (genCounter.get() == myGen) {
                 activeAnimIds.remove(appWidgetId)
             }
-            if (finalHiResBmp != null && !finalHiResBmp.isRecycled) finalHiResBmp.recycle()
-            if (finalSyncFromHiRes != null && !finalSyncFromHiRes.isRecycled) finalSyncFromHiRes.recycle()
-            syncFrames.forEach { bmp -> if (!bmp.isRecycled) bmp.recycle() }
+            val recycled = HashSet<Bitmap>()
+            fun safeRecycle(bmp: Bitmap?) {
+                if (bmp != null && recycled.add(bmp) && !bmp.isRecycled) bmp.recycle()
+            }
+            roiFrames.forEach { frames -> frames.forEach(::safeRecycle) }
+            roiBackdrops.forEach(::safeRecycle)
+            roiToCrops.forEach(::safeRecycle)
+            roiFromCrops.forEach(::safeRecycle)
+            safeRecycle(fromHiResBmp)
+            safeRecycle(toHiResBmp)
+        }
+    }
+
+    private fun applyRoiOverlayGeometry(
+        views: RemoteViews,
+        viewId: Int,
+        rectDp: HostOverlayRectDp
+    ) {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            views.setViewLayoutWidth(viewId, rectDp.widthDp, TypedValue.COMPLEX_UNIT_DIP)
+            views.setViewLayoutHeight(viewId, rectDp.heightDp, TypedValue.COMPLEX_UNIT_DIP)
+            views.setViewLayoutMargin(viewId, RemoteViews.MARGIN_LEFT, rectDp.leftDp, TypedValue.COMPLEX_UNIT_DIP)
+            views.setViewLayoutMargin(viewId, RemoteViews.MARGIN_TOP, rectDp.topDp, TypedValue.COMPLEX_UNIT_DIP)
+        }
+    }
+
+    private fun resetRoiViews(views: RemoteViews) {
+        for (viewId in ROI_VIEW_IDS) {
+            views.setViewVisibility(viewId, View.INVISIBLE)
+            views.setImageViewBitmap(viewId, null)
+        }
+    }
+
+    /**
+     * HyperOS 4.0 / POCO Launcher (`com.mi.android.globallauncher`) insets `widget_container`
+     * uniformly to ~0.9555x of the cell dimensions reported in `OPTION_APPWIDGET_SIZES`
+     * (measured on 4x2: 324.9x162.8dp actual vs 340.1x170.3dp reported -> 0.9554w / 0.9558h).
+     */
+    private fun resolveOverlayHostScale(): Float {
+        val defaultPkg = runCatching {
+            val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+            appContext.packageManager.resolveActivity(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                ?.activityInfo?.packageName
+        }.getOrNull()
+        return if (defaultPkg == "com.mi.android.globallauncher") {
+            HYPEROS_POCO_HOST_INSET_SCALE
+        } else {
+            1.0f
         }
     }
 
@@ -672,6 +980,7 @@ class RemoteViewsDispatcher(
                 views.setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
                 views.setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
                 views.setImageViewBitmap(R.id.widget_canvas_anim, null)
+                resetRoiViews(views)
                 views.setViewVisibility(R.id.widget_canvas_back, View.GONE)
                 views.setImageViewBitmap(R.id.widget_canvas_back, null)
                 views.setContentDescription(R.id.widget_root, "$title. $subtitle")
@@ -700,6 +1009,8 @@ class RemoteViewsDispatcher(
                 widgetManager.updateAppWidget(appWidgetId, views)
                 markCurrentLayoutAndTouch(appWidgetId, null)
                 animLayerVisibleIds.remove(appWidgetId)
+                roiOverlayVisibleIds.remove(appWidgetId)
+                lastRoiLayoutKeys.remove(appWidgetId)
                 lastSignatures[appWidgetId] = sig
             }
             return
@@ -754,6 +1065,7 @@ class RemoteViewsDispatcher(
         views.setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
         views.setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
         views.setImageViewBitmap(R.id.widget_canvas_anim, null)
+        resetRoiViews(views)
         views.setViewVisibility(R.id.widget_canvas_back, View.GONE)
         views.setImageViewBitmap(R.id.widget_canvas_back, null)
         views.setContentDescription(R.id.widget_root, bundle.name)
@@ -771,6 +1083,8 @@ class RemoteViewsDispatcher(
             markCurrentLayoutAndTouch(appWidgetId, touchSig)
         }
         animLayerVisibleIds.remove(appWidgetId)
+        roiOverlayVisibleIds.remove(appWidgetId)
+        lastRoiLayoutKeys.remove(appWidgetId)
         lastRenderedBundleIds[appWidgetId] = bundle.id
         lastSignatures[appWidgetId] = signature
     }
@@ -885,6 +1199,7 @@ class RemoteViewsDispatcher(
                         setImageViewBitmap(R.id.widget_canvas_image, safeBitmap)
                         setViewVisibility(R.id.widget_canvas_image, View.VISIBLE)
                         setViewVisibility(R.id.widget_canvas_anim, View.INVISIBLE)
+                        resetRoiViews(this)
                         setViewVisibility(R.id.widget_canvas_back, View.GONE)
                         setContentDescription(R.id.widget_root, bundle.name)
                     }
@@ -917,11 +1232,24 @@ class RemoteViewsDispatcher(
         }
     }
 
+    private data class TargetGeometry(
+        val targetW: Int,
+        val targetH: Int,
+        val hostWidthDp: Float,
+        val hostHeightDp: Float
+    )
+
     private fun resolveTargetPixels(
         appWidgetId: Int,
         slot: WidgetSlot,
         overrideOptions: Bundle? = null
-    ): Pair<Int, Int> {
+    ): Pair<Int, Int> = resolveTargetGeometry(appWidgetId, slot, overrideOptions).let { it.targetW to it.targetH }
+
+    private fun resolveTargetGeometry(
+        appWidgetId: Int,
+        slot: WidgetSlot,
+        overrideOptions: Bundle? = null
+    ): TargetGeometry {
         val opts: Bundle = overrideOptions ?: widgetManager.getAppWidgetOptions(appWidgetId)
         val isLandscape = appContext.resources.configuration.orientation == Configuration.ORIENTATION_LANDSCAPE
 
@@ -931,18 +1259,20 @@ class RemoteViewsDispatcher(
         val maxH = opts.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0)
 
         // Android reports portrait bounds as (MIN_WIDTH, MAX_HEIGHT) and landscape as (MAX_WIDTH, MIN_HEIGHT)
-        var widthDp = if (isLandscape) {
+        val baseWidthDp = if (isLandscape) {
             maxW.takeIf { it > 0 } ?: minW.takeIf { it > 0 } ?: slot.defaultWidthDp
         } else {
             minW.takeIf { it > 0 } ?: maxW.takeIf { it > 0 } ?: slot.defaultWidthDp
         }
-        var heightDp = if (isLandscape) {
+        val baseHeightDp = if (isLandscape) {
             minH.takeIf { it > 0 } ?: maxH.takeIf { it > 0 } ?: slot.defaultHeightDp
         } else {
             maxH.takeIf { it > 0 } ?: minH.takeIf { it > 0 } ?: slot.defaultHeightDp
         }
+        var hostWidthDp = baseWidthDp.toFloat()
+        var hostHeightDp = baseHeightDp.toFloat()
 
-        // Android 12+ launchers may report final resize bounds via OPTION_APPWIDGET_SIZES
+        // Android 12+ launchers may report exact container sizes via OPTION_APPWIDGET_SIZES; pick orientation-matched entry.
         val sizesSummary = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             @Suppress("DEPRECATION")
             val sizes: ArrayList<SizeF>? = runCatching {
@@ -953,10 +1283,15 @@ class RemoteViewsDispatcher(
                 }
             }.getOrNull()
             if (!sizes.isNullOrEmpty()) {
-                val maxSizeW = sizes.maxOfOrNull { it.width }?.roundToInt() ?: 0
-                val maxSizeH = sizes.maxOfOrNull { it.height }?.roundToInt() ?: 0
-                if (maxSizeW > widthDp) widthDp = maxSizeW
-                if (maxSizeH > heightDp) heightDp = maxSizeH
+                val chosen = if (sizes.size == 1) {
+                    sizes[0]
+                } else {
+                    sizes.minByOrNull { abs(it.width - baseWidthDp) + abs(it.height - baseHeightDp) }
+                }
+                if (chosen != null && chosen.width > 0f && chosen.height > 0f) {
+                    hostWidthDp = chosen.width
+                    hostHeightDp = chosen.height
+                }
                 sizes.joinToString(",") { "${it.width.roundToInt()}x${it.height.roundToInt()}" }
             } else {
                 "none"
@@ -969,8 +1304,8 @@ class RemoteViewsDispatcher(
         val scale = dm.density.coerceAtLeast(1f).coerceAtMost(4.0f)
         // Slight oversampling keeps thin vector strokes & text razor-sharp on high-DPI HyperOS launchers
         val crispScale = (scale * 1.25f).coerceIn(2.0f, 4.5f)
-        val baseW = (widthDp * crispScale).coerceAtLeast(1f)
-        val baseH = (heightDp * crispScale).coerceAtLeast(1f)
+        val baseW = (hostWidthDp * crispScale).coerceAtLeast(1f)
+        val baseH = (hostHeightDp * crispScale).coerceAtLeast(1f)
         // Adaptive Native Floor: guarantees 1:1 screen-width sharpness even if POCO/HyperOS scales a widget visually without updating bounds
         val screenMinPx = min(dm.widthPixels, dm.heightPixels).coerceIn(720, 1440)
         val longEdge = max(baseW, baseH)
@@ -979,9 +1314,9 @@ class RemoteViewsDispatcher(
         val pxH = (baseH * boost).roundToInt().coerceIn(220, WidgetCanvasRenderer.MAX_RENDER_DIM_PX)
         Log.d(
             TAG,
-            "resolveTargetPixels id=$appWidgetId slot=$slot dp=($minW/$maxW x $minH/$maxH) sizes=[$sizesSummary] chosen=${widthDp}x${heightDp}dp floor=${screenMinPx}px boost=${String.format(Locale.US, "%.2f", boost)} -> ${pxW}x${pxH}px (src=${if (overrideOptions != null) "newOptions" else "manager"})"
+            "resolveTargetPixels id=$appWidgetId slot=$slot dp=($minW/$maxW x $minH/$maxH) sizes=[$sizesSummary] chosen=${String.format(Locale.US, "%.1f", hostWidthDp)}x${String.format(Locale.US, "%.1f", hostHeightDp)}dp floor=${screenMinPx}px boost=${String.format(Locale.US, "%.2f", boost)} -> ${pxW}x${pxH}px (src=${if (overrideOptions != null) "newOptions" else "manager"})"
         )
-        return pxW to pxH
+        return TargetGeometry(pxW, pxH, hostWidthDp, hostHeightDp)
     }
 
     private fun writeRenderAndGrantUri(
@@ -1070,14 +1405,7 @@ class RemoteViewsDispatcher(
         targetW: Int,
         targetH: Int,
         maxBytes: Int = MAX_ANIM_SYNC_BYTES
-    ): Pair<Int, Int> {
-        val bytes = targetW.toLong() * targetH.toLong() * 4L
-        if (bytes <= maxBytes) return targetW to targetH
-        val ratio = sqrt(maxBytes.toDouble() / bytes.toDouble()).toFloat()
-        val w = (targetW * ratio).roundToInt().coerceAtLeast(120)
-        val h = (targetH * ratio).roundToInt().coerceAtLeast(64)
-        return w to h
-    }
+    ): Pair<Int, Int> = WidgetRoiPlanner.computeBoundedDimensions(targetW, targetH, maxBytes, minEdgePx = 64)
 
     private fun downsampleUnderBinderLimit(
         bitmap: Bitmap,
@@ -1085,10 +1413,8 @@ class RemoteViewsDispatcher(
     ): Bitmap {
         val bytes = bitmap.allocationByteCount
         if (bytes <= maxBytes) return bitmap
-        val ratio = sqrt(maxBytes.toDouble() / bytes.toDouble()).toFloat()
-        val w = (bitmap.width * ratio).toInt().coerceAtLeast(64)
-        val h = (bitmap.height * ratio).toInt().coerceAtLeast(64)
-        return Bitmap.createScaledBitmap(bitmap, w, h, true)
+        val (w, h) = WidgetRoiPlanner.computeBoundedDimensions(bitmap.width, bitmap.height, maxBytes, minEdgePx = 64)
+        return if (w == bitmap.width && h == bitmap.height) bitmap else Bitmap.createScaledBitmap(bitmap, w, h, true)
     }
 
     private fun bindTouchZones(
@@ -1262,14 +1588,20 @@ class RemoteViewsDispatcher(
         action = zone.action,
         appWidgetId = appWidgetId,
         slot = slot,
-        requestCode = (appWidgetId * 37) + cellIndex
+        requestCode = (appWidgetId * 37) + cellIndex,
+        zoneRectVirtual = if (zone.width > 0f && zone.height > 0f) {
+            RectF(zone.x, zone.y, zone.x + zone.width, zone.y + zone.height)
+        } else {
+            null
+        }
     )
 
     private fun buildPendingIntentForAction(
         action: TouchAction,
         appWidgetId: Int,
         slot: WidgetSlot,
-        requestCode: Int
+        requestCode: Int,
+        zoneRectVirtual: RectF? = null
     ): PendingIntent? {
         val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
 
@@ -1318,7 +1650,8 @@ class RemoteViewsDispatcher(
                 appWidgetId,
                 slot,
                 requestCode,
-                flags
+                flags,
+                zoneRectVirtual
             )
 
             is MediaNextAction -> broadcastActionIntent(
@@ -1326,7 +1659,8 @@ class RemoteViewsDispatcher(
                 appWidgetId,
                 slot,
                 requestCode,
-                flags
+                flags,
+                zoneRectVirtual
             )
 
             is MediaPrevAction -> broadcastActionIntent(
@@ -1334,7 +1668,8 @@ class RemoteViewsDispatcher(
                 appWidgetId,
                 slot,
                 requestCode,
-                flags
+                flags,
+                zoneRectVirtual
             )
 
             is OpenMediaAppAction -> launchActivityIntent(
@@ -1349,7 +1684,8 @@ class RemoteViewsDispatcher(
                 appWidgetId,
                 slot,
                 requestCode,
-                flags
+                flags,
+                zoneRectVirtual
             )
 
             is VolumeDownAction -> broadcastActionIntent(
@@ -1357,7 +1693,8 @@ class RemoteViewsDispatcher(
                 appWidgetId,
                 slot,
                 requestCode,
-                flags
+                flags,
+                zoneRectVirtual
             )
 
             is ToggleWifiAction -> broadcastActionIntent(
@@ -1506,12 +1843,19 @@ class RemoteViewsDispatcher(
         appWidgetId: Int,
         slot: WidgetSlot,
         requestCode: Int,
-        flags: Int
+        flags: Int,
+        zoneRectVirtual: RectF? = null
     ): PendingIntent {
         val intent = Intent(appContext, WidgetActionReceiver::class.java).apply {
             action = actionName
             putExtra(WidgetActionReceiver.EXTRA_WIDGET_ID, appWidgetId)
             putExtra(WidgetActionReceiver.EXTRA_SLOT_NAME, slot.name)
+            if (zoneRectVirtual != null) {
+                putExtra(WidgetActionReceiver.EXTRA_ZONE_LEFT, zoneRectVirtual.left)
+                putExtra(WidgetActionReceiver.EXTRA_ZONE_TOP, zoneRectVirtual.top)
+                putExtra(WidgetActionReceiver.EXTRA_ZONE_RIGHT, zoneRectVirtual.right)
+                putExtra(WidgetActionReceiver.EXTRA_ZONE_BOTTOM, zoneRectVirtual.bottom)
+            }
         }
         return PendingIntent.getBroadcast(appContext, requestCode, intent, flags)
     }
@@ -1567,6 +1911,8 @@ class RemoteViewsDispatcher(
         private val inflatedLayoutIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         private val activeAnimIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
         private val animLayerVisibleIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        private val roiOverlayVisibleIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()
+        private val lastRoiLayoutKeys = ConcurrentHashMap<Int, String>()
         private val widgetLocks = ConcurrentHashMap<Int, Any>()
         private val previewLocks = ConcurrentHashMap<WidgetSlot, Any>()
         private val animGenerations = ConcurrentHashMap<Int, AtomicLong>()
@@ -1579,7 +1925,7 @@ class RemoteViewsDispatcher(
         @Volatile private var launcherCache: Pair<Long, Set<String>>? = null
 
         private const val LAYOUT_PREFS_NAME = "aether_widget_layout_v2"
-        private const val CURRENT_LAYOUT_VERSION = 3
+        internal const val CURRENT_LAYOUT_VERSION = 7
 
         internal const val PREVIEW_PREFS_NAME = "aether_widget_previews_v1"
         internal const val PREVIEW_COOLDOWN_MS = 35L * 60L * 1000L
@@ -1680,11 +2026,13 @@ class RemoteViewsDispatcher(
             targetMs: Long = ANIM_PRIME_DELAY_MS
         ): Long = (targetMs - elapsedMs.coerceAtLeast(0L)).coerceAtLeast(0L)
 
-        private val ANIM_FRAME_PROGRESS = floatArrayOf(0.10f, 0.28f, 0.52f, 0.76f, 0.92f, 1.00f)
-        private val ANIM_PULSE_SCALES = floatArrayOf(0.986f, 0.990f, 0.994f, 0.997f, 0.999f, 1.000f)
+        internal val ANIM_FRAME_PROGRESS = floatArrayOf(0.06f, 0.24f, 0.46f, 0.66f, 0.82f, 0.92f, 0.98f, 1.00f)
+        internal val ANIM_PULSE_SCALES = floatArrayOf(0.970f, 0.934f, 0.920f, 0.938f, 0.968f, 0.989f, 0.998f, 1.000f)
         internal const val ANIM_PRIME_DELAY_MS = 34L
-        private const val ANIM_FRAME_DELAY_MS = 45L
-        private const val MAX_ANIM_SYNC_BYTES = 660_000
+        internal const val ANIM_FRAME_DELAY_MS = 30L
+        internal const val MAX_ANIM_SYNC_BYTES = 660_000
+        internal const val HYPEROS_POCO_HOST_INSET_SCALE = 0.9555f
+        private val ROI_VIEW_IDS = intArrayOf(R.id.widget_canvas_roi_0, R.id.widget_canvas_roi_1)
 
         /** True if [appWidgetId] already received a render for [bundleId] with a valid signature. */
         fun hasRenderedBundle(appWidgetId: Int, bundleId: String): Boolean =
@@ -1699,6 +2047,8 @@ class RemoteViewsDispatcher(
             inflatedLayoutIds.remove(id)
             activeAnimIds.remove(id)
             animLayerVisibleIds.remove(id)
+            roiOverlayVisibleIds.remove(id)
+            lastRoiLayoutKeys.remove(id)
             optimisticHoldUntilMs.remove(id)
             lastVitalFingerprints.remove(id)
         }

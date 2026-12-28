@@ -2004,7 +2004,8 @@ class WidgetRepository(
         fromSnapshot: SystemSnapshot,
         toSnapshot: SystemSnapshot,
         pulseScale: Boolean = true,
-        overrideConfig: WidgetEngineConfig? = null
+        overrideConfig: WidgetEngineConfig? = null,
+        tappedZoneVirtual: android.graphics.RectF? = null
     ) = withContext(Dispatchers.IO) {
         val allBundles = bundles.first()
         val cfg = overrideConfig ?: config.first()
@@ -2034,7 +2035,8 @@ class WidgetRepository(
             fromSnapshot = fromSnapshot,
             toSnapshot = toSnapshot,
             pulseScale = pulseScale,
-            cycleStates = cfg.cycleStates
+            cycleStates = cfg.cycleStates,
+            tappedZoneVirtual = tappedZoneVirtual
         )
     }
 

@@ -2252,6 +2252,50 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             return out
         }
 
+        /**
+         * Composites a cropped ROI frame at full native resolution.
+         * Applies button-scoped [pulseScale] only when an opaque [backdropBitmap] is supplied so
+         * shrinking a button never exposes transparent corners or the unscaled base widget beneath.
+         */
+        fun renderRoiCompositeFrame(
+            fromCrop: Bitmap,
+            toCrop: Bitmap,
+            progress: Float,
+            pulseScale: Float = 1f,
+            backdropBitmap: Bitmap? = null
+        ): Bitmap {
+            val scale = pulseScale.coerceIn(0.85f, 1.0f)
+            val needsScale = abs(scale - 1f) > 0.0005f && backdropBitmap != null
+            if (!needsScale) {
+                return renderCompositeFrame(fromCrop, toCrop, progress, 1f)
+            }
+            val w = toCrop.width.coerceAtLeast(1)
+            val h = toCrop.height.coerceAtLeast(1)
+            val out = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+            val canvas = Canvas(out)
+            val t = progress.coerceIn(0f, 1f)
+            val dstRect = Rect(0, 0, w, h)
+
+            val backdropPaint = Paint(Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(backdropBitmap!!, Rect(0, 0, backdropBitmap.width, backdropBitmap.height), dstRect, backdropPaint)
+
+            canvas.save()
+            canvas.scale(scale, scale, w * 0.5f, h * 0.5f)
+            // Keep `fromCrop` fully opaque underneath so SRC_OVER never dips alpha mid-transition (zero dimming)
+            if (t < 0.999f) {
+                val fromPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                canvas.drawBitmap(fromCrop, Rect(0, 0, fromCrop.width, fromCrop.height), dstRect, fromPaint)
+            }
+            if (t > 0.001f) {
+                val toPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG).apply {
+                    alpha = (t * 255f).roundToInt().coerceIn(0, 255)
+                }
+                canvas.drawBitmap(toCrop, Rect(0, 0, toCrop.width, toCrop.height), dstRect, toPaint)
+            }
+            canvas.restore()
+            return out
+        }
+
         fun parseColorOrNull(raw: String?): Int? = WidgetStyleApplier.parseColorOrNull(raw)
 
         fun isFreeformScalable(

@@ -93,5 +93,52 @@ class RemoteViewsAnimPolicyTest {
             "RemoteViewsDispatcher must never set widget_canvas_anim to View.GONE",
             dispatcherSrc.contains("setViewVisibility(R.id.widget_canvas_anim, View.GONE)")
         )
+        for (roiId in listOf("widget_canvas_roi_0", "widget_canvas_roi_1")) {
+            val roiBlock = Regex("""<ImageView[^>]*$roiId[^>]*/>""", RegexOption.DOT_MATCHES_ALL)
+                .find(layoutXml)?.value
+            assertTrue("$roiId block must exist", roiBlock != null)
+            assertTrue(
+                "$roiId must stay android:visibility=\"invisible\" so it keeps measured state",
+                roiBlock!!.contains("""android:visibility="invisible"""")
+            )
+            assertFalse(
+                "$roiId must never use android:visibility=\"gone\"",
+                roiBlock.contains("""android:visibility="gone"""")
+            )
+            assertTrue(
+                "$roiId must anchor top|left for MARGIN_LEFT/MARGIN_TOP alignment",
+                roiBlock.contains("""android:layout_gravity="top|left"""")
+            )
+            assertFalse(
+                "RemoteViewsDispatcher must never set $roiId to View.GONE",
+                dispatcherSrc.contains("setViewVisibility(R.id.$roiId, View.GONE)")
+            )
+        }
+    }
+
+    @Test
+    fun optionBCadencePulseCurveAndLayoutVersionContract() {
+        assertEquals(7, RemoteViewsDispatcher.CURRENT_LAYOUT_VERSION)
+        assertEquals(8, RemoteViewsDispatcher.ANIM_FRAME_PROGRESS.size)
+        assertEquals(8, RemoteViewsDispatcher.ANIM_PULSE_SCALES.size)
+        assertEquals(30L, RemoteViewsDispatcher.ANIM_FRAME_DELAY_MS)
+        assertEquals(1.0f, RemoteViewsDispatcher.ANIM_FRAME_PROGRESS.last(), 0.0001f)
+        assertEquals(1.0f, RemoteViewsDispatcher.ANIM_PULSE_SCALES.last(), 0.0001f)
+        assertTrue(
+            "Frame 0 must ease in gently without snapping straight to 0.92",
+            RemoteViewsDispatcher.ANIM_PULSE_SCALES.first() in 0.955f..0.990f
+        )
+        assertEquals(
+            "Peak press-in must hit 0.92",
+            0.92f,
+            RemoteViewsDispatcher.ANIM_PULSE_SCALES.minOrNull() ?: 1f,
+            0.001f
+        )
+        for (i in 1 until RemoteViewsDispatcher.ANIM_FRAME_PROGRESS.size) {
+            assertTrue(
+                "ANIM_FRAME_PROGRESS must be strictly increasing at index $i",
+                RemoteViewsDispatcher.ANIM_FRAME_PROGRESS[i] > RemoteViewsDispatcher.ANIM_FRAME_PROGRESS[i - 1]
+            )
+        }
     }
 }

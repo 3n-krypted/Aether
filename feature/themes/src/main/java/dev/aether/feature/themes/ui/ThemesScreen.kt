@@ -630,10 +630,6 @@ fun ThemesScreen(
                 showConsoleSheet = false
                 ThemeGuardState.openAppBatterySettings(context)
             },
-            onCreateNewIconPack = {
-                showConsoleSheet = false
-                onOpenMtzStudio(null)
-            },
             onOpenThemeManager = {
                 showConsoleSheet = false
                 openThemeManager()

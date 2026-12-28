@@ -56,6 +56,8 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
@@ -67,6 +69,8 @@ import androidx.compose.material.icons.rounded.Grid4x4
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Straighten
 import androidx.compose.material.icons.rounded.TouchApp
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Text
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -96,6 +100,7 @@ import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
@@ -105,6 +110,8 @@ import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import dev.aether.core.designsystem.components.AetherBannerTone
+import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
 import dev.aether.core.designsystem.components.AetherFilePickerBackend
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.AetherModalSheetState
@@ -1290,10 +1297,6 @@ fun WidgetStudioScreen(
             onOpenJsonEditor = { openJsonEditor() },
             onOpenRename = { showRenameSheet = true },
             onSaveAllPending = { saveAllPending(false) },
-            onRefresh = {
-                renderTick++
-                scope.launch { repository.refreshAllWidgets() }
-            },
             onRequestDelete = { showDeleteWidgetConfirm = true },
             onBanner = onBanner
         )
@@ -1884,7 +1887,6 @@ private fun StudioOverflowMenuSheet(
     onOpenJsonEditor: () -> Unit,
     onOpenRename: () -> Unit,
     onSaveAllPending: suspend () -> Boolean,
-    onRefresh: () -> Unit,
     onRequestDelete: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
@@ -1905,7 +1907,7 @@ private fun StudioOverflowMenuSheet(
             )
             AetherDivider(startIndent = true)
             AetherActionRow(
-                label = "Copy Preset JSON",
+                label = "Copy preset JSON",
                 labelColor = AetherColors.LabelPrimary,
                 onClick = {
                     onDismiss()
@@ -1965,17 +1967,11 @@ private fun StudioOverflowMenuSheet(
                     }
                 }
             )
-            AetherDivider(startIndent = true)
+        }
+        Spacer(modifier = Modifier.height(14.dp))
+        AetherSection {
             AetherActionRow(
-                label = "Refresh",
-                onClick = {
-                    onDismiss()
-                    onRefresh()
-                }
-            )
-            AetherDivider(startIndent = true)
-            AetherActionRow(
-                label = "Delete Widget",
+                label = "Delete",
                 labelColor = AetherColors.Red,
                 onClick = {
                     onDismiss()
@@ -2006,51 +2002,44 @@ private fun StudioRenameSheet(
 
     AetherModalSheet(
         visible = visible,
-        title = "Rename Widget",
+        title = "Rename widget",
         onDismiss = onDismiss
     ) {
-        AetherSection {
-            Column(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .padding(horizontal = 16.dp, vertical = 12.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp)
-            ) {
-                BasicText(text = "NAME", style = AetherTypography.SectionTitle)
-                BasicTextField(
-                    value = renameDraft,
-                    onValueChange = { if (it.length <= 48) renameDraft = it },
-                    singleLine = true,
-                    cursorBrush = SolidColor(AetherColors.Accent),
-                    textStyle = AetherTypography.Body.copy(color = AetherColors.LabelPrimary),
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .clip(RoundedCornerShape(10.dp))
-                        .background(AetherColors.SurfaceElevated)
-                        .padding(horizontal = 12.dp, vertical = 10.dp)
-                )
-            }
-        }
-        Spacer(modifier = Modifier.height(14.dp))
-        AetherSection {
-            AetherActionRow(
-                label = "Save Name",
-                labelColor = AetherColors.Accent,
-                onClick = {
-                    val candidate = renameDraft
-                    onDismiss()
-                    haptics.confirm()
-                    scope.launch {
-                        val res = repository.renameBundle(bundleId, candidate)
-                        res.onSuccess { updated ->
-                            onRenamed(updated.name)
-                        }.onFailure { err ->
-                            onBanner(err.message ?: "Rename failed", AetherBannerTone.ERROR)
-                        }
+        val submitRename: () -> Unit = {
+            val trimmed = renameDraft.trim()
+            if (trimmed.isNotEmpty()) {
+                onDismiss()
+                haptics.confirm()
+                scope.launch {
+                    val res = repository.renameBundle(bundleId, trimmed)
+                    res.onSuccess { updated ->
+                        onRenamed(updated.name)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Rename failed", AetherBannerTone.ERROR)
                     }
                 }
-            )
+            }
         }
+        OutlinedTextField(
+            value = renameDraft,
+            onValueChange = { renameDraft = it.take(48) },
+            label = { Text("Widget name") },
+            singleLine = true,
+            shape = RoundedCornerShape(16.dp),
+            keyboardOptions = KeyboardOptions(imeAction = ImeAction.Done),
+            keyboardActions = KeyboardActions(onDone = { submitRename() }),
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 52.dp)
+        )
+        Spacer(modifier = Modifier.height(16.dp))
+        AetherButton(
+            label = "Save name",
+            style = AetherButtonStyle.FILLED,
+            enabled = renameDraft.trim().isNotEmpty(),
+            modifier = Modifier.fillMaxWidth(),
+            onClick = submitRename
+        )
     }
 }
 

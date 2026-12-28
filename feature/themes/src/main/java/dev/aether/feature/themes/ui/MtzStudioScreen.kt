@@ -1323,7 +1323,7 @@ fun MtzStudioScreen(
             AetherSection {
                 if (ws?.sourceTheme != null) {
                     AetherActionRow(
-                        label = "Save Over Current .mtz",
+                        label = "Save over current .mtz",
                         labelColor = AetherColors.Accent,
                         onClick = {
                             showOverflowSheet = false
@@ -1333,7 +1333,7 @@ fun MtzStudioScreen(
                     AetherDivider(startIndent = true)
                 }
                 AetherActionRow(
-                    label = "Save As New .mtz in Library",
+                    label = "Save as new .mtz in library",
                     labelColor = AetherColors.LabelPrimary,
                     onClick = {
                         showOverflowSheet = false
@@ -1348,15 +1348,6 @@ fun MtzStudioScreen(
                     onClick = {
                         showOverflowSheet = false
                         executeBuildAndSave(saveAsNew = false, applyAfterSave = false, exportOnly = true)
-                    }
-                )
-                AetherDivider(startIndent = true)
-                AetherActionRow(
-                    label = "Discard & Close",
-                    labelColor = AetherColors.Red,
-                    onClick = {
-                        showOverflowSheet = false
-                        requestClose()
                     }
                 )
             }
