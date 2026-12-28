@@ -186,6 +186,9 @@ class AetherWallpaperService : WallpaperService() {
 
         override fun onVisibilityChanged(visible: Boolean) {
             super.onVisibilityChanged(visible)
+            if (!isPreview) {
+                WallpaperVisibilityBridge.onVisibilityChanged?.invoke(visible)
+            }
             val item = activeItem ?: return
             when (item.type) {
                 WallpaperType.VIDEO -> {
@@ -224,7 +227,10 @@ class AetherWallpaperService : WallpaperService() {
 
         override fun onDestroy() {
             if (!isPreview) {
-                activeLiveEngineCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+                val remaining = activeLiveEngineCount.updateAndGet { (it - 1).coerceAtLeast(0) }
+                if (remaining == 0) {
+                    WallpaperVisibilityBridge.onVisibilityChanged?.invoke(null)
+                }
                 val appCtx = applicationContext
                 CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
                     delay(350L)

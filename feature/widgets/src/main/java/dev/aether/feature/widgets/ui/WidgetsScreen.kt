@@ -827,6 +827,9 @@ fun WidgetsScreen(
             onPauseOnBatterySaverChange = { pause ->
                 scope.launch { repository.setPauseLiveOnBatterySaver(pause) }
             },
+            onPauseInAppsChange = { pause ->
+                scope.launch { repository.setPauseInApps(pause) }
+            },
             onTapAnimationsChange = { enabled ->
                 scope.launch { repository.setTapAnimationsEnabled(enabled) }
             },

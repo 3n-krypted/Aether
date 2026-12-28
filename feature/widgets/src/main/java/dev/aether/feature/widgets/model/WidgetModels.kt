@@ -260,6 +260,7 @@ data class WidgetEngineConfig(
     val liveTickEnabled: Boolean = true,
     val updateMode: WidgetUpdateMode? = null,
     val pauseLiveOnBatterySaver: Boolean = true,
+    val pauseInApps: Boolean = true,
     val tapAnimationsEnabled: Boolean = true,
     val expandedGroups: Map<String, Boolean> = emptyMap()
 ) {

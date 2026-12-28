@@ -1,6 +1,7 @@
 package dev.aether.feature.widgets.provider
 
 import android.app.AlarmManager
+import android.app.KeyguardManager
 import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
 import android.bluetooth.BluetoothDevice
@@ -35,6 +36,7 @@ import androidx.work.WorkerParameters
 import dev.aether.core.storage.AppDirectories
 import dev.aether.core.storage.PreferencesStore
 import dev.aether.feature.widgets.data.WidgetRepository
+import dev.aether.feature.widgets.engine.HomeScreenStateStore
 import dev.aether.feature.widgets.engine.LiveTickPolicy
 import dev.aether.feature.widgets.engine.PrivilegedStateStore
 import dev.aether.feature.widgets.engine.RemoteViewsDispatcher
@@ -76,7 +78,13 @@ object WidgetUpdateScheduler {
     private const val CLOCK_ALARM_REQUEST_CODE = 40917
     internal const val EVENT_COALESCE_WINDOW_MS = 300L
     private val tickRegistered = AtomicBoolean(false)
+    private val dirtyLock = Any()
+    private val dirtyKinds = LinkedHashSet<RefreshKind>()
     @Volatile private var lastBatteryKey = ""
+    @Volatile private var lastMinuteBucket = -1L
+    @Volatile private var cachedPauseInApps = true
+    @Volatile private var activeCoalescer: EventBurstCoalescer<RefreshKind>? = null
+    @Volatile private var activeAppContext: Context? = null
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal enum class RefreshKind {
@@ -85,6 +93,7 @@ object WidgetUpdateScheduler {
         MEDIA,
         CALENDAR,
         NOTIFICATIONS,
+        MINUTE,
         ALL
     }
 
@@ -94,7 +103,8 @@ object WidgetUpdateScheduler {
         val runMedia: Boolean,
         val runBattery: Boolean = false,
         val runCalendar: Boolean = false,
-        val runNotifications: Boolean = false
+        val runNotifications: Boolean = false,
+        val runMinute: Boolean = false
     )
 
     internal fun resolveCoalescedRefreshPlan(events: Set<RefreshKind>): CoalescedRefreshPlan {
@@ -107,7 +117,8 @@ object WidgetUpdateScheduler {
             runMedia = RefreshKind.MEDIA in events,
             runBattery = RefreshKind.BATTERY in events,
             runCalendar = RefreshKind.CALENDAR in events,
-            runNotifications = RefreshKind.NOTIFICATIONS in events
+            runNotifications = RefreshKind.NOTIFICATIONS in events,
+            runMinute = RefreshKind.MINUTE in events
         )
     }
 
@@ -234,6 +245,13 @@ object WidgetUpdateScheduler {
         fromBoot: Boolean = false
     ) {
         val mode = config.effectiveUpdateMode
+        cachedPauseInApps = config.pauseInApps
+        HomeScreenStateStore.setPauseInAppsEnabled(config.pauseInApps)
+        val monitoringActive = mode != WidgetUpdateMode.OFF && hasActiveWidgets && config.pauseInApps
+        HomeScreenStateStore.setMonitoringActive(monitoringActive)
+        if (mode == WidgetUpdateMode.OFF || !hasActiveWidgets) {
+            synchronized(dirtyLock) { dirtyKinds.clear() }
+        }
         syncMinuteAlarm(context, mode != WidgetUpdateMode.OFF && hasActiveWidgets)
         if (LiveTickPolicy.shouldRunLiveService(mode, hasActiveWidgets)) {
             WidgetLiveService.start(context, fromBoot = fromBoot)
@@ -242,52 +260,183 @@ object WidgetUpdateScheduler {
         }
     }
 
+    internal fun tryClaimMinuteTick(nowEpochMs: Long = System.currentTimeMillis()): Boolean {
+        synchronized(dirtyLock) {
+            if (!LiveTickPolicy.shouldRunMinuteTick(nowEpochMs, lastMinuteBucket)) return false
+            lastMinuteBucket = nowEpochMs / 60_000L
+            return true
+        }
+    }
+
+    private fun canDeliverNow(appContext: Context, pauseInApps: Boolean = cachedPauseInApps): Boolean {
+        val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val km = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
+        val interactive = pm?.isInteractive ?: true
+        val locked = km?.isKeyguardLocked ?: false
+        return LiveTickPolicy.shouldDeliverEventNow(
+            isScreenInteractive = interactive,
+            isKeyguardLocked = locked,
+            isHomeVisible = HomeScreenStateStore.current.effectiveHomeVisible,
+            pauseInApps = pauseInApps
+        )
+    }
+
+    private fun submitOrDefer(kind: RefreshKind) {
+        val appContext = activeAppContext
+        val coalescer = activeCoalescer
+        if (appContext == null || coalescer == null) return
+        if (canDeliverNow(appContext)) {
+            coalescer.submit(kind)
+        } else {
+            synchronized(dirtyLock) {
+                dirtyKinds.add(kind)
+            }
+        }
+    }
+
+    internal fun flushDirtyIfAllowed(forceMinuteCheck: Boolean = false) {
+        val appContext = activeAppContext ?: return
+        val coalescer = activeCoalescer ?: return
+        if (!canDeliverNow(appContext)) return
+        val batch = synchronized(dirtyLock) {
+            val out = LinkedHashSet(dirtyKinds)
+            dirtyKinds.clear()
+            if (forceMinuteCheck && LiveTickPolicy.shouldRunMinuteTick(System.currentTimeMillis(), lastMinuteBucket)) {
+                out.add(RefreshKind.MINUTE)
+            }
+            out
+        }
+        for (kind in batch) {
+            coalescer.submit(kind)
+        }
+    }
+
+    suspend fun handleMinuteTick(
+        appContext: Context,
+        repository: WidgetRepository,
+        config: WidgetEngineConfig
+    ) {
+        val nowMs = System.currentTimeMillis()
+        if (!canDeliverNow(appContext, config.pauseInApps)) {
+            synchronized(dirtyLock) { dirtyKinds.add(RefreshKind.MINUTE) }
+            return
+        }
+        if (!tryClaimMinuteTick(nowMs)) return
+        repository.refreshMinuteTickWidgets(config)
+    }
+
     fun registerScreenOnTickReceiver(context: Context, repository: WidgetRepository) {
         if (!tickRegistered.compareAndSet(false, true)) return
         val appContext = context.applicationContext
+        activeAppContext = appContext
         val powerManager = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val keyguardManager = appContext.getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val coalescer = EventBurstCoalescer<RefreshKind>(
             scope = scope,
             windowMs = EVENT_COALESCE_WINDOW_MS
         ) { events ->
             runCatching {
+                val cfg = repository.config.first()
+                cachedPauseInApps = cfg.pauseInApps
+                val hasWidgets = repository.dispatcher.hasAnyActiveWidgets()
                 val plan = resolveCoalescedRefreshPlan(events)
                 if (plan.runAll) {
-                    val cfg = repository.config.first()
-                    val hasWidgets = repository.dispatcher.hasAnyActiveWidgets()
                     val hasBindings = cfg.slotBindings.isNotEmpty() || cfg.instanceBindings.isNotEmpty()
                     if (cfg.effectiveUpdateMode != WidgetUpdateMode.OFF && (hasWidgets || hasBindings)) {
-                        repository.refreshAllWidgets(cfg)
+                        if (canDeliverNow(appContext, cfg.pauseInApps)) {
+                            synchronized(dirtyLock) { lastMinuteBucket = System.currentTimeMillis() / 60_000L }
+                            repository.refreshAllWidgets(cfg)
+                        } else {
+                            synchronized(dirtyLock) { dirtyKinds.add(RefreshKind.ALL) }
+                        }
                         syncUpdateEngine(appContext, cfg, hasWidgets)
                     } else {
                         syncUpdateEngine(appContext, cfg, false)
                     }
                     return@runCatching
                 }
-                if (!repository.dispatcher.hasAnyActiveWidgets()) return@runCatching
+                if (!hasWidgets || cfg.effectiveUpdateMode == WidgetUpdateMode.OFF) return@runCatching
+                if (!canDeliverNow(appContext, cfg.pauseInApps)) {
+                    synchronized(dirtyLock) { dirtyKinds.addAll(events) }
+                    return@runCatching
+                }
                 if (plan.runBattery) {
-                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.BATTERY)
+                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.BATTERY, cfg)
                 }
                 if (plan.runConnectivity) {
-                    repository.refreshConnectivityWidgets()
+                    repository.refreshConnectivityWidgets(cfg)
                 }
                 if (plan.runMedia) {
-                    repository.refreshMediaWidgets(bypassOptimisticHold = false)
+                    repository.refreshMediaWidgets(cfg, bypassOptimisticHold = false)
                 }
                 if (plan.runCalendar) {
-                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.CALENDAR)
+                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.CALENDAR, cfg)
                 }
                 if (plan.runNotifications) {
-                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.NOTIFICATIONS)
+                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.NOTIFICATIONS, cfg)
+                }
+                if (plan.runMinute && tryClaimMinuteTick()) {
+                    repository.refreshMinuteTickWidgets(cfg)
                 }
             }
         }
+        activeCoalescer = coalescer
+
+        HomeScreenStateStore.addListener { snap, resumedToHome ->
+            WidgetLiveState.markHomeState(
+                pausedInApp = snap.isPausedInApp,
+                signalSource = snap.signalSource
+            )
+            if (resumedToHome) {
+                flushDirtyIfAllowed(forceMinuteCheck = true)
+            }
+        }
+        val initialHomeSnap = HomeScreenStateStore.current
+        WidgetLiveState.markHomeState(
+            pausedInApp = initialHomeSnap.isPausedInApp,
+            signalSource = initialHomeSnap.signalSource
+        )
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
                 when (val action = intent.action) {
                     Intent.ACTION_SCREEN_OFF -> {
+                        val locked = keyguardManager?.isKeyguardLocked ?: true
+                        HomeScreenStateStore.updateKeyguardAndInteractive(
+                            isInteractive = false,
+                            keyguardLocked = locked
+                        )
                         WidgetLiveService.onScreenStateChanged(isInteractive = false)
+                        return
+                    }
+
+                    Intent.ACTION_SCREEN_ON -> {
+                        val locked = keyguardManager?.isKeyguardLocked ?: false
+                        HomeScreenStateStore.updateKeyguardAndInteractive(
+                            isInteractive = true,
+                            keyguardLocked = locked
+                        )
+                        if (!locked) {
+                            WidgetLiveService.onScreenStateChanged(isInteractive = true)
+                            AetherMediaListenerService.triggerSync(appContext)
+                            flushDirtyIfAllowed(forceMinuteCheck = true)
+                        }
+                        return
+                    }
+
+                    Intent.ACTION_USER_PRESENT -> {
+                        HomeScreenStateStore.updateKeyguardAndInteractive(
+                            isInteractive = true,
+                            keyguardLocked = false
+                        )
+                        WidgetLiveService.onScreenStateChanged(isInteractive = true)
+                        AetherMediaListenerService.triggerSync(appContext)
+                        flushDirtyIfAllowed(forceMinuteCheck = true)
+                        return
+                    }
+
+                    Intent.ACTION_TIME_TICK -> {
+                        submitOrDefer(RefreshKind.MINUTE)
                         return
                     }
 
@@ -299,22 +448,21 @@ object WidgetUpdateScheduler {
                         val key = "$level|$status|$plugged|$tempWhole"
                         if (key == lastBatteryKey) return
                         lastBatteryKey = key
-                        if (powerManager?.isInteractive == false) return
-                        coalescer.submit(RefreshKind.BATTERY)
+                        submitOrDefer(RefreshKind.BATTERY)
                         return
                     }
 
                     PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
                         val isSaver = powerManager?.isPowerSaveMode == true
                         WidgetLiveService.onPowerSaveChanged(isSaver)
-                        coalescer.submit(RefreshKind.BATTERY)
-                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        submitOrDefer(RefreshKind.BATTERY)
+                        submitOrDefer(RefreshKind.CONNECTIVITY)
                         return
                     }
 
                     Intent.ACTION_AIRPLANE_MODE_CHANGED,
                     AudioManager.RINGER_MODE_CHANGED_ACTION -> {
-                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        submitOrDefer(RefreshKind.CONNECTIVITY)
                         return
                     }
 
@@ -325,12 +473,12 @@ object WidgetUpdateScheduler {
                     BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
                     NfcAdapter.ACTION_ADAPTER_STATE_CHANGED -> {
                         PrivilegedStateStore.invalidate()
-                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        submitOrDefer(RefreshKind.CONNECTIVITY)
                         return
                     }
 
                     AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED -> {
-                        coalescer.submit(RefreshKind.CALENDAR)
+                        submitOrDefer(RefreshKind.CALENDAR)
                         return
                     }
 
@@ -338,43 +486,41 @@ object WidgetUpdateScheduler {
                         val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                         if (state != BluetoothAdapter.STATE_ON && state != BluetoothAdapter.STATE_OFF) return
                         PrivilegedStateStore.invalidate()
-                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        submitOrDefer(RefreshKind.CONNECTIVITY)
                         return
                     }
 
                     WifiManager.WIFI_STATE_CHANGED_ACTION -> {
                         val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
                         if (state != WifiManager.WIFI_STATE_ENABLED && state != WifiManager.WIFI_STATE_DISABLED) return
-                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        submitOrDefer(RefreshKind.CONNECTIVITY)
                         return
                     }
 
                     "android.media.VOLUME_CHANGED_ACTION" -> {
-                        if (powerManager?.isInteractive == false) return
                         val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
                         if (streamType == -1 ||
                             streamType == AudioManager.STREAM_MUSIC ||
                             streamType == AudioManager.STREAM_RING ||
                             streamType == AudioManager.STREAM_ALARM
                         ) {
-                            coalescer.submit(RefreshKind.MEDIA)
+                            submitOrDefer(RefreshKind.MEDIA)
                         }
                         return
                     }
 
                     Intent.ACTION_CONFIGURATION_CHANGED -> {
-                        coalescer.submit(RefreshKind.ALL)
+                        submitOrDefer(RefreshKind.ALL)
                         return
                     }
 
                     else -> {
-                        val interactive = powerManager?.isInteractive ?: true
-                        if (!interactive && action == Intent.ACTION_TIME_TICK) return
-                        if (interactive && (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT)) {
-                            WidgetLiveService.onScreenStateChanged(isInteractive = true)
-                            AetherMediaListenerService.triggerSync(appContext)
+                        // TIME_CHANGED, TIMEZONE_CHANGED, DATE_CHANGED, POWER_CONNECTED/DISCONNECTED
+                        if (action == Intent.ACTION_POWER_CONNECTED || action == Intent.ACTION_POWER_DISCONNECTED) {
+                            submitOrDefer(RefreshKind.BATTERY)
+                        } else {
+                            submitOrDefer(RefreshKind.ALL)
                         }
-                        coalescer.submit(RefreshKind.ALL)
                     }
                 }
             }
@@ -418,12 +564,12 @@ object WidgetUpdateScheduler {
         val mainHandler = Handler(Looper.getMainLooper())
         val connectivityObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
-                coalescer.submit(RefreshKind.CONNECTIVITY)
+                submitOrDefer(RefreshKind.CONNECTIVITY)
             }
         }
         val calendarObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
-                coalescer.submit(RefreshKind.CALENDAR)
+                submitOrDefer(RefreshKind.CALENDAR)
             }
         }
         val cr = appContext.contentResolver
@@ -460,7 +606,7 @@ object WidgetUpdateScheduler {
 
         // Torch changes from Control Center / Quick Settings update flashlight widgets immediately
         TorchStateStore.onTorchChanged = {
-            coalescer.submit(RefreshKind.CONNECTIVITY)
+            submitOrDefer(RefreshKind.CONNECTIVITY)
         }
 
         // React to Wi-Fi / cellular connect & disconnect transitions without polling
@@ -468,11 +614,11 @@ object WidgetUpdateScheduler {
             val cm = appContext.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
             cm?.registerDefaultNetworkCallback(object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
-                    coalescer.submit(RefreshKind.CONNECTIVITY)
+                    submitOrDefer(RefreshKind.CONNECTIVITY)
                 }
 
                 override fun onLost(network: Network) {
-                    coalescer.submit(RefreshKind.CONNECTIVITY)
+                    submitOrDefer(RefreshKind.CONNECTIVITY)
                 }
             })
         }

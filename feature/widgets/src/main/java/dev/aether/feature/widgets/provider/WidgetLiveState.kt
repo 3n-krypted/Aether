@@ -1,5 +1,6 @@
 package dev.aether.feature.widgets.provider
 
+import dev.aether.feature.widgets.engine.HomeSignalSource
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -8,6 +9,8 @@ data class WidgetLiveSnapshot(
     val isRunning: Boolean = false,
     val isPausedScreenOff: Boolean = false,
     val isPausedBatterySaver: Boolean = false,
+    val isPausedInApp: Boolean = false,
+    val signalSource: HomeSignalSource = HomeSignalSource.NONE,
     val isStartRestricted: Boolean = false,
     val lastRestrictedReason: String? = null,
     val secondWidgetCount: Int = 0,
@@ -38,6 +41,7 @@ object WidgetLiveState {
                     isRunning = false,
                     isPausedScreenOff = false,
                     isPausedBatterySaver = false,
+                    isPausedInApp = false,
                     secondWidgetCount = 0,
                     vitalWidgetCount = 0
                 )
@@ -45,11 +49,25 @@ object WidgetLiveState {
         }
     }
 
-    fun markPaused(screenOff: Boolean, batterySaver: Boolean) {
+    fun markPaused(
+        screenOff: Boolean,
+        batterySaver: Boolean,
+        inApp: Boolean = _state.value.isPausedInApp
+    ) {
         update {
             it.copy(
                 isPausedScreenOff = screenOff,
-                isPausedBatterySaver = batterySaver
+                isPausedBatterySaver = batterySaver,
+                isPausedInApp = inApp
+            )
+        }
+    }
+
+    fun markHomeState(pausedInApp: Boolean, signalSource: HomeSignalSource) {
+        update {
+            it.copy(
+                isPausedInApp = pausedInApp,
+                signalSource = signalSource
             )
         }
     }

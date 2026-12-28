@@ -16,10 +16,13 @@ import android.util.Log
 import androidx.core.app.NotificationCompat
 import androidx.core.app.ServiceCompat
 import androidx.core.content.ContextCompat
+import android.app.KeyguardManager
 import dev.aether.core.storage.AppDirectories
 import dev.aether.core.storage.PreferencesStore
 import dev.aether.feature.widgets.R
 import dev.aether.feature.widgets.data.WidgetRepository
+import dev.aether.feature.widgets.engine.HomeScreenStateStore
+import dev.aether.feature.widgets.engine.HomeVisibilitySnapshot
 import dev.aether.feature.widgets.engine.LiveTickPolicy
 import dev.aether.feature.widgets.engine.PrivilegedStateStore
 import dev.aether.feature.widgets.media.MediaStateStore
@@ -41,9 +44,32 @@ class WidgetLiveService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private var tickerJob: Job? = null
+    private var fallbackPollJob: Job? = null
     @Volatile private var cachedConfig: WidgetEngineConfig? = null
     @Volatile private var cachedBundles: List<WidgetBundleRecord>? = null
     @Volatile private var lastPrivilegedRefreshMs: Long = 0L
+
+    private val homeStateListener: (HomeVisibilitySnapshot, Boolean) -> Unit = { snap, resumedToHome ->
+        WidgetLiveState.markHomeState(
+            pausedInApp = snap.isPausedInApp,
+            signalSource = snap.signalSource
+        )
+        if (!snap.effectiveHomeVisible) {
+            stopTicker()
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+            val pauseSaver = cachedConfig?.pauseLiveOnBatterySaver ?: true
+            WidgetLiveState.markPaused(
+                screenOff = pm?.isInteractive == false,
+                batterySaver = (pm?.isPowerSaveMode == true) && pauseSaver,
+                inApp = snap.isPausedInApp
+            )
+            refreshFallbackPollOnly()
+        } else if (resumedToHome) {
+            refreshStateAndReschedule(reloadFromDisk = false, immediateCatchUp = true)
+        } else {
+            refreshFallbackPollOnly()
+        }
+    }
 
     private val repository: WidgetRepository by lazy {
         WidgetRepository(
@@ -62,14 +88,18 @@ class WidgetLiveService : Service() {
             stopSelf()
             return
         }
+        HomeScreenStateStore.init(applicationContext)
+        HomeScreenStateStore.addListener(homeStateListener)
         WidgetUpdateScheduler.registerScreenOnTickReceiver(applicationContext, repository)
         WidgetLiveState.markRunning(true)
+        val snap = HomeScreenStateStore.current
+        WidgetLiveState.markHomeState(pausedInApp = snap.isPausedInApp, signalSource = snap.signalSource)
         Log.i(TAG, "WidgetLiveService started")
     }
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
-            stopTicker()
+            stopAllJobs()
             WidgetLiveState.markRunning(false)
             runCatching {
                 ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -79,13 +109,13 @@ class WidgetLiveService : Service() {
         }
         activeRef = WeakReference(this)
         if (!enterForeground()) {
-            stopTicker()
+            stopAllJobs()
             stopSelf(startId)
             return START_NOT_STICKY
         }
         WidgetUpdateScheduler.registerScreenOnTickReceiver(applicationContext, repository)
         WidgetLiveState.markRunning(true)
-        refreshStateAndReschedule(reloadFromDisk = true)
+        refreshStateAndReschedule(reloadFromDisk = true, immediateCatchUp = false)
         return START_STICKY
     }
 
@@ -99,7 +129,7 @@ class WidgetLiveService : Service() {
 
     private fun handleTimeout(startId: Int, fgsType: Int?) {
         Log.w(TAG, "WidgetLiveService timed out (startId=$startId, fgsType=$fgsType) — stopping cleanly")
-        stopTicker()
+        stopAllJobs()
         WidgetLiveState.markStartRestricted(
             if (fgsType != null) "FGS timeout (fgsType=$fgsType)" else "FGS timeout"
         )
@@ -111,7 +141,8 @@ class WidgetLiveService : Service() {
 
     override fun onDestroy() {
         if (activeRef?.get() === this) activeRef = null
-        stopTicker()
+        HomeScreenStateStore.removeListener(homeStateListener)
+        stopAllJobs()
         WidgetLiveState.markRunning(false)
         runCatching {
             ServiceCompat.stopForeground(this, ServiceCompat.STOP_FOREGROUND_REMOVE)
@@ -126,7 +157,44 @@ class WidgetLiveService : Service() {
         tickerJob = null
     }
 
-    private fun refreshStateAndReschedule(reloadFromDisk: Boolean) {
+    private fun stopFallbackPoll() {
+        fallbackPollJob?.cancel()
+        fallbackPollJob = null
+    }
+
+    private fun stopAllJobs() {
+        stopTicker()
+        stopFallbackPoll()
+    }
+
+    private fun refreshFallbackPollOnly() {
+        serviceScope.launch {
+            val cfg = cachedConfig ?: return@launch
+            manageFallbackHomePoll(cfg, repository.dispatcher.hasAnyActiveWidgets())
+        }
+    }
+
+    private fun manageFallbackHomePoll(cfg: WidgetEngineConfig, hasWidgets: Boolean) {
+        val shouldPoll = LiveTickPolicy.shouldRunLiveService(cfg.effectiveUpdateMode, hasWidgets) &&
+            HomeScreenStateStore.needsBinderFallbackPoll
+        if (!shouldPoll) {
+            stopFallbackPoll()
+            return
+        }
+        if (fallbackPollJob?.isActive == true) return
+        fallbackPollJob = serviceScope.launch {
+            while (HomeScreenStateStore.needsBinderFallbackPoll) {
+                runCatching { HomeScreenStateStore.pollShizukuFallbackOnce() }
+                delay(FALLBACK_HOME_POLL_INTERVAL_MS)
+            }
+            fallbackPollJob = null
+        }
+    }
+
+    private fun refreshStateAndReschedule(
+        reloadFromDisk: Boolean,
+        immediateCatchUp: Boolean = false
+    ) {
         serviceScope.launch {
             val cfg = if (reloadFromDisk || cachedConfig == null) {
                 repository.config.first().also { cachedConfig = it }
@@ -140,37 +208,51 @@ class WidgetLiveService : Service() {
             }
             val hasWidgets = repository.dispatcher.hasAnyActiveWidgets()
             if (!LiveTickPolicy.shouldRunLiveService(cfg.effectiveUpdateMode, hasWidgets)) {
-                stopTicker()
+                stopAllJobs()
                 WidgetLiveState.markRunning(false)
                 stopSelf()
                 return@launch
             }
-            evaluateAndManageTicker(cfg, bundles, hasWidgets)
+            manageFallbackHomePoll(cfg, hasWidgets)
+            evaluateAndManageTicker(cfg, bundles, hasWidgets, immediateCatchUp)
         }
     }
 
     private fun evaluateAndManageTicker(
         cfg: WidgetEngineConfig,
         bundles: List<WidgetBundleRecord>,
-        hasWidgets: Boolean
+        hasWidgets: Boolean,
+        immediateCatchUp: Boolean = false
     ) {
         val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager
+        val km = getSystemService(Context.KEYGUARD_SERVICE) as? KeyguardManager
         val isInteractive = pm?.isInteractive ?: true
         val isPowerSave = pm?.isPowerSaveMode == true
+        val isLocked = km?.isKeyguardLocked ?: false
+        HomeScreenStateStore.updateKeyguardAndInteractive(isInteractive, isLocked)
+        val homeSnap = HomeScreenStateStore.current
 
         val needs = repository.dispatcher.inspectActiveLiveNeeds(bundles, cfg)
         WidgetLiveState.markCounts(needs.secondCount, needs.vitalCount)
+        WidgetLiveState.markHomeState(
+            pausedInApp = homeSnap.isPausedInApp,
+            signalSource = homeSnap.signalSource
+        )
 
         val shouldTick = LiveTickPolicy.shouldTickNow(
             mode = cfg.effectiveUpdateMode,
             isScreenInteractive = isInteractive,
             isPowerSave = isPowerSave,
             pauseOnBatterySaver = cfg.pauseLiveOnBatterySaver,
-            hasActiveWidgets = hasWidgets
+            hasActiveWidgets = hasWidgets,
+            isHomeVisible = homeSnap.effectiveHomeVisible,
+            pauseInApps = cfg.pauseInApps,
+            isKeyguardLocked = isLocked
         )
         WidgetLiveState.markPaused(
             screenOff = !isInteractive,
-            batterySaver = isPowerSave && cfg.pauseLiveOnBatterySaver
+            batterySaver = isPowerSave && cfg.pauseLiveOnBatterySaver,
+            inApp = homeSnap.isPausedInApp
         )
 
         if (!shouldTick || (!needs.hasSecondWidgets && !needs.hasMediaPosWidgets && !needs.hasVitalWidgets)) {
@@ -181,6 +263,7 @@ class WidgetLiveService : Service() {
         if (tickerJob?.isActive == true) return
         tickerJob = serviceScope.launch {
             var tickCount = 0L
+            var doImmediateFirst = immediateCatchUp
             while (true) {
                 try {
                     val activeCfg = cachedConfig ?: repository.config.first().also { cachedConfig = it }
@@ -192,17 +275,23 @@ class WidgetLiveService : Service() {
                     }
                     val screenOn = pm?.isInteractive ?: true
                     val powerSaveOn = pm?.isPowerSaveMode == true
+                    val lockedNow = km?.isKeyguardLocked ?: false
+                    val homeNow = HomeScreenStateStore.current
                     if (!LiveTickPolicy.shouldTickNow(
                             mode = activeCfg.effectiveUpdateMode,
                             isScreenInteractive = screenOn,
                             isPowerSave = powerSaveOn,
                             pauseOnBatterySaver = activeCfg.pauseLiveOnBatterySaver,
-                            hasActiveWidgets = currentHasWidgets
+                            hasActiveWidgets = currentHasWidgets,
+                            isHomeVisible = homeNow.effectiveHomeVisible,
+                            pauseInApps = activeCfg.pauseInApps,
+                            isKeyguardLocked = lockedNow
                         )
                     ) {
                         WidgetLiveState.markPaused(
                             screenOff = !screenOn,
-                            batterySaver = powerSaveOn && activeCfg.pauseLiveOnBatterySaver
+                            batterySaver = powerSaveOn && activeCfg.pauseLiveOnBatterySaver,
+                            inApp = homeNow.isPausedInApp
                         )
                         break
                     }
@@ -221,18 +310,26 @@ class WidgetLiveService : Service() {
                         break
                     }
 
-                    val delayMs = if (needsOneSecondCadence) {
-                        LiveTickPolicy.computeAlignedSecondDelayMs(System.currentTimeMillis())
+                    if (doImmediateFirst) {
+                        doImmediateFirst = false
                     } else {
-                        VITALS_POLL_INTERVAL_MS
+                        val delayMs = if (needsOneSecondCadence) {
+                            LiveTickPolicy.computeAlignedSecondDelayMs(System.currentTimeMillis())
+                        } else {
+                            VITALS_POLL_INTERVAL_MS
+                        }
+                        delay(delayMs)
                     }
-                    delay(delayMs)
 
-                    // Re-verify interactive state right after wake so screen-off never fires a stray frame
-                    if (pm?.isInteractive == false) {
+                    // Re-verify screen, lockscreen, and home visibility right after wake so leaving home never fires a stray frame
+                    val wakeScreenOn = pm?.isInteractive ?: true
+                    val wakeLocked = km?.isKeyguardLocked ?: false
+                    val wakeHome = HomeScreenStateStore.current
+                    if (!wakeScreenOn || (activeCfg.pauseInApps && (wakeLocked || !wakeHome.effectiveHomeVisible))) {
                         WidgetLiveState.markPaused(
-                            screenOff = true,
-                            batterySaver = (pm.isPowerSaveMode && activeCfg.pauseLiveOnBatterySaver)
+                            screenOff = !wakeScreenOn,
+                            batterySaver = (pm?.isPowerSaveMode == true) && activeCfg.pauseLiveOnBatterySaver,
+                            inApp = wakeHome.isPausedInApp
                         )
                         break
                     }
@@ -342,6 +439,7 @@ class WidgetLiveService : Service() {
         private const val NOTIFICATION_ID = 4108
         private const val VITALS_POLL_INTERVAL_MS = 2_000L
         private const val PRIVILEGED_POLL_INTERVAL_MS = 8_000L
+        private const val FALLBACK_HOME_POLL_INTERVAL_MS = 2_000L
 
         @Volatile
         private var activeRef: WeakReference<WidgetLiveService>? = null
@@ -368,7 +466,7 @@ class WidgetLiveService : Service() {
             val appContext = context.applicationContext
             val existing = activeRef?.get()
             if (existing != null) {
-                existing.refreshStateAndReschedule(reloadFromDisk = true)
+                existing.refreshStateAndReschedule(reloadFromDisk = true, immediateCatchUp = false)
                 return true
             }
             val intent = Intent(appContext, WidgetLiveService::class.java).apply {
@@ -399,7 +497,7 @@ class WidgetLiveService : Service() {
         fun stop(context: Context) {
             val appContext = context.applicationContext
             activeRef?.get()?.let { svc ->
-                svc.stopTicker()
+                svc.stopAllJobs()
             }
             runCatching {
                 appContext.stopService(Intent(appContext, WidgetLiveService::class.java))
@@ -410,15 +508,16 @@ class WidgetLiveService : Service() {
         fun onScreenStateChanged(isInteractive: Boolean) {
             val svc = activeRef?.get() ?: return
             if (!isInteractive) {
-                svc.stopTicker()
+                svc.stopAllJobs()
                 val pm = svc.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 val pauseSaver = svc.cachedConfig?.pauseLiveOnBatterySaver ?: true
                 WidgetLiveState.markPaused(
                     screenOff = true,
-                    batterySaver = (pm?.isPowerSaveMode == true) && pauseSaver
+                    batterySaver = (pm?.isPowerSaveMode == true) && pauseSaver,
+                    inApp = HomeScreenStateStore.current.isPausedInApp
                 )
             } else {
-                svc.refreshStateAndReschedule(reloadFromDisk = false)
+                svc.refreshStateAndReschedule(reloadFromDisk = false, immediateCatchUp = true)
             }
         }
 
@@ -430,19 +529,20 @@ class WidgetLiveService : Service() {
                 val pm = svc.getSystemService(Context.POWER_SERVICE) as? PowerManager
                 WidgetLiveState.markPaused(
                     screenOff = pm?.isInteractive == false,
-                    batterySaver = true
+                    batterySaver = true,
+                    inApp = HomeScreenStateStore.current.isPausedInApp
                 )
             } else {
-                svc.refreshStateAndReschedule(reloadFromDisk = false)
+                svc.refreshStateAndReschedule(reloadFromDisk = false, immediateCatchUp = false)
             }
         }
 
         fun notifyConfigOrBundlesChanged() {
-            activeRef?.get()?.refreshStateAndReschedule(reloadFromDisk = true)
+            activeRef?.get()?.refreshStateAndReschedule(reloadFromDisk = true, immediateCatchUp = false)
         }
 
         fun notifyMediaStateChanged() {
-            activeRef?.get()?.refreshStateAndReschedule(reloadFromDisk = false)
+            activeRef?.get()?.refreshStateAndReschedule(reloadFromDisk = false, immediateCatchUp = false)
         }
 
         private fun isFgsStartNotAllowed(err: Throwable): Boolean =

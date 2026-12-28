@@ -178,5 +178,85 @@ class WidgetLiveEnginePolicyTest {
             WidgetUpdateMode.REAL_TIME,
             WidgetEngineConfig(liveTickEnabled = false, updateMode = WidgetUpdateMode.REAL_TIME).effectiveUpdateMode
         )
+        assertTrue(WidgetEngineConfig().pauseInApps)
+    }
+
+    @Test
+    fun analyze_detectsMinuteTickAndWeatherAndSkipsStaticOrToggleOnly() {
+        assertTrue(WidgetLiveProfileAnalyzer.analyze("""{"text":"{{time:HH:mm}}"}""").needsMinuteTick)
+        assertTrue(WidgetLiveProfileAnalyzer.analyze("""{"text":"{{date:EEE, MMM d}}"}""").needsMinuteTick)
+        assertTrue(WidgetLiveProfileAnalyzer.analyze("""{"text":"{{greeting}}"}""").needsMinuteTick)
+        assertTrue(WidgetLiveProfileAnalyzer.analyze("""{"rotation":"{{minute_angle}}"}""").needsMinuteTick)
+        assertTrue(WidgetLiveProfileAnalyzer.analyze("""{"text":"{{uptime}}"}""").needsMinuteTick)
+        assertTrue(WidgetLiveProfileAnalyzer.analyze("""{"text":"${'$'}df(HH:mm)${'$'}"}""").needsMinuteTick)
+
+        val weather = WidgetLiveProfileAnalyzer.analyze("""{"text":"{{weather_temp}}"}""")
+        assertTrue(weather.needsWeather)
+        assertTrue(weather.needsMinuteTick)
+
+        val toggleOnly = WidgetLiveProfileAnalyzer.analyze("""{"action":"toggle_wifi","text":"{{wifi_state}}"}""")
+        assertFalse(toggleOnly.needsMinuteTick)
+        assertFalse(toggleOnly.needsWeather)
+        assertTrue(toggleOnly.needsConnectivityEvents)
+
+        val mediaNoPos = WidgetLiveProfileAnalyzer.analyze("""{"text":"{{media_title}}"}""")
+        assertFalse(mediaNoPos.needsMinuteTick)
+        assertFalse(mediaNoPos.needsMediaPositionTick)
+        assertTrue(mediaNoPos.needsMediaEvents)
+
+        val staticWidget = WidgetLiveProfileAnalyzer.analyze("""{"type":"text","text":"Hello Aether"}""")
+        assertFalse(staticWidget.needsMinuteTick)
+        assertFalse(staticWidget.needsWeather)
+    }
+
+    @Test
+    fun liveTickPolicy_gatesOnHomeVisibilityKeyguardAndMinuteBucket() {
+        assertFalse(
+            LiveTickPolicy.shouldTickNow(
+                mode = WidgetUpdateMode.REAL_TIME,
+                isScreenInteractive = true,
+                isPowerSave = false,
+                pauseOnBatterySaver = true,
+                hasActiveWidgets = true,
+                isHomeVisible = false,
+                pauseInApps = true,
+                isKeyguardLocked = false
+            )
+        )
+        assertTrue(
+            LiveTickPolicy.shouldTickNow(
+                mode = WidgetUpdateMode.REAL_TIME,
+                isScreenInteractive = true,
+                isPowerSave = false,
+                pauseOnBatterySaver = true,
+                hasActiveWidgets = true,
+                isHomeVisible = false,
+                pauseInApps = false,
+                isKeyguardLocked = true
+            )
+        )
+        assertFalse(
+            LiveTickPolicy.shouldTickNow(
+                mode = WidgetUpdateMode.REAL_TIME,
+                isScreenInteractive = true,
+                isPowerSave = false,
+                pauseOnBatterySaver = true,
+                hasActiveWidgets = true,
+                isHomeVisible = true,
+                pauseInApps = true,
+                isKeyguardLocked = true
+            )
+        )
+
+        assertTrue(LiveTickPolicy.shouldDeliverEventNow(true, false, true, true))
+        assertFalse(LiveTickPolicy.shouldDeliverEventNow(false, false, true, true))
+        assertFalse(LiveTickPolicy.shouldDeliverEventNow(true, true, true, true))
+        assertFalse(LiveTickPolicy.shouldDeliverEventNow(true, false, false, true))
+        assertTrue(LiveTickPolicy.shouldDeliverEventNow(true, true, false, false))
+
+        assertTrue(LiveTickPolicy.shouldRunMinuteTick(120_000L, -1L))
+        assertFalse(LiveTickPolicy.shouldRunMinuteTick(120_500L, 2L))
+        assertFalse(LiveTickPolicy.shouldRunMinuteTick(179_999L, 2L))
+        assertTrue(LiveTickPolicy.shouldRunMinuteTick(180_000L, 2L))
     }
 }

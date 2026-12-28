@@ -2,10 +2,14 @@ package dev.aether.app
 
 import android.app.Application
 import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.net.wifi.WifiManager
 import dev.aether.core.shizuku.ShizukuState
 import dev.aether.feature.themes.guard.ThemeGuardState
+import dev.aether.feature.wallpapers.service.WallpaperVisibilityBridge
+import dev.aether.feature.widgets.engine.HomeScreenStateStore
 import dev.aether.feature.widgets.engine.PrivilegedReadSnapshot
 import dev.aether.feature.widgets.engine.PrivilegedStateStore
 import dev.aether.feature.widgets.engine.SystemToggleBridge
@@ -22,6 +26,29 @@ class AetherApplication : Application() {
     override fun onCreate() {
         super.onCreate()
         container = AppContainer(this)
+        HomeScreenStateStore.resolveHomePackages = {
+            runCatching {
+                val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
+                packageManager.queryIntentActivities(homeIntent, PackageManager.MATCH_DEFAULT_ONLY)
+                    .mapNotNullTo(HashSet()) { it.activityInfo?.packageName?.takeIf(String::isNotBlank) }
+            }.getOrDefault(emptySet())
+        }
+        HomeScreenStateStore.queryShizukuHomeFallback = {
+            container.shizuku.queryHomeVisibilityState()
+        }
+        HomeScreenStateStore.onMonitoringNeededChanged = { needed ->
+            container.shizuku.enableTaskVisibilityMonitoring(needed)
+        }
+        container.shizuku.onTaskVisibilityChanged = { pkg, isHome ->
+            HomeScreenStateStore.updateShizukuTaskState(pkg, isHome)
+        }
+        container.shizuku.onTaskMonitorModeChanged = { mode ->
+            HomeScreenStateStore.updateShizukuMonitorMode(mode)
+        }
+        WallpaperVisibilityBridge.onVisibilityChanged = { visible ->
+            HomeScreenStateStore.updateWallpaperVisibility(visible)
+        }
+        HomeScreenStateStore.init(this)
         container.shizuku.initialize()
         SystemToggleBridge.handler = { ctx, target -> toggleViaShizuku(ctx, target) }
         PrivilegedStateStore.reader = { ctx -> readPrivilegedStateViaShizuku(ctx) }

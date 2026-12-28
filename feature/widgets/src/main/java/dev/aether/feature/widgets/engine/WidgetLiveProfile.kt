@@ -11,6 +11,8 @@ import kotlin.math.roundToInt
 data class WidgetLiveProfile(
     val needsSecondTick: Boolean = false,
     val needsMediaPositionTick: Boolean = false,
+    val needsMinuteTick: Boolean = false,
+    val needsWeather: Boolean = false,
     val needsVitalsPoll: Boolean = false,
     val needsPrivilegedVitals: Boolean = false,
     val needsBatteryEvents: Boolean = false,
@@ -44,6 +46,10 @@ object WidgetLiveProfileAnalyzer {
                 lower.contains("mi(pos)") ||
                 lower.contains("mi(percent)")
 
+        val needsWeather =
+            lower.contains("{{weather_") ||
+                lower.contains("wi(")
+
         val needsVitalsPoll =
             lower.contains("{{ram_") ||
                 lower.contains("{{storage_") ||
@@ -62,6 +68,26 @@ object WidgetLiveProfileAnalyzer {
                 lower.contains("si(refreshrate") ||
                 lower.contains("nc(rssi") ||
                 lower.contains("nc(btbat")
+
+        val needsMinuteTick =
+            needsSecondTick ||
+                needsMediaPositionTick ||
+                needsVitalsPoll ||
+                needsWeather ||
+                lower.contains("{{time}}") ||
+                lower.contains("{{time:") ||
+                lower.contains("{{date") ||
+                lower.contains("{{day_") ||
+                lower.contains("{{month_") ||
+                lower.contains("{{year") ||
+                lower.contains("{{ampm}}") ||
+                lower.contains("{{greeting}}") ||
+                lower.contains("{{week_of_year}}") ||
+                lower.contains("{{days_left_year}}") ||
+                lower.contains("{{hour") ||
+                lower.contains("{{min_d") ||
+                lower.contains("{{minute_angle}}") ||
+                lower.contains("df(")
 
         val needsPrivilegedVitals =
             lower.contains("{{cpu_") ||
@@ -152,6 +178,8 @@ object WidgetLiveProfileAnalyzer {
         return WidgetLiveProfile(
             needsSecondTick = needsSecondTick,
             needsMediaPositionTick = needsMediaPositionTick,
+            needsMinuteTick = needsMinuteTick,
+            needsWeather = needsWeather,
             needsVitalsPoll = needsVitalsPoll,
             needsPrivilegedVitals = needsPrivilegedVitals,
             needsBatteryEvents = needsBatteryEvents,
@@ -185,12 +213,27 @@ object LiveTickPolicy {
         isScreenInteractive: Boolean,
         isPowerSave: Boolean,
         pauseOnBatterySaver: Boolean,
-        hasActiveWidgets: Boolean
+        hasActiveWidgets: Boolean,
+        isHomeVisible: Boolean = true,
+        pauseInApps: Boolean = true,
+        isKeyguardLocked: Boolean = false
     ): Boolean =
         mode == WidgetUpdateMode.REAL_TIME &&
             isScreenInteractive &&
             hasActiveWidgets &&
-            !(isPowerSave && pauseOnBatterySaver)
+            !(isPowerSave && pauseOnBatterySaver) &&
+            (!pauseInApps || (!isKeyguardLocked && isHomeVisible))
+
+    fun shouldDeliverEventNow(
+        isScreenInteractive: Boolean,
+        isKeyguardLocked: Boolean,
+        isHomeVisible: Boolean,
+        pauseInApps: Boolean
+    ): Boolean =
+        isScreenInteractive && (!pauseInApps || (!isKeyguardLocked && isHomeVisible))
+
+    fun shouldRunMinuteTick(nowEpochMs: Long, lastMinuteBucket: Long): Boolean =
+        (nowEpochMs / 60_000L) != lastMinuteBucket
 
     fun computeAlignedSecondDelayMs(nowEpochMs: Long): Long =
         (1000L - ((nowEpochMs % 1000L) + 1000L) % 1000L).coerceIn(50L, 1000L)

@@ -11,7 +11,6 @@ import android.graphics.RectF
 import android.media.AudioManager
 import android.os.Handler
 import android.os.Looper
-import android.os.PowerManager
 import android.provider.AlarmClock
 import android.provider.Settings
 import android.widget.Toast
@@ -147,10 +146,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         if (cfg.effectiveUpdateMode == dev.aether.feature.widgets.model.WidgetUpdateMode.OFF || !hasWidgets) {
                             WidgetUpdateScheduler.syncUpdateEngine(appContext, cfg, false)
                         } else {
-                            val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                            if (pm?.isInteractive != false) {
-                                repo.refreshAllWidgets(cfg)
-                            }
+                            WidgetUpdateScheduler.handleMinuteTick(appContext, repo, cfg)
                             WidgetUpdateScheduler.syncMinuteAlarm(appContext, true)
                         }
                     }

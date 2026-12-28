@@ -39,6 +39,7 @@ fun WidgetEngineSheet(
     hasActiveWidgets: Boolean = false,
     onUpdateModeChange: (WidgetUpdateMode) -> Unit = {},
     onPauseOnBatterySaverChange: (Boolean) -> Unit = {},
+    onPauseInAppsChange: (Boolean) -> Unit = {},
     onTapAnimationsChange: (Boolean) -> Unit = {},
     onOpenExactAlarm: () -> Unit = {},
     onOpenMediaAccess: () -> Unit,
@@ -59,11 +60,15 @@ fun WidgetEngineSheet(
                 selected = mode,
                 onSelect = onUpdateModeChange
             )
+            val signalLabel = liveState.signalSource.shortLabel
             val (statusText, statusDot) = when (mode) {
                 WidgetUpdateMode.OFF ->
                     "Manual refresh and 15-min fallback only" to null
-                WidgetUpdateMode.STANDARD ->
+                WidgetUpdateMode.STANDARD -> if (config.pauseInApps) {
+                    "1-min clock + instant events · $signalLabel" to null
+                } else {
                     "1-min clock + instant system events (battery, toggles, media, calendar)" to null
+                }
                 WidgetUpdateMode.REAL_TIME -> when {
                     !hasActiveWidgets ->
                         "Pin a widget to start live updates" to AetherColors.Outline
@@ -71,8 +76,14 @@ fun WidgetEngineSheet(
                         "Background start restricted — allow Background autostart" to AetherColors.Orange
                     liveState.isPausedBatterySaver ->
                         "Paused by Battery Saver (Standard events active)" to AetherColors.Orange
+                    config.pauseInApps && liveState.isPausedInApp ->
+                        "Paused while using apps · $signalLabel" to AetherColors.Outline
                     liveState.isRunning ->
-                        "Active · 1s clock & live vitals (pauses when screen is off)" to AetherColors.Green
+                        if (config.pauseInApps) {
+                            "Active · 1s clock & live vitals · $signalLabel" to AetherColors.Green
+                        } else {
+                            "Active · 1s clock & live vitals (pauses when screen is off)" to AetherColors.Green
+                        }
                     else ->
                         "Starting live engine…" to AetherColors.Outline
                 }
@@ -95,6 +106,17 @@ fun WidgetEngineSheet(
                     style = MaterialTheme.typography.bodySmall,
                     color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
+            }
+            AnimatedVisibility(visible = mode != WidgetUpdateMode.OFF) {
+                androidx.compose.foundation.layout.Column {
+                    AetherDivider(startIndent = true)
+                    AetherToggleRow(
+                        label = "Pause in apps",
+                        subtitle = "Uses wallpaper/Shizuku signal; flushes when you return home",
+                        checked = config.pauseInApps,
+                        onCheckedChange = onPauseInAppsChange
+                    )
+                }
             }
             AnimatedVisibility(visible = mode == WidgetUpdateMode.REAL_TIME) {
                 androidx.compose.foundation.layout.Column {

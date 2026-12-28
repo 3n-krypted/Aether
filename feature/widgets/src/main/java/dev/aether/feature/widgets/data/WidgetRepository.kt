@@ -1857,6 +1857,17 @@ class WidgetRepository(
         dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
     }
 
+    suspend fun setPauseInApps(pause: Boolean) {
+        val updated = updateConfig { it.copy(pauseInApps = pause) }
+        dev.aether.feature.widgets.engine.HomeScreenStateStore.setPauseInAppsEnabled(pause)
+        WidgetUpdateScheduler.syncUpdateEngine(
+            appContext,
+            updated,
+            dispatcher.hasAnyActiveWidgets()
+        )
+        dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
+    }
+
     suspend fun setTapAnimationsEnabled(enabled: Boolean) {
         updateConfig { it.copy(tapAnimationsEnabled = enabled) }
     }
@@ -1927,11 +1938,31 @@ class WidgetRepository(
 
     suspend fun refreshAllWidgets(overrideConfig: WidgetEngineConfig? = null) =
         withContext(Dispatchers.IO) {
-            runCatching { WeatherStateStore.refreshIfStale(appContext) }
-            runCatching { dev.aether.feature.widgets.engine.PrivilegedStateStore.refreshIfStale(appContext) }
             val allBundles = bundles.first()
             val cfg = overrideConfig ?: config.first()
+            val needs = dispatcher.inspectActiveLiveNeeds(allBundles, cfg)
+            if (needs.hasWeatherWidgets) {
+                runCatching { WeatherStateStore.refreshIfStale(appContext) }
+            }
+            if (needs.hasPrivilegedVitalWidgets) {
+                runCatching { dev.aether.feature.widgets.engine.PrivilegedStateStore.refreshIfStale(appContext) }
+            }
             dispatcher.updateAllInstances(allBundles, cfg)
+        }
+
+    suspend fun refreshMinuteTickWidgets(overrideConfig: WidgetEngineConfig? = null) =
+        withContext(Dispatchers.IO) {
+            val allBundles = bundles.first()
+            val cfg = overrideConfig ?: config.first()
+            val needs = dispatcher.inspectActiveLiveNeeds(allBundles, cfg)
+            if (!needs.hasMinuteWidgets) return@withContext
+            if (needs.hasWeatherWidgets) {
+                runCatching { WeatherStateStore.refreshIfStale(appContext) }
+            }
+            if (needs.hasPrivilegedVitalWidgets) {
+                runCatching { dev.aether.feature.widgets.engine.PrivilegedStateStore.refreshIfStale(appContext) }
+            }
+            dispatcher.updateMinuteTickInstances(allBundles, cfg)
         }
 
     suspend fun refreshMediaWidgets(

@@ -137,6 +137,8 @@ class RemoteViewsDispatcher(
     data class ActiveLiveNeeds(
         val hasSecondWidgets: Boolean = false,
         val hasMediaPosWidgets: Boolean = false,
+        val hasMinuteWidgets: Boolean = false,
+        val hasWeatherWidgets: Boolean = false,
         val hasVitalWidgets: Boolean = false,
         val hasPrivilegedVitalWidgets: Boolean = false,
         val secondCount: Int = 0,
@@ -157,6 +159,36 @@ class RemoteViewsDispatcher(
         bypassOptimisticHold: Boolean = false
     ) {
         updateCategoryInstances(allBundles, config, WidgetEventCategory.CONNECTIVITY, bypassOptimisticHold)
+    }
+
+    fun updateMinuteTickInstances(
+        allBundles: List<WidgetBundleRecord>,
+        config: WidgetEngineConfig
+    ) {
+        val byId = allBundles.associateBy { it.id }
+        val now = SystemClock.elapsedRealtime()
+        for (slot in WidgetSlot.entries) {
+            val widgetIds = getActiveWidgetIds(slot)
+            if (widgetIds.isEmpty()) continue
+            val fallbackId = config.slotBindings[slot]
+            for (widgetId in widgetIds) {
+                if (widgetId in activeAnimIds) continue
+                if ((optimisticHoldUntilMs[widgetId] ?: 0L) > now) continue
+                val targetId = config.instanceBindings[widgetId] ?: fallbackId
+                val bundle = targetId?.let { byId[it] } ?: continue
+                val profile = getLiveProfile(bundle)
+                if (!profile.needsMinuteTick) continue
+                val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()
+                updateSingleWidget(
+                    widgetId,
+                    slot,
+                    bundle,
+                    config.toggleStates,
+                    styleOverride,
+                    cycleStates = config.cycleStates
+                )
+            }
+        }
     }
 
     fun updateCategoryInstances(
@@ -206,6 +238,8 @@ class RemoteViewsDispatcher(
         val byId = allBundles.associateBy { it.id }
         var hasSecond = false
         var hasMediaPos = false
+        var hasMinute = false
+        var hasWeather = false
         var hasVital = false
         var hasPrivilegedVital = false
         var secondCount = 0
@@ -225,6 +259,12 @@ class RemoteViewsDispatcher(
                 if (profile.needsMediaPositionTick) {
                     hasMediaPos = true
                 }
+                if (profile.needsMinuteTick) {
+                    hasMinute = true
+                }
+                if (profile.needsWeather) {
+                    hasWeather = true
+                }
                 if (profile.needsVitalsPoll) {
                     hasVital = true
                     vitalCount++
@@ -237,6 +277,8 @@ class RemoteViewsDispatcher(
         return ActiveLiveNeeds(
             hasSecondWidgets = hasSecond,
             hasMediaPosWidgets = hasMediaPos,
+            hasMinuteWidgets = hasMinute,
+            hasWeatherWidgets = hasWeather,
             hasVitalWidgets = hasVital,
             hasPrivilegedVitalWidgets = hasPrivilegedVital,
             secondCount = secondCount,

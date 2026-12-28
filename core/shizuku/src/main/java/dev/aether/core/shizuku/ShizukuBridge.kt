@@ -46,6 +46,28 @@ class ShizukuBridge(
     @Volatile
     private var attachRetryJob: Job? = null
 
+    @Volatile
+    var onTaskVisibilityChanged: ((packageName: String, isHomeActivity: Boolean) -> Unit)? = null
+
+    @Volatile
+    var onTaskMonitorModeChanged: ((Int) -> Unit)? = null
+
+    @Volatile
+    private var taskMonitoringRequested: Boolean = false
+
+    private val taskVisibilityCallback = object : ITaskVisibilityCallback.Stub() {
+        override fun onTopPackageChanged(packageName: String?, isHomeActivity: Boolean) {
+            val pkg = packageName.orEmpty()
+            if (pkg.isNotBlank()) {
+                onTaskVisibilityChanged?.invoke(pkg, isHomeActivity)
+            }
+        }
+
+        override fun onMonitoringStateChanged(mode: Int) {
+            onTaskMonitorModeChanged?.invoke(mode)
+        }
+    }
+
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
             ComponentName(appContext.packageName, PrivilegedUserService::class.java.name)
@@ -70,10 +92,14 @@ class ShizukuBridge(
                 service = proxy
                 scope.launch {
                     val uid = runCatching { proxy.uid }.getOrDefault(-1)
-                    _state.value = if (uid >= 0) {
-                        ShizukuState.Connected(uid)
+                    if (uid >= 0) {
+                        _state.value = ShizukuState.Connected(uid)
+                        if (taskMonitoringRequested) {
+                            registerTaskVisibilityCallbackInternal(proxy)
+                        }
                     } else {
-                        ShizukuState.Unavailable
+                        _state.value = ShizukuState.Unavailable
+                        onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
                     }
                 }
             }
@@ -81,6 +107,7 @@ class ShizukuBridge(
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
+            onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
             synchronized(bindLock) {
                 isBinding = false
                 bindStartedAtMs = 0L
@@ -98,6 +125,7 @@ class ShizukuBridge(
         service = null
         resetBindTracking()
         _state.value = ShizukuState.Unavailable
+        onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
     }
 
     private val permissionResultListener =
@@ -284,10 +312,55 @@ class ShizukuBridge(
 
     fun unbind() {
         resetBindTracking()
+        val proxy = service
+        if (proxy != null) {
+            runCatching { proxy.clearTaskVisibilityCallback() }
+        }
+        onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
         runCatching {
             Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
         }
         service = null
+    }
+
+    fun enableTaskVisibilityMonitoring(enabled: Boolean) {
+        taskMonitoringRequested = enabled
+        val proxy = service
+        if (proxy == null || !proxy.asBinder().pingBinder()) {
+            if (!enabled) {
+                onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
+            }
+            return
+        }
+        scope.launch {
+            if (enabled) {
+                registerTaskVisibilityCallbackInternal(proxy)
+            } else {
+                runCatching { proxy.clearTaskVisibilityCallback() }
+                onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
+            }
+        }
+    }
+
+    private fun registerTaskVisibilityCallbackInternal(proxy: IPrivilegedService) {
+        val mode = runCatching {
+            proxy.setTaskVisibilityCallback(taskVisibilityCallback)
+        }.getOrElse { err ->
+            Log.w(TAG, "setTaskVisibilityCallback failed (${err.javaClass.simpleName}): ${err.message}")
+            PrivilegedUserService.MODE_INACTIVE
+        }
+        onTaskMonitorModeChanged?.invoke(mode)
+    }
+
+    suspend fun queryHomeVisibilityState(): Pair<String, Boolean>? = withContext(Dispatchers.IO) {
+        val proxy = service ?: return@withContext null
+        val encoded = runCatching { proxy.queryHomeVisibilityState() }.getOrNull().orEmpty()
+        if (encoded.isBlank()) return@withContext null
+        val sep = encoded.indexOf('|')
+        val pkg = if (sep >= 0) encoded.substring(0, sep) else encoded
+        if (pkg.isBlank()) return@withContext null
+        val isHome = if (sep >= 0) encoded.substring(sep + 1) == "1" else false
+        pkg to isHome
     }
 
     suspend fun exec(vararg command: String): ShellResult = withContext(Dispatchers.IO) {
