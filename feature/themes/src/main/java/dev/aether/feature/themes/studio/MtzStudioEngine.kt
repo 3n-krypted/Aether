@@ -112,6 +112,8 @@ data class MtzStudioWorkspace(
     val folderBgModified: Boolean,
     val folderBgMode: FolderBgMode = FolderBgMode.ORIGINAL,
     val folderBgOriginalFilePath: String? = null,
+    val initialFolderBgMode: FolderBgMode = FolderBgMode.ORIGINAL,
+    val initialFolderBgFilePath: String? = null,
     val previewFilePath: String?,
     val previewModified: Boolean,
     val previewCleared: Boolean,
@@ -229,6 +231,8 @@ object MtzStudioEngine {
             folderBgModified = false,
             folderBgMode = FolderBgMode.NATIVE,
             folderBgOriginalFilePath = null,
+            initialFolderBgMode = FolderBgMode.NATIVE,
+            initialFolderBgFilePath = null,
             previewFilePath = null,
             previewModified = false,
             previewCleared = false,
@@ -463,6 +467,8 @@ object MtzStudioEngine {
                 folderBgModified = false,
                 folderBgMode = initialFolderBgMode,
                 folderBgOriginalFilePath = initialFolderBgOriginal,
+                initialFolderBgMode = initialFolderBgMode,
+                initialFolderBgFilePath = folderBgPath,
                 previewFilePath = previewFilePath,
                 previewModified = false,
                 previewCleared = false,
@@ -944,7 +950,11 @@ object MtzStudioEngine {
                             }
                         }
 
-                        if (workspace.folderBgModified && lower.substringAfterLast('/') in FOLDER_ASSET_NAMES) {
+                        val replacingOrStrippingFolder = workspace.folderBgModified && (
+                            workspace.folderBgMode == FolderBgMode.NATIVE ||
+                                !workspace.folderBgFilePath.isNullOrBlank()
+                            )
+                        if (replacingOrStrippingFolder && lower.substringAfterLast('/') in FOLDER_ASSET_NAMES) {
                             continue
                         }
 

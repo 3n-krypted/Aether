@@ -19,6 +19,7 @@ import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -85,6 +86,7 @@ import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Outline
@@ -141,6 +143,7 @@ import dev.aether.feature.themes.studio.MtzStudioWorkspace
 import kotlinx.coroutines.launch
 import java.io.File
 import java.util.Locale
+import kotlin.math.ceil
 import kotlin.math.roundToInt
 
 private enum class MtzStudioTab(val label: String) {
@@ -243,6 +246,7 @@ fun MtzStudioScreen(
     var applyFolderMaskOnPick by remember { mutableStateOf(true) }
     var selectedIconKey by remember { mutableStateOf<String?>(null) }
     var selectedSpecialAsset by remember { mutableStateOf<SpecialAssetTarget?>(null) }
+    var specialAssetInlineNotice by remember { mutableStateOf<String?>(null) }
     var showAppPicker by remember { mutableStateOf(false) }
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showMixThemePicker by remember { mutableStateOf(false) }
@@ -304,10 +308,11 @@ fun MtzStudioScreen(
                             applySquircleMask = applySquircleOnPick
                         )
                         res.onSuccess { saved ->
-                            val entryPath = target.existingEntryPath ?: "${ws.drawableDir}/${target.packageKey}.png"
-                            val existingIdx = ws.icons.indexOfFirst { it.entryPath == entryPath }
+                            val latestWs = workspace ?: return@onSuccess
+                            val entryPath = target.existingEntryPath ?: "${latestWs.drawableDir}/${target.packageKey}.png"
+                            val existingIdx = latestWs.icons.indexOfFirst { it.entryPath == entryPath }
                             val updatedIcons = if (existingIdx >= 0) {
-                                ws.icons.toMutableList().apply {
+                                latestWs.icons.toMutableList().apply {
                                     val cur = this[existingIdx]
                                     this[existingIdx] = cur.copy(
                                         overrideFilePath = saved.absolutePath,
@@ -315,21 +320,21 @@ fun MtzStudioScreen(
                                     )
                                 }
                             } else {
-                                (ws.icons + MtzIconEntry(
+                                (latestWs.icons + MtzIconEntry(
                                     entryPath = entryPath,
                                     packageKey = target.packageKey,
                                     sizeBytes = saved.length(),
                                     overrideFilePath = saved.absolutePath,
                                     deleted = false,
                                     isNew = true,
-                                    hasAnimatedConflict = target.packageKey in ws.animatedPackages,
-                                    removeAnimatedConflict = target.packageKey in ws.animatedPackages
+                                    hasAnimatedConflict = target.packageKey in latestWs.animatedPackages,
+                                    removeAnimatedConflict = target.packageKey in latestWs.animatedPackages
                                 )).sortedBy { it.packageKey.lowercase(Locale.US) }
                             }
 
-                            val hasIconsMod = ws.modules.any { it.key == "icons" }
+                            val hasIconsMod = latestWs.modules.any { it.key == "icons" }
                             val updatedMods = if (hasIconsMod) {
-                                ws.modules.map { if (it.key == "icons") it.copy(included = true) else it }
+                                latestWs.modules.map { if (it.key == "icons") it.copy(included = true) else it }
                             } else {
                                 listOf(
                                     MtzModuleItem(
@@ -340,10 +345,10 @@ fun MtzStudioScreen(
                                         sizeBytes = saved.length(),
                                         included = true
                                     )
-                                ) + ws.modules
+                                ) + latestWs.modules
                             }
 
-                            workspace = ws.copy(icons = updatedIcons, modules = updatedMods)
+                            workspace = latestWs.copy(icons = updatedIcons, modules = updatedMods)
                             hasChanges = true
                             imageVersionTick++
                             haptics.confirm()
@@ -363,7 +368,8 @@ fun MtzStudioScreen(
                             applySquircleMask = applyPatternSquircleOnPick
                         )
                         res.onSuccess { saved ->
-                            workspace = ws.copy(
+                            val latestWs = workspace ?: return@onSuccess
+                            workspace = latestWs.copy(
                                 iconPatternFilePath = saved.absolutePath,
                                 iconPatternModified = true
                             )
@@ -415,7 +421,8 @@ fun MtzStudioScreen(
                         val outFile = File(ws.workDir, "staged_preview_$stamp.jpg")
                         val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1080, 2400)
                         res.onSuccess { saved ->
-                            workspace = ws.copy(
+                            val latestWs = workspace ?: return@onSuccess
+                            workspace = latestWs.copy(
                                 previewFilePath = saved.absolutePath,
                                 previewModified = true,
                                 previewCleared = false
@@ -432,13 +439,14 @@ fun MtzStudioScreen(
                         val outFile = File(ws.workDir, "staged_home_wp_$stamp.jpg")
                         val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
                         res.onSuccess { saved ->
-                            val hasWpMod = ws.modules.any { it.key == "wallpaper" }
+                            val latestWs = workspace ?: return@onSuccess
+                            val hasWpMod = latestWs.modules.any { it.key == "wallpaper" }
                             val updatedMods = if (hasWpMod) {
-                                ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
+                                latestWs.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
                             } else {
-                                ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
+                                latestWs.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
                             }
-                            workspace = ws.copy(
+                            workspace = latestWs.copy(
                                 homeWallpaperFilePath = saved.absolutePath,
                                 homeWallpaperModified = true,
                                 homeWallpaperCleared = false,
@@ -456,13 +464,14 @@ fun MtzStudioScreen(
                         val outFile = File(ws.workDir, "staged_lock_wp_$stamp.jpg")
                         val res = MtzStudioEngine.prepareJpegAsset(context, uri, outFile, 1220, 2712)
                         res.onSuccess { saved ->
-                            val hasWpMod = ws.modules.any { it.key == "wallpaper" }
+                            val latestWs = workspace ?: return@onSuccess
+                            val hasWpMod = latestWs.modules.any { it.key == "wallpaper" }
                             val updatedMods = if (hasWpMod) {
-                                ws.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
+                                latestWs.modules.map { if (it.key == "wallpaper") it.copy(included = true) else it }
                             } else {
-                                ws.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
+                                latestWs.modules + MtzModuleItem("wallpaper", "Wallpapers", false, true, saved.length(), true)
                             }
-                            workspace = ws.copy(
+                            workspace = latestWs.copy(
                                 lockWallpaperFilePath = saved.absolutePath,
                                 lockWallpaperModified = true,
                                 lockWallpaperCleared = false,
@@ -803,6 +812,7 @@ fun MtzStudioScreen(
                                             previewCleared = true
                                         )
                                         hasChanges = true
+                                        onBanner("Launcher preview removed", AetherBannerTone.INFO)
                                     },
                                     onReplaceHomeWp = { launchImagePick(PendingImageTarget.HomeWallpaper) },
                                     onReplaceLockWp = { launchImagePick(PendingImageTarget.LockWallpaper) },
@@ -829,6 +839,7 @@ fun MtzStudioScreen(
                                             lockWallpaperCleared = true
                                         )
                                         hasChanges = true
+                                        onBanner("Bundled wallpapers removed", AetherBannerTone.INFO)
                                     }
                                 )
                             }
@@ -995,8 +1006,8 @@ fun MtzStudioScreen(
             val assetFilePath = if (isPattern) ws.iconPatternFilePath else ws.folderBgFilePath
             val assetSubtitle = when {
                 !isPattern && folderMode == FolderBgMode.TRANSPARENT -> "900×900 transparent PNG · 4 slots"
-                !isPattern && folderMode == FolderBgMode.NATIVE -> "Removed from .mtz · HyperOS default"
-                assetFilePath.isNullOrBlank() -> "Not set in this .mtz"
+                !isPattern && folderMode == FolderBgMode.NATIVE -> "Removed from .mtz · HyperOS system folder"
+                assetFilePath.isNullOrBlank() -> if (isPattern) "Not set in this .mtz" else "Not set · tap Replace to add a PNG"
                 isPattern -> "512×512 PNG · unthemed mask base"
                 else -> "900×900 PNG · synced to 4 folder slots"
             }
@@ -1010,26 +1021,31 @@ fun MtzStudioScreen(
                 previewShape = if (isPattern) IconSquirclePreviewShape else FolderMaskPreviewShape,
                 imageVersionTick = imageVersionTick,
                 folderBgMode = if (isPattern) null else folderMode,
+                inlineNotice = if (isPattern) null else specialAssetInlineNotice,
                 onFolderBgModeChange = if (isPattern) null else { nextMode ->
                     scope.launch {
                         val currentWs = workspace ?: return@launch
                         when (nextMode) {
                             FolderBgMode.ORIGINAL -> {
                                 val origPath = currentWs.folderBgOriginalFilePath
-                                if (origPath.isNullOrBlank() || !File(origPath).isFile) {
-                                    haptics.tick()
-                                    onBanner("No original folder PNG in this .mtz — replace from Gallery or Files", AetherBannerTone.INFO)
-                                    return@launch
-                                }
+                                    ?.takeIf { File(it).isFile }
+                                val isBackToInitial =
+                                    currentWs.initialFolderBgMode == FolderBgMode.ORIGINAL &&
+                                        origPath == currentWs.initialFolderBgFilePath
+                                val nextModified = origPath != null && !isBackToInitial
                                 workspace = currentWs.copy(
                                     folderBgFilePath = origPath,
-                                    folderBgModified = true,
+                                    folderBgModified = nextModified,
                                     folderBgMode = FolderBgMode.ORIGINAL
                                 )
-                                hasChanges = true
+                                specialAssetInlineNotice = if (origPath == null) {
+                                    "No original folder PNG in this .mtz — pick one below to add it."
+                                } else {
+                                    null
+                                }
+                                hasChanges = hasChanges || nextModified
                                 imageVersionTick++
                                 haptics.confirm()
-                                onBanner("Restored original folder background", AetherBannerTone.INFO)
                             }
 
                             FolderBgMode.TRANSPARENT -> {
@@ -1037,30 +1053,32 @@ fun MtzStudioScreen(
                                 val res = MtzStudioEngine.createTransparentFolderPng(transparentFile)
                                 res.onSuccess { saved ->
                                     val latestWs = workspace ?: return@onSuccess
+                                    val isBackToInitial = latestWs.initialFolderBgMode == FolderBgMode.TRANSPARENT
                                     workspace = latestWs.copy(
                                         folderBgFilePath = saved.absolutePath,
-                                        folderBgModified = true,
+                                        folderBgModified = !isBackToInitial,
                                         folderBgMode = FolderBgMode.TRANSPARENT
                                     )
-                                    hasChanges = true
+                                    specialAssetInlineNotice = null
+                                    hasChanges = hasChanges || !isBackToInitial
                                     imageVersionTick++
                                     haptics.confirm()
-                                    onBanner("Folder BG set to transparent (4 slots)", AetherBannerTone.SUCCESS)
                                 }.onFailure { err ->
-                                    onBanner(err.message ?: "Failed to create transparent folder PNG", AetherBannerTone.ERROR)
+                                    specialAssetInlineNotice = err.message ?: "Failed to create transparent folder PNG"
                                 }
                             }
 
                             FolderBgMode.NATIVE -> {
+                                val isBackToInitial = currentWs.initialFolderBgMode == FolderBgMode.NATIVE
                                 workspace = currentWs.copy(
                                     folderBgFilePath = null,
-                                    folderBgModified = true,
+                                    folderBgModified = !isBackToInitial,
                                     folderBgMode = FolderBgMode.NATIVE
                                 )
-                                hasChanges = true
+                                specialAssetInlineNotice = null
+                                hasChanges = hasChanges || !isBackToInitial
                                 imageVersionTick++
                                 haptics.confirm()
-                                onBanner("Folder BG removed — HyperOS system fallback", AetherBannerTone.INFO)
                             }
                         }
                     }
@@ -1076,12 +1094,14 @@ fun MtzStudioScreen(
                 },
                 onReplacePng = {
                     selectedSpecialAsset = null
+                    specialAssetInlineNotice = null
                     launchImagePick(
                         if (isPattern) PendingImageTarget.IconPattern else PendingImageTarget.FolderBackground
                     )
                 },
                 onReplaceFromFiles = {
                     selectedSpecialAsset = null
+                    specialAssetInlineNotice = null
                     launchFileImagePick(
                         if (isPattern) PendingImageTarget.IconPattern else PendingImageTarget.FolderBackground
                     )
@@ -1090,6 +1110,7 @@ fun MtzStudioScreen(
                     val path = assetFilePath ?: return@MtzSpecialAssetSheet
                     val themeTitle = ws.metadata.title
                     selectedSpecialAsset = null
+                    specialAssetInlineNotice = null
                     scope.launch {
                         val file = File(path)
                         val res = repository.downloadPngToDownloads(
@@ -1109,7 +1130,10 @@ fun MtzStudioScreen(
                         }
                     }
                 },
-                onDismiss = { selectedSpecialAsset = null }
+                onDismiss = {
+                    selectedSpecialAsset = null
+                    specialAssetInlineNotice = null
+                }
             )
         }
 
@@ -1972,9 +1996,10 @@ private fun SpecialAssetTile(
             contentAlignment = Alignment.Center
         ) {
             if (isTransparentPreview) {
+                AlphaCheckerboard(modifier = Modifier.fillMaxSize(), cellDp = 8f)
                 AetherIcon(
                     imageVector = placeholderIcon,
-                    tint = AetherColors.Accent.copy(alpha = 0.7f),
+                    tint = AetherColors.Accent.copy(alpha = 0.8f),
                     modifier = Modifier.size(18.dp)
                 )
             } else if (isNativePreview) {
@@ -2263,6 +2288,32 @@ private fun MtzIconEditorSheet(
 }
 
 @Composable
+private fun AlphaCheckerboard(
+    modifier: Modifier = Modifier,
+    cellDp: Float = 8f
+) {
+    val lightColor = AetherColors.SurfaceLowest
+    val darkColor = AetherColors.SurfaceTertiary
+    Canvas(modifier = modifier) {
+        val cellPx = (cellDp * density).coerceAtLeast(4f)
+        val cols = ceil(size.width / cellPx).toInt()
+        val rows = ceil(size.height / cellPx).toInt()
+        drawRect(color = lightColor)
+        for (r in 0 until rows) {
+            for (c in 0 until cols) {
+                if ((r + c) % 2 == 1) {
+                    drawRect(
+                        color = darkColor,
+                        topLeft = Offset(c * cellPx, r * cellPx),
+                        size = Size(cellPx, cellPx)
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
 private fun MtzSpecialAssetSheet(
     visible: Boolean,
     title: String,
@@ -2273,6 +2324,7 @@ private fun MtzSpecialAssetSheet(
     previewShape: Shape = IconSquirclePreviewShape,
     imageVersionTick: Int,
     folderBgMode: FolderBgMode? = null,
+    inlineNotice: String? = null,
     onFolderBgModeChange: ((FolderBgMode) -> Unit)? = null,
     maskLabel: String,
     applyMask: Boolean,
@@ -2284,6 +2336,7 @@ private fun MtzSpecialAssetSheet(
 ) {
     val isTransparentPreview = folderBgMode == FolderBgMode.TRANSPARENT
     val isNativePreview = folderBgMode == FolderBgMode.NATIVE
+    val allowReplaceActions = folderBgMode == null || folderBgMode == FolderBgMode.ORIGINAL
     var previewBmp by remember(filePath, imageVersionTick) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(filePath, 256))
     }
@@ -2332,16 +2385,26 @@ private fun MtzSpecialAssetSheet(
                 ) {
                     val bmp = previewBmp
                     if (isTransparentPreview) {
-                        BasicText(
-                            text = "None",
-                            style = AetherTypography.TabLabel.copy(
-                                color = AetherColors.Accent.copy(alpha = 0.85f),
-                                fontWeight = FontWeight.SemiBold
+                        AlphaCheckerboard(modifier = Modifier.fillMaxSize(), cellDp = 8f)
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(6.dp))
+                                .background(AetherColors.SurfaceElevated.copy(alpha = 0.88f))
+                                .padding(horizontal = 6.dp, vertical = 2.dp)
+                        ) {
+                            BasicText(
+                                text = "Alpha",
+                                maxLines = 1,
+                                style = AetherTypography.TabLabel.copy(
+                                    color = AetherColors.Accent,
+                                    fontWeight = FontWeight.SemiBold
+                                )
                             )
-                        )
+                        }
                     } else if (isNativePreview) {
                         BasicText(
                             text = "System",
+                            maxLines = 1,
                             style = AetherTypography.TabLabel.copy(
                                 color = AetherColors.LabelSecondary,
                                 fontWeight = FontWeight.SemiBold
@@ -2387,8 +2450,8 @@ private fun MtzSpecialAssetSheet(
                     BasicText(
                         text = when (folderBgMode) {
                             FolderBgMode.ORIGINAL -> "Uses the folder PNG from this .mtz or your last custom replace."
-                            FolderBgMode.TRANSPARENT -> "Writes a 900×900 invisible PNG to all 4 folder slots."
-                            FolderBgMode.NATIVE -> "Deletes folder PNGs so HyperOS uses its default system folder."
+                            FolderBgMode.TRANSPARENT -> "Applies a 900×900 transparent PNG to all 4 folder slots."
+                            FolderBgMode.NATIVE -> "Removes folder PNGs so HyperOS uses its system folder."
                         },
                         style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary),
                         modifier = Modifier.padding(horizontal = 4.dp)
@@ -2396,36 +2459,61 @@ private fun MtzSpecialAssetSheet(
                 }
             }
 
-            AetherSection {
-                AetherToggleRow(
-                    label = maskLabel,
-                    checked = applyMask,
-                    onCheckedChange = onApplyMaskChange
-                )
+            if (!inlineNotice.isNullOrBlank()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AetherColors.Accent.copy(alpha = 0.12f))
+                        .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.35f), RoundedCornerShape(14.dp))
+                        .padding(horizontal = 12.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.WarningAmber,
+                        tint = AetherColors.Accent,
+                        modifier = Modifier.size(16.dp)
+                    )
+                    BasicText(
+                        text = inlineNotice,
+                        style = AetherTypography.TabLabel.copy(color = AetherColors.LabelPrimary)
+                    )
+                }
             }
 
-            AetherSection {
-                AetherActionRow(
-                    label = "Replace from Gallery",
-                    labelColor = AetherColors.Accent,
-                    showChevron = true,
-                    onClick = onReplacePng
-                )
-                AetherDivider(startIndent = true)
-                AetherActionRow(
-                    label = "Choose from Files",
-                    labelColor = AetherColors.LabelPrimary,
-                    showChevron = true,
-                    onClick = onReplaceFromFiles
-                )
-                if (hasFile) {
+            if (allowReplaceActions) {
+                AetherSection {
+                    AetherToggleRow(
+                        label = maskLabel,
+                        checked = applyMask,
+                        onCheckedChange = onApplyMaskChange
+                    )
+                }
+
+                AetherSection {
+                    AetherActionRow(
+                        label = "Replace from Gallery",
+                        labelColor = AetherColors.Accent,
+                        showChevron = true,
+                        onClick = onReplacePng
+                    )
                     AetherDivider(startIndent = true)
                     AetherActionRow(
-                        label = "Download PNG",
+                        label = "Choose from Files",
                         labelColor = AetherColors.LabelPrimary,
-                        trailingText = "Downloads",
-                        onClick = onDownloadPng
+                        showChevron = true,
+                        onClick = onReplaceFromFiles
                     )
+                    if (hasFile) {
+                        AetherDivider(startIndent = true)
+                        AetherActionRow(
+                            label = "Download PNG",
+                            labelColor = AetherColors.LabelPrimary,
+                            trailingText = "Downloads",
+                            onClick = onDownloadPng
+                        )
+                    }
                 }
             }
         }
