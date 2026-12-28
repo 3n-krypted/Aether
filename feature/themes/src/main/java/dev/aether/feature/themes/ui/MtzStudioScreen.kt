@@ -389,7 +389,9 @@ fun MtzStudioScreen(
                         res.onSuccess { saved ->
                             workspace = ws.copy(
                                 folderBgFilePath = saved.absolutePath,
-                                folderBgModified = true
+                                folderBgModified = true,
+                                folderBgTransparent = false,
+                                folderBgBackupFilePath = null
                             )
                             hasChanges = true
                             imageVersionTick++
@@ -980,7 +982,9 @@ fun MtzStudioScreen(
             val assetTitle = if (isPattern) "Unthemed Base" else "Folder BG (×4)"
             val assetFileName = if (isPattern) "icon_pattern.png" else "icon_folder.png"
             val assetFilePath = if (isPattern) ws.iconPatternFilePath else ws.folderBgFilePath
+            val isTransparentFolder = !isPattern && ws.folderBgTransparent
             val assetSubtitle = when {
+                isTransparentFolder -> "900×900 transparent PNG · 4 slots"
                 assetFilePath.isNullOrBlank() -> "Not set in this .mtz"
                 isPattern -> "512×512 PNG · unthemed mask base"
                 else -> "900×900 PNG · synced to 4 folder slots"
@@ -994,6 +998,41 @@ fun MtzStudioScreen(
                 placeholderIcon = if (isPattern) Icons.Rounded.Layers else Icons.Rounded.Folder,
                 previewShape = if (isPattern) IconSquirclePreviewShape else FolderMaskPreviewShape,
                 imageVersionTick = imageVersionTick,
+                isTransparentPreview = isTransparentFolder,
+                transparentEnabled = ws.folderBgTransparent,
+                onTransparentChange = if (isPattern) null else { enabled ->
+                    scope.launch {
+                        if (enabled) {
+                            val backupPath = if (!ws.folderBgTransparent) ws.folderBgFilePath else ws.folderBgBackupFilePath
+                            val transparentFile = File(ws.workDir, "staged_transparent_folder.png")
+                            val res = MtzStudioEngine.createTransparentFolderPng(transparentFile)
+                            res.onSuccess { saved ->
+                                workspace = ws.copy(
+                                    folderBgFilePath = saved.absolutePath,
+                                    folderBgModified = true,
+                                    folderBgTransparent = true,
+                                    folderBgBackupFilePath = backupPath
+                                )
+                                hasChanges = true
+                                imageVersionTick++
+                                haptics.confirm()
+                                onBanner("Folder BG set to transparent (4 slots)", AetherBannerTone.SUCCESS)
+                            }.onFailure { err ->
+                                onBanner(err.message ?: "Failed to create transparent folder PNG", AetherBannerTone.ERROR)
+                            }
+                        } else {
+                            workspace = ws.copy(
+                                folderBgFilePath = ws.folderBgBackupFilePath,
+                                folderBgModified = true,
+                                folderBgTransparent = false
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            haptics.tick()
+                            onBanner("Restored previous folder background", AetherBannerTone.INFO)
+                        }
+                    }
+                },
                 maskLabel = if (isPattern) "Apply Squircle Mask on Replace" else "Apply Folder Mask on Replace",
                 applyMask = if (isPattern) applyPatternSquircleOnPick else applyFolderMaskOnPick,
                 onApplyMaskChange = { enabled ->
@@ -1607,10 +1646,11 @@ private fun MtzIconsTab(
                                 )
                                 SpecialAssetTile(
                                     title = "Folder BG (×4)",
-                                    subtitle = "900×900 PNG",
+                                    subtitle = if (workspace.folderBgTransparent) "Transparent" else "900×900 PNG",
                                     bitmap = folderThumb,
                                     placeholderIcon = Icons.Rounded.Folder,
                                     previewShape = FolderMaskPreviewShape,
+                                    isTransparentPreview = workspace.folderBgTransparent,
                                     onClick = onReplaceFolder,
                                     modifier = Modifier.weight(1f)
                                 )
@@ -1860,6 +1900,7 @@ private fun SpecialAssetTile(
     bitmap: Bitmap?,
     placeholderIcon: ImageVector,
     previewShape: Shape = IconSquirclePreviewShape,
+    isTransparentPreview: Boolean = false,
     onClick: () -> Unit,
     modifier: Modifier = Modifier
 ) {
@@ -1882,13 +1923,23 @@ private fun SpecialAssetTile(
                 .clip(previewShape)
                 .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
                 .border(
-                    width = 0.5.dp,
-                    color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
+                    width = if (isTransparentPreview) 1.dp else 0.5.dp,
+                    color = when {
+                        isTransparentPreview -> AetherColors.Accent.copy(alpha = 0.55f)
+                        isDarkGlyph -> AetherColors.LightPreviewBorder
+                        else -> AetherColors.Hairline
+                    },
                     shape = previewShape
                 ),
             contentAlignment = Alignment.Center
         ) {
-            if (bitmap != null && !bitmap.isRecycled) {
+            if (isTransparentPreview) {
+                AetherIcon(
+                    imageVector = placeholderIcon,
+                    tint = AetherColors.Accent.copy(alpha = 0.7f),
+                    modifier = Modifier.size(18.dp)
+                )
+            } else if (bitmap != null && !bitmap.isRecycled) {
                 Image(
                     bitmap = bitmap.asImageBitmap(),
                     contentDescription = null,
@@ -2177,6 +2228,9 @@ private fun MtzSpecialAssetSheet(
     placeholderIcon: ImageVector,
     previewShape: Shape = IconSquirclePreviewShape,
     imageVersionTick: Int,
+    isTransparentPreview: Boolean = false,
+    transparentEnabled: Boolean = false,
+    onTransparentChange: ((Boolean) -> Unit)? = null,
     maskLabel: String,
     applyMask: Boolean,
     onApplyMaskChange: (Boolean) -> Unit,
@@ -2221,14 +2275,26 @@ private fun MtzSpecialAssetSheet(
                         .clip(previewShape)
                         .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
                         .border(
-                            width = 0.5.dp,
-                            color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
+                            width = if (isTransparentPreview) 1.dp else 0.5.dp,
+                            color = when {
+                                isTransparentPreview -> AetherColors.Accent.copy(alpha = 0.55f)
+                                isDarkGlyph -> AetherColors.LightPreviewBorder
+                                else -> AetherColors.Hairline
+                            },
                             shape = previewShape
                         ),
                     contentAlignment = Alignment.Center
                 ) {
                     val bmp = previewBmp
-                    if (bmp != null && !bmp.isRecycled) {
+                    if (isTransparentPreview) {
+                        BasicText(
+                            text = "None",
+                            style = AetherTypography.TabLabel.copy(
+                                color = AetherColors.Accent.copy(alpha = 0.85f),
+                                fontWeight = FontWeight.SemiBold
+                            )
+                        )
+                    } else if (bmp != null && !bmp.isRecycled) {
                         Image(
                             bitmap = bmp.asImageBitmap(),
                             contentDescription = null,
@@ -2258,6 +2324,14 @@ private fun MtzSpecialAssetSheet(
             }
 
             AetherSection {
+                if (onTransparentChange != null) {
+                    AetherToggleRow(
+                        label = "Transparent Folder BG",
+                        checked = transparentEnabled,
+                        onCheckedChange = onTransparentChange
+                    )
+                    AetherDivider(startIndent = true)
+                }
                 AetherToggleRow(
                     label = maskLabel,
                     checked = applyMask,

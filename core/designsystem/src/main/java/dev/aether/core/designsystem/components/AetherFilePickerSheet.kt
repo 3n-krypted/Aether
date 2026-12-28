@@ -347,8 +347,8 @@ fun AetherFilePickerSheet(
                                             val res = activeBackend.stageToUri(item)
                                             stagingPath = null
                                             res.onSuccess { uri ->
-                                                onDismiss()
                                                 onFileSelected(uri)
+                                                onDismiss()
                                             }.onFailure { err ->
                                                 onError(err.message ?: "Could not open '${item.name}'")
                                             }
@@ -368,8 +368,8 @@ fun AetherFilePickerSheet(
                 enabled = stagingPath == null,
                 onClick = {
                     haptics.tick()
-                    onDismiss()
                     onOpenSystemPicker()
+                    onDismiss()
                 },
                 modifier = Modifier.fillMaxWidth()
             )

@@ -104,6 +104,8 @@ data class MtzStudioWorkspace(
     val iconPatternModified: Boolean,
     val folderBgFilePath: String?,
     val folderBgModified: Boolean,
+    val folderBgTransparent: Boolean = false,
+    val folderBgBackupFilePath: String? = null,
     val previewFilePath: String?,
     val previewModified: Boolean,
     val previewCleared: Boolean,
@@ -444,6 +446,7 @@ object MtzStudioEngine {
                 iconPatternModified = false,
                 folderBgFilePath = folderBgPath,
                 folderBgModified = false,
+                folderBgTransparent = isTransparentPng(folderBgPath),
                 previewFilePath = previewFilePath,
                 previewModified = false,
                 previewCleared = false,
@@ -1551,6 +1554,57 @@ object MtzStudioEngine {
             bytes >= 1024L -> String.format(Locale.US, "%.0f KB", bytes / 1024f)
             else -> "$bytes B"
         }
+    }
+
+    suspend fun createTransparentFolderPng(destFile: File): Result<File> = withContext(Dispatchers.IO) {
+        runCatching {
+            destFile.parentFile?.mkdirs()
+            val bmp = Bitmap.createBitmap(900, 900, Bitmap.Config.ARGB_8888)
+            try {
+                FileOutputStream(destFile).use { fos ->
+                    bmp.compress(Bitmap.CompressFormat.PNG, 100, fos)
+                }
+            } finally {
+                bmp.recycle()
+            }
+            destFile
+        }
+    }
+
+    fun isTransparentPng(filePath: String?): Boolean {
+        if (filePath.isNullOrBlank()) return false
+        val f = File(filePath)
+        if (!f.isFile || f.length() == 0L) return false
+        return runCatching {
+            val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            BitmapFactory.decodeFile(f.absolutePath, opts)
+            if (opts.outWidth <= 0 || opts.outHeight <= 0) return@runCatching false
+            var sample = 1
+            while (opts.outWidth / sample > 64 || opts.outHeight / sample > 64) {
+                sample *= 2
+            }
+            val decodeOpts = BitmapFactory.Options().apply {
+                inSampleSize = sample
+                inPreferredConfig = Bitmap.Config.ARGB_8888
+            }
+            val bmp = BitmapFactory.decodeFile(f.absolutePath, decodeOpts) ?: return@runCatching false
+            try {
+                val cols = min(16, bmp.width)
+                val rows = min(16, bmp.height)
+                for (ry in 0 until rows) {
+                    val y = ((ry + 0.5f) * bmp.height / rows).toInt().coerceIn(0, bmp.height - 1)
+                    for (cx in 0 until cols) {
+                        val x = ((cx + 0.5f) * bmp.width / cols).toInt().coerceIn(0, bmp.width - 1)
+                        if (AndroidColor.alpha(bmp.getPixel(x, y)) > 8) {
+                            return@runCatching false
+                        }
+                    }
+                }
+                true
+            } finally {
+                bmp.recycle()
+            }
+        }.getOrDefault(false)
     }
 
     fun isDarkTransparentGlyph(bitmap: Bitmap?): Boolean {
