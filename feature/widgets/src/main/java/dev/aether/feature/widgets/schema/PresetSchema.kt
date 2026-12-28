@@ -319,7 +319,10 @@ data class ToggleStateAction(val key: String) : TouchAction
 
 @Serializable
 @SerialName("open_uri")
-data class OpenUriAction(val uri: String) : TouchAction
+data class OpenUriAction(
+    val uri: String,
+    val fallbackUri: String? = null
+) : TouchAction
 
 @Serializable
 @SerialName("media_play_pause")
@@ -1160,11 +1163,20 @@ object PresetJson {
                 actChanged = true
             }
         }
-        if (mappedType == "open_uri" && "uri" !in actMap) {
-            val alias = actMap["url"] ?: actMap["link"]
-            if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
-                actMap["uri"] = alias
-                actChanged = true
+        if (mappedType == "open_uri") {
+            if ("uri" !in actMap) {
+                val alias = actMap["url"] ?: actMap["link"]
+                if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
+                    actMap["uri"] = alias
+                    actChanged = true
+                }
+            }
+            if ("fallbackUri" !in actMap) {
+                val alias = actMap["fallback_uri"] ?: actMap["fallback_url"] ?: actMap["fallbackUrl"]
+                if (alias is JsonPrimitive && !alias.contentOrNull.isNullOrBlank()) {
+                    actMap["fallbackUri"] = alias
+                    actChanged = true
+                }
             }
         }
         if (mappedType == "toggle_state" && "key" !in actMap) {

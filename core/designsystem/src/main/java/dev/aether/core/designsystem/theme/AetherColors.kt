@@ -142,7 +142,7 @@ fun aetherPaletteFrom(scheme: ColorScheme, isDark: Boolean): AetherColorPalette 
         SeamDivider = scheme.outlineVariant.copy(alpha = 0.55f),
         LabelPrimary = scheme.onSurface,
         LabelSecondary = scheme.onSurfaceVariant,
-        LabelTertiary = scheme.onSurfaceVariant.copy(alpha = 0.78f),
+        LabelTertiary = scheme.onSurfaceVariant.copy(alpha = if (isDark) 0.78f else 0.90f),
         Accent = scheme.primary,
         OnAccent = scheme.onPrimary,
         SelectionTint = scheme.primaryContainer.copy(alpha = if (isDark) 0.34f else 0.42f),

@@ -13,13 +13,13 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.foundation.text.BasicTextField
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.rounded.OpenInNew
 import androidx.compose.material.icons.automirrored.rounded.VolumeDown
 import androidx.compose.material.icons.automirrored.rounded.VolumeUp
 import androidx.compose.material.icons.rounded.AirplanemodeActive
@@ -30,6 +30,7 @@ import androidx.compose.material.icons.rounded.BrightnessAuto
 import androidx.compose.material.icons.rounded.CellTower
 import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.DarkMode
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.DoNotDisturbOn
 import androidx.compose.material.icons.rounded.FlashlightOn
 import androidx.compose.material.icons.rounded.Link
@@ -58,22 +59,26 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.AetherDivider
-import dev.aether.core.designsystem.components.AetherSection
+import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.AetherSwitch
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
 import dev.aether.core.designsystem.theme.tactileClick
+import dev.aether.feature.widgets.engine.AetherUriCatalog
 import dev.aether.feature.widgets.engine.QuickStyleBaker
+import dev.aether.feature.widgets.engine.WidgetUriLauncher
+import dev.aether.feature.widgets.engine.WidgetUriPolicy
+import dev.aether.feature.widgets.model.WidgetTapOverride
 import dev.aether.feature.widgets.schema.CycleStateAction
 import dev.aether.feature.widgets.schema.LaunchAppAction
 import dev.aether.feature.widgets.schema.MediaNextAction
@@ -106,13 +111,13 @@ private enum class TouchActionKind(
     val icon: ImageVector
 ) {
     LAUNCH_APP("Launch App", Icons.Rounded.Apps),
+    DEEP_LINK("Deep Link", Icons.Rounded.Link),
     MEDIA_PLAY_PAUSE("Media Play/Pause", Icons.Rounded.PlayArrow),
     MEDIA_NEXT("Media Next", Icons.Rounded.SkipNext),
     MEDIA_PREV("Media Prev", Icons.Rounded.SkipPrevious),
     OPEN_MEDIA_APP("Open Media App", Icons.Rounded.MusicNote),
     VOLUME_UP("Volume Up", Icons.AutoMirrored.Rounded.VolumeUp),
     VOLUME_DOWN("Volume Down", Icons.AutoMirrored.Rounded.VolumeDown),
-    OPEN_URI("Open URI", Icons.Rounded.Link),
     TOGGLE_WIFI("Toggle Wi-Fi", Icons.Rounded.Wifi),
     TOGGLE_BLUETOOTH("Toggle Bluetooth", Icons.Rounded.Bluetooth),
     TOGGLE_DATA("Toggle Data", Icons.Rounded.CellTower),
@@ -134,13 +139,13 @@ private enum class TouchActionKind(
 
 private fun TouchAction.toKind(): TouchActionKind = when (this) {
     is LaunchAppAction -> TouchActionKind.LAUNCH_APP
+    is OpenUriAction -> TouchActionKind.DEEP_LINK
     is MediaPlayPauseAction -> TouchActionKind.MEDIA_PLAY_PAUSE
     is MediaNextAction -> TouchActionKind.MEDIA_NEXT
     is MediaPrevAction -> TouchActionKind.MEDIA_PREV
     is OpenMediaAppAction -> TouchActionKind.OPEN_MEDIA_APP
     is VolumeUpAction -> TouchActionKind.VOLUME_UP
     is VolumeDownAction -> TouchActionKind.VOLUME_DOWN
-    is OpenUriAction -> TouchActionKind.OPEN_URI
     is ToggleWifiAction -> TouchActionKind.TOGGLE_WIFI
     is ToggleBluetoothAction -> TouchActionKind.TOGGLE_BLUETOOTH
     is ToggleDataAction -> TouchActionKind.TOGGLE_DATA
@@ -163,7 +168,11 @@ private fun TouchAction.toKind(): TouchActionKind = when (this) {
 private fun TouchAction.displayLabel(appLabels: Map<String, String>): String = when (this) {
     is LaunchAppAction -> {
         val label = appLabels[packageName] ?: packageName.ifBlank { "Unset" }
-        "Launch · $label"
+        "App · $label"
+    }
+    is OpenUriAction -> {
+        val clean = uri.trim()
+        if (clean.isEmpty()) "Deep Link" else "Deep Link · ${AetherUriCatalog.resolveDisplayLabel(clean)}"
     }
     is MediaPlayPauseAction -> "Media Play/Pause"
     is MediaNextAction -> "Media Next"
@@ -171,10 +180,6 @@ private fun TouchAction.displayLabel(appLabels: Map<String, String>): String = w
     is OpenMediaAppAction -> "Open Media App"
     is VolumeUpAction -> "Volume Up"
     is VolumeDownAction -> "Volume Down"
-    is OpenUriAction -> {
-        val clean = uri.trim()
-        if (clean.isEmpty()) "Open URI" else "Open URI · $clean"
-    }
     is ToggleWifiAction -> "Toggle Wi-Fi"
     is ToggleBluetoothAction -> "Toggle Bluetooth"
     is ToggleDataAction -> "Toggle Mobile Data"
@@ -200,6 +205,152 @@ private fun TouchAction.displayLabel(appLabels: Map<String, String>): String = w
     is RefreshAction -> "Refresh"
 }
 
+/**
+ * Dedicated Studio **Tap** tab combining Whole-Widget On Tap and Selected-Layer
+ * Tap Action in one place.
+ */
+@Composable
+internal fun StudioTapTab(
+    state: WidgetBuilderState,
+    customTapAppLabel: String?,
+    onOpenGlobalAppPicker: () -> Unit,
+    onOpenGlobalUriPicker: () -> Unit,
+    onUseZonesForWholeWidget: () -> Unit,
+    modifier: Modifier = Modifier
+) {
+    val context = LocalContext.current
+    val haptics = rememberAetherHaptics()
+    val preset = state.preset
+    val activeTapOverride = QuickStyleBaker.touchActionToTapOverride(preset.defaultTapAction)
+
+    Column(
+        modifier = modifier.fillMaxWidth(),
+        verticalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        StyleSectionCard(title = "WHOLE WIDGET") {
+            val activeAction = preset.defaultTapAction
+            val showDetailCard = activeAction is LaunchAppAction || activeAction is OpenUriAction
+            StudioLabeledSection(
+                label = "On Tap Action",
+                trailing = when {
+                    activeAction == null -> "Per-layer zones"
+                    showDetailCard -> null
+                    else -> null
+                }
+            ) {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    // Promote active target card above chip rows so Change/Remove/Test Open stay visible above the fold.
+                    when (activeAction) {
+                        is LaunchAppAction -> {
+                            val label = customTapAppLabel ?: activeAction.packageName
+                            LaunchAppDetailCard(
+                                label = label,
+                                packageName = activeAction.packageName,
+                                onChangeClick = {
+                                    haptics.tick()
+                                    onOpenGlobalAppPicker()
+                                },
+                                onClearClick = {
+                                    haptics.tick()
+                                    onUseZonesForWholeWidget()
+                                }
+                            )
+                        }
+                        is OpenUriAction -> {
+                            val validation = WidgetUriPolicy.validate(activeAction.uri, allowBlank = false)
+                            OpenUriDetailCard(
+                                uri = activeAction.uri,
+                                fallbackUri = activeAction.fallbackUri,
+                                isInvalid = !validation.isAllowed,
+                                onChangeClick = {
+                                    haptics.tick()
+                                    onOpenGlobalUriPicker()
+                                },
+                                onTestClick = {
+                                    haptics.tick()
+                                    WidgetUriLauncher.launch(
+                                        context = context,
+                                        rawUri = activeAction.uri,
+                                        rawFallbackUri = activeAction.fallbackUri,
+                                        showToastOnError = true
+                                    )
+                                },
+                                onRemoveClick = {
+                                    haptics.tick()
+                                    onUseZonesForWholeWidget()
+                                }
+                            )
+                        }
+                        else -> Unit
+                    }
+
+                    val tapRows = listOf(
+                        listOf(
+                            WidgetTapOverride.PRESET to "Use Zones",
+                            WidgetTapOverride.CLOCK to "Clock",
+                            WidgetTapOverride.CALENDAR to "Calendar"
+                        ),
+                        listOf(
+                            WidgetTapOverride.MUSIC to "Music",
+                            WidgetTapOverride.REFRESH to "Refresh",
+                            WidgetTapOverride.OPEN_AETHER to "Aether"
+                        )
+                    )
+                    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        tapRows.forEach { rowItems ->
+                            Row(
+                                modifier = Modifier.fillMaxWidth(),
+                                horizontalArrangement = Arrangement.spacedBy(6.dp)
+                            ) {
+                                rowItems.forEach { (opt, lbl) ->
+                                    StudioChip(
+                                        label = lbl,
+                                        selected = activeTapOverride == opt,
+                                        onClick = {
+                                            val action = QuickStyleBaker.tapOverrideToTouchAction(opt)
+                                            state.replacePresetUndoable(
+                                                QuickStyleBaker.applyDefaultTapAction(state.preset, action)
+                                            )
+                                        },
+                                        modifier = Modifier.weight(1f)
+                                    )
+                                }
+                            }
+                        }
+
+                        val isCustomApp = activeTapOverride == WidgetTapOverride.CUSTOM_APP
+                        val isCustomUri = activeTapOverride == WidgetTapOverride.CUSTOM_URI
+
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            StudioChip(
+                                label = if (isCustomApp) "Launch App · Set" else "Launch App…",
+                                selected = isCustomApp,
+                                onClick = onOpenGlobalAppPicker,
+                                modifier = Modifier.weight(1f)
+                            )
+                            StudioChip(
+                                label = if (isCustomUri) "Deep Link · Set" else "Deep Link…",
+                                selected = isCustomUri,
+                                onClick = onOpenGlobalUriPicker,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        InlineLayerTapSection(
+            state = state,
+            defaultTapAction = preset.defaultTapAction,
+            onUseZones = onUseZonesForWholeWidget
+        )
+    }
+}
+
 @Composable
 internal fun InlineLayerTapSection(
     state: WidgetBuilderState,
@@ -207,6 +358,7 @@ internal fun InlineLayerTapSection(
     onUseZones: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val context = LocalContext.current
     val haptics = rememberAetherHaptics()
 
     val selectedIdx = state.selectedLayerIndex
@@ -227,15 +379,20 @@ internal fun InlineLayerTapSection(
     }
 
     var showAppPicker by remember { mutableStateOf(false) }
+    var showUriPicker by remember { mutableStateOf(false) }
     var selectedAppLabels by remember { mutableStateOf<Map<String, String>>(emptyMap()) }
     var uriDraft by remember { mutableStateOf("") }
+    var fallbackUriDraft by remember { mutableStateOf("") }
     var toggleKeyDraft by remember { mutableStateOf("") }
     var cycleKeyDraft by remember { mutableStateOf("") }
 
     val linkedAction = linkedZone?.action
     LaunchedEffect(linkedZone?.id, linkedAction) {
         when (linkedAction) {
-            is OpenUriAction -> uriDraft = linkedAction.uri
+            is OpenUriAction -> {
+                uriDraft = linkedAction.uri
+                fallbackUriDraft = linkedAction.fallbackUri.orEmpty()
+            }
             is ToggleStateAction -> toggleKeyDraft = linkedAction.key
             is CycleStateAction -> cycleKeyDraft = linkedAction.key
             else -> Unit
@@ -252,6 +409,7 @@ internal fun InlineLayerTapSection(
             if (defaultTapAction != null) {
                 val targetLabel = when (defaultTapAction) {
                     is LaunchAppAction -> selectedAppLabels[defaultTapAction.packageName] ?: defaultTapAction.packageName
+                    is OpenUriAction -> AetherUriCatalog.resolveDisplayLabel(defaultTapAction.uri)
                     else -> QuickStyleBaker.touchActionToTapOverride(defaultTapAction).label
                 }
                 Column(
@@ -295,7 +453,7 @@ internal fun InlineLayerTapSection(
                     Box(
                         modifier = Modifier
                             .fillMaxWidth()
-                            .heightIn(min = 38.dp)
+                            .heightIn(min = 44.dp)
                             .clip(RoundedCornerShape(100.dp))
                             .background(AetherColors.Accent)
                             .tactileClick(pressedScale = 0.96f, onClick = onUseZones)
@@ -314,18 +472,16 @@ internal fun InlineLayerTapSection(
                 }
             }
 
-            AetherSection(title = "On Tap") {
+            StyleSectionCard(title = "SELECTED LAYER") {
                 val subtitle = when {
-                    !hasSelection -> "Select a layer first"
+                    !hasSelection -> "Tap a layer on the canvas or Layers tab"
                     isLinked && linkedZone != null -> linkedZone.action.displayLabel(selectedAppLabels)
                     isEditingChild -> "Off · links to parent '${selectedLayerName ?: "Group"}'"
                     else -> "Off · not interactive"
                 }
 
                 Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    modifier = Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
                     horizontalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
@@ -334,7 +490,9 @@ internal fun InlineLayerTapSection(
                         verticalArrangement = Arrangement.spacedBy(2.dp)
                     ) {
                         BasicText(
-                            text = "Layer Tap Action",
+                            text = if (selectedLayerName != null) "Layer · $selectedLayerName" else "Layer Tap Action",
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                             style = AetherTypography.BodyMedium.copy(
                                 color = AetherColors.LabelPrimary,
                                 fontSize = 13.5.sp
@@ -368,9 +526,7 @@ internal fun InlineLayerTapSection(
 
                     AetherDivider(startIndent = false)
                     Column(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .padding(12.dp),
+                        modifier = Modifier.fillMaxWidth(),
                         verticalArrangement = Arrangement.spacedBy(8.dp)
                     ) {
                         val rows = remember { TouchActionKind.entries.chunked(2) }
@@ -389,6 +545,7 @@ internal fun InlineLayerTapSection(
                                             haptics.tick()
                                             when (kind) {
                                                 TouchActionKind.LAUNCH_APP -> showAppPicker = true
+                                                TouchActionKind.DEEP_LINK -> showUriPicker = true
                                                 TouchActionKind.MEDIA_PLAY_PAUSE ->
                                                     state.updateSelectedLayerTouchAction(MediaPlayPauseAction)
                                                 TouchActionKind.MEDIA_NEXT ->
@@ -401,12 +558,6 @@ internal fun InlineLayerTapSection(
                                                     state.updateSelectedLayerTouchAction(VolumeUpAction)
                                                 TouchActionKind.VOLUME_DOWN ->
                                                     state.updateSelectedLayerTouchAction(VolumeDownAction)
-                                                TouchActionKind.OPEN_URI -> {
-                                                    if (zone.action !is OpenUriAction) {
-                                                        val initial = uriDraft.trim()
-                                                        state.updateSelectedLayerTouchAction(OpenUriAction(initial))
-                                                    }
-                                                }
                                                 TouchActionKind.TOGGLE_WIFI ->
                                                     state.updateSelectedLayerTouchAction(ToggleWifiAction)
                                                 TouchActionKind.TOGGLE_BLUETOOTH ->
@@ -471,25 +622,38 @@ internal fun InlineLayerTapSection(
                                     onChangeClick = {
                                         haptics.tick()
                                         showAppPicker = true
+                                    },
+                                    onClearClick = {
+                                        haptics.tick()
+                                        state.setSelectedLayerTouchLinked(false)
                                     }
                                 )
                             }
 
                             is OpenUriAction -> {
-                                InlineParameterEditor(
-                                    label = "Destination URI",
-                                    value = uriDraft,
-                                    placeholder = "https://...",
-                                    committedValue = current.uri,
-                                    keyboardType = KeyboardType.Uri,
-                                    onValueChange = { uriDraft = it },
-                                    onApply = {
-                                        val clean = uriDraft.trim()
-                                        if (clean.isNotEmpty()) {
-                                            haptics.confirm()
-                                            uriDraft = clean
-                                            state.updateSelectedLayerTouchAction(OpenUriAction(clean))
-                                        }
+                                val validation = WidgetUriPolicy.validate(current.uri, allowBlank = false)
+                                OpenUriDetailCard(
+                                    uri = current.uri,
+                                    fallbackUri = current.fallbackUri,
+                                    isInvalid = !validation.isAllowed,
+                                    onChangeClick = {
+                                        haptics.tick()
+                                        showUriPicker = true
+                                    },
+                                    onTestClick = {
+                                        haptics.tick()
+                                        WidgetUriLauncher.launch(
+                                            context = context,
+                                            rawUri = current.uri,
+                                            rawFallbackUri = current.fallbackUri,
+                                            showToastOnError = true
+                                        )
+                                    },
+                                    onRemoveClick = {
+                                        haptics.tick()
+                                        uriDraft = ""
+                                        fallbackUriDraft = ""
+                                        state.setSelectedLayerTouchLinked(false)
                                     }
                                 )
                             }
@@ -552,6 +716,28 @@ internal fun InlineLayerTapSection(
             },
             onDismiss = { showAppPicker = false }
         )
+
+        UriShortcutPickerSheet(
+            visible = showUriPicker,
+            initialUri = (linkedZone?.action as? OpenUriAction)?.uri ?: uriDraft,
+            initialFallbackUri = (linkedZone?.action as? OpenUriAction)?.fallbackUri
+                ?: fallbackUriDraft.takeIf { it.isNotBlank() },
+            onSelectUri = { uri, fallbackUri ->
+                uriDraft = uri
+                fallbackUriDraft = fallbackUri.orEmpty()
+                showUriPicker = false
+                haptics.confirm()
+                state.updateSelectedLayerTouchAction(OpenUriAction(uri = uri, fallbackUri = fallbackUri))
+            },
+            onClearUri = {
+                uriDraft = ""
+                fallbackUriDraft = ""
+                showUriPicker = false
+                haptics.tick()
+                state.setSelectedLayerTouchLinked(false)
+            },
+            onDismiss = { showUriPicker = false }
+        )
     }
 }
 
@@ -610,54 +796,224 @@ private fun TouchActionChip(
 private fun LaunchAppDetailCard(
     label: String,
     packageName: String,
-    onChangeClick: () -> Unit
+    onChangeClick: () -> Unit,
+    onClearClick: (() -> Unit)? = null
 ) {
-    Row(
+    Column(
         modifier = Modifier
             .fillMaxWidth()
             .padding(top = 2.dp)
             .clip(RoundedCornerShape(14.dp))
             .background(AetherColors.SurfaceElevated)
             .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
-            .tactileClick(pressedScale = 0.98f, onClick = onChangeClick)
-            .padding(horizontal = 14.dp, vertical = 12.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.spacedBy(10.dp)
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
     ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .tactileClick(pressedScale = 0.98f, onClick = onChangeClick),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
         ) {
-            BasicText(
-                text = label,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.BodyMedium.copy(color = AetherColors.LabelPrimary)
-            )
-            if (label != packageName && packageName.isNotBlank()) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
                 BasicText(
-                    text = packageName,
+                    text = label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AetherTypography.BodyMedium.copy(color = AetherColors.LabelPrimary)
+                )
+                if (label != packageName && packageName.isNotBlank()) {
+                    BasicText(
+                        text = packageName,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        style = AetherTypography.Mono.copy(
+                            color = AetherColors.LabelTertiary,
+                            fontSize = 11.sp
+                        )
+                    )
+                }
+            }
+            BasicText(
+                text = "Change",
+                style = AetherTypography.Caption.copy(
+                    color = AetherColors.Accent,
+                    fontWeight = FontWeight.SemiBold
+                )
+            )
+            AetherIcon(
+                imageVector = Icons.Rounded.ChevronRight,
+                tint = AetherColors.LabelSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        if (onClearClick != null) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.End
+            ) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(AetherColors.Red.copy(alpha = 0.10f))
+                        .border(0.5.dp, AetherColors.Red.copy(alpha = 0.35f), RoundedCornerShape(50))
+                        .tactileClick(pressedScale = 0.96f, onClick = onClearClick)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        tint = AetherColors.Red,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    BasicText(
+                        text = "Remove",
+                        style = AetherTypography.TabLabel.copy(
+                            color = AetherColors.Red,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun OpenUriDetailCard(
+    uri: String,
+    fallbackUri: String?,
+    isInvalid: Boolean,
+    onChangeClick: () -> Unit,
+    onTestClick: () -> Unit,
+    onRemoveClick: (() -> Unit)? = null
+) {
+    val label = AetherUriCatalog.resolveDisplayLabel(uri)
+    val subtitle = buildString {
+        append(uri.ifBlank { "No link set" })
+        if (!fallbackUri.isNullOrBlank()) {
+            append(" · fallback set")
+        }
+    }
+    Column(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(top = 2.dp)
+            .clip(RoundedCornerShape(14.dp))
+            .background(AetherColors.SurfaceElevated)
+            .border(
+                0.5.dp,
+                if (isInvalid) AetherColors.Red else AetherColors.Hairline,
+                RoundedCornerShape(14.dp)
+            )
+            .padding(horizontal = 14.dp, vertical = 10.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        Row(
+            modifier = Modifier
+                .fillMaxWidth()
+                .heightIn(min = 44.dp)
+                .tactileClick(pressedScale = 0.98f, onClick = onChangeClick),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp)
+        ) {
+            Column(
+                modifier = Modifier.weight(1f),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                BasicText(
+                    text = label,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = AetherTypography.BodyMedium.copy(
+                        color = if (isInvalid) AetherColors.Red else AetherColors.LabelPrimary
+                    )
+                )
+                BasicText(
+                    text = subtitle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
                     style = AetherTypography.Mono.copy(
-                        color = AetherColors.LabelTertiary,
+                        color = if (isInvalid) AetherColors.Red else AetherColors.LabelTertiary,
                         fontSize = 11.sp
                     )
                 )
             }
-        }
-        BasicText(
-            text = "Change",
-            style = AetherTypography.Caption.copy(
-                color = AetherColors.Accent,
-                fontWeight = FontWeight.SemiBold
+            BasicText(
+                text = "Change",
+                style = AetherTypography.Caption.copy(
+                    color = AetherColors.Accent,
+                    fontWeight = FontWeight.SemiBold
+                )
             )
-        )
-        AetherIcon(
-            imageVector = Icons.Rounded.ChevronRight,
-            tint = AetherColors.LabelSecondary,
-            modifier = Modifier.size(16.dp)
-        )
+            AetherIcon(
+                imageVector = Icons.Rounded.ChevronRight,
+                tint = AetherColors.LabelSecondary,
+                modifier = Modifier.size(16.dp)
+            )
+        }
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.End)
+        ) {
+            if (onRemoveClick != null) {
+                Row(
+                    modifier = Modifier
+                        .heightIn(min = 44.dp)
+                        .clip(RoundedCornerShape(50))
+                        .background(AetherColors.Red.copy(alpha = 0.10f))
+                        .border(0.5.dp, AetherColors.Red.copy(alpha = 0.35f), RoundedCornerShape(50))
+                        .tactileClick(pressedScale = 0.96f, onClick = onRemoveClick)
+                        .padding(horizontal = 14.dp, vertical = 8.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.DeleteOutline,
+                        tint = AetherColors.Red,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    BasicText(
+                        text = "Remove",
+                        style = AetherTypography.TabLabel.copy(
+                            color = AetherColors.Red,
+                            fontWeight = FontWeight.SemiBold
+                        )
+                    )
+                }
+            }
+            Row(
+                modifier = Modifier
+                    .heightIn(min = 44.dp)
+                    .clip(RoundedCornerShape(50))
+                    .background(AetherColors.SurfaceSecondary)
+                    .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(50))
+                    .tactileClick(pressedScale = 0.96f, onClick = onTestClick)
+                    .padding(horizontal = 14.dp, vertical = 8.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(6.dp)
+            ) {
+                AetherIcon(
+                    imageVector = Icons.AutoMirrored.Rounded.OpenInNew,
+                    tint = AetherColors.LabelPrimary,
+                    modifier = Modifier.size(14.dp)
+                )
+                BasicText(
+                    text = "Test Open",
+                    style = AetherTypography.TabLabel.copy(
+                        color = AetherColors.LabelPrimary,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+        }
     }
 }
 
@@ -698,7 +1054,7 @@ private fun InlineParameterEditor(
             Box(
                 modifier = Modifier
                     .weight(1f)
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(14.dp))
                     .background(AetherColors.SurfaceElevated)
                     .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
@@ -728,7 +1084,7 @@ private fun InlineParameterEditor(
 
             Box(
                 modifier = Modifier
-                    .heightIn(min = 42.dp)
+                    .heightIn(min = 44.dp)
                     .clip(RoundedCornerShape(50))
                     .background(
                         when {
@@ -756,5 +1112,3 @@ private fun InlineParameterEditor(
         }
     }
 }
-
-

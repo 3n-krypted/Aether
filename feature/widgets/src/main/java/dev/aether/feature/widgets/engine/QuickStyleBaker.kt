@@ -68,6 +68,7 @@ object QuickStyleBaker {
         WidgetTapOverride.REFRESH -> RefreshAction
         WidgetTapOverride.OPEN_AETHER -> OpenUriAction(URI_LAUNCH_AETHER)
         WidgetTapOverride.CUSTOM_APP -> customTapPackage?.trim()?.takeIf { it.isNotEmpty() }?.let { LaunchAppAction(it) }
+        WidgetTapOverride.CUSTOM_URI -> null
     }
 
     fun touchActionToTapOverride(action: TouchAction?): WidgetTapOverride = when (action) {
@@ -75,12 +76,19 @@ object QuickStyleBaker {
         is OpenMediaAppAction -> WidgetTapOverride.MUSIC
         is RefreshAction -> WidgetTapOverride.REFRESH
         is LaunchAppAction -> WidgetTapOverride.CUSTOM_APP
-        is OpenUriAction -> when (action.uri.trim().lowercase(Locale.US)) {
-            URI_LAUNCH_CLOCK -> WidgetTapOverride.CLOCK
-            URI_LAUNCH_CALENDAR -> WidgetTapOverride.CALENDAR
-            URI_LAUNCH_AETHER -> WidgetTapOverride.OPEN_AETHER
-            "aether://media", "aether://music" -> WidgetTapOverride.MUSIC
-            else -> WidgetTapOverride.PRESET
+        is OpenUriAction -> {
+            val route = AetherUriCatalog.parseAetherRoute(action.uri)
+            if (route != null && route.path.isEmpty() && action.fallbackUri.isNullOrBlank()) {
+                when (route.host) {
+                    "clock" -> WidgetTapOverride.CLOCK
+                    "calendar" -> WidgetTapOverride.CALENDAR
+                    "aether" -> WidgetTapOverride.OPEN_AETHER
+                    "media", "music" -> WidgetTapOverride.MUSIC
+                    else -> WidgetTapOverride.CUSTOM_URI
+                }
+            } else {
+                WidgetTapOverride.CUSTOM_URI
+            }
         }
         else -> WidgetTapOverride.PRESET
     }

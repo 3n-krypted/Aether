@@ -80,7 +80,8 @@ enum class WidgetTapOverride(val label: String) {
     MUSIC("Music"),
     REFRESH("Refresh"),
     OPEN_AETHER("Aether"),
-    CUSTOM_APP("Choose App…")
+    CUSTOM_APP("Choose App…"),
+    CUSTOM_URI("Deep Link")
 }
 
 @Serializable

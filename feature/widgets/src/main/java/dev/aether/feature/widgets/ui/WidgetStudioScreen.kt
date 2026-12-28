@@ -139,7 +139,9 @@ import dev.aether.feature.widgets.model.WidgetFontPreset
 import dev.aether.feature.widgets.model.WidgetSlot
 import dev.aether.feature.widgets.model.WidgetStyleOverride
 import dev.aether.feature.widgets.schema.ImageLayer
+import dev.aether.feature.widgets.engine.AetherUriCatalog
 import dev.aether.feature.widgets.schema.LaunchAppAction
+import dev.aether.feature.widgets.schema.OpenUriAction
 import dev.aether.feature.widgets.schema.PresetDecodeReport
 import dev.aether.feature.widgets.schema.PresetJson
 import dev.aether.feature.widgets.schema.ShapeLayer
@@ -347,7 +349,8 @@ private suspend fun rollbackStagedFontBatch(
 private enum class UnifiedStudioTab(val label: String) {
     STYLE("Style"),
     MOVE("Move"),
-    LAYERS("Layers")
+    LAYERS("Layers"),
+    TAP("Tap")
 }
 
 private enum class ImagePickTarget {
@@ -411,6 +414,7 @@ fun WidgetStudioScreen(
     var showOverflowSheet by remember { mutableStateOf(false) }
     var showRenameSheet by remember { mutableStateOf(false) }
     var showAppPickerSheet by remember { mutableStateOf(false) }
+    var showUriPickerSheet by remember { mutableStateOf(false) }
     var activeFontPickTarget by remember { mutableStateOf<FontPickTarget?>(null) }
     var showJsonEditor by remember { mutableStateOf(false) }
     var jsonDraft by remember(bundle.id) { mutableStateOf("") }
@@ -531,6 +535,7 @@ fun WidgetStudioScreen(
         enabled = showJsonEditor ||
             activeFontPickTarget != null ||
             showAppPickerSheet ||
+            showUriPickerSheet ||
             showRenameSheet ||
             showOverflowSheet
     ) {
@@ -538,6 +543,7 @@ fun WidgetStudioScreen(
             showJsonEditor -> requestCloseJson()
             activeFontPickTarget != null -> activeFontPickTarget = null
             showAppPickerSheet -> showAppPickerSheet = false
+            showUriPickerSheet -> showUriPickerSheet = false
             showRenameSheet -> showRenameSheet = false
             showOverflowSheet -> showOverflowSheet = false
         }
@@ -1116,7 +1122,7 @@ fun WidgetStudioScreen(
                     )
                 }
 
-                // Full-width unified 3-tab segmented control
+                // Full-width unified 4-tab segmented control
                 StudioSegmentedBar(
                     tabs = UnifiedStudioTab.entries,
                     selected = activeTab,
@@ -1135,28 +1141,56 @@ fun WidgetStudioScreen(
                     val selectedKey = builderState.selectedPath?.joinToString(".")
                     val styleScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
                     val moveScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
+                    val tapScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
                     val layersScrollState = rememberScrollState()
 
                     if (activeTab == UnifiedStudioTab.LAYERS) {
-                        BuilderLayersTab(
-                            state = builderState,
-                            scrollState = layersScrollState,
-                            stageSnapshot = stageSnapshot,
-                            tokenResolver = repository.tokenResolver,
-                            onBanner = onBanner,
+                        Box(
                             modifier = Modifier
                                 .fillMaxWidth()
                                 .height(animatedInspectorHeight)
-                        )
-                    } else {
-                        val activeScrollState = if (activeTab == UnifiedStudioTab.STYLE) styleScrollState else moveScrollState
-                        Column(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(animatedInspectorHeight)
-                                .verticalScroll(activeScrollState),
-                            verticalArrangement = Arrangement.spacedBy(12.dp)
                         ) {
+                            BuilderLayersTab(
+                                state = builderState,
+                                scrollState = layersScrollState,
+                                stageSnapshot = stageSnapshot,
+                                tokenResolver = repository.tokenResolver,
+                                onBanner = onBanner,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                            if (layersScrollState.canScrollForward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(22.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, AetherColors.SurfaceElevated)
+                                            )
+                                        )
+                                )
+                            }
+                        }
+                    } else {
+                        val activeScrollState = when (activeTab) {
+                            UnifiedStudioTab.STYLE -> styleScrollState
+                            UnifiedStudioTab.MOVE -> moveScrollState
+                            UnifiedStudioTab.TAP -> tapScrollState
+                            UnifiedStudioTab.LAYERS -> styleScrollState
+                        }
+                        Box(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .height(animatedInspectorHeight)
+                        ) {
+                            Column(
+                                modifier = Modifier
+                                    .fillMaxSize()
+                                    .verticalScroll(activeScrollState)
+                                    .padding(bottom = 16.dp),
+                                verticalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
                             when (activeTab) {
                                 UnifiedStudioTab.STYLE -> BuilderEditTab(
                                     state = builderState,
@@ -1165,19 +1199,10 @@ fun WidgetStudioScreen(
                                     pinnedCount = pinnedCount,
                                     wallpaperPalette = wallpaperPalette,
                                     customGlobalFontName = customGlobalFontName,
-                                    customTapAppLabel = customTapAppLabel,
                                     onSelectPinSlot = { selectedPinSlot = it },
                                     onAutoMatch = runAutoMatch,
                                     onPickGlobalFont = {
                                         activeFontPickTarget = FontPickTarget.GLOBAL_OVERRIDE
-                                    },
-                                    onOpenGlobalAppPicker = { showAppPickerSheet = true },
-                                    onUseZonesForWholeWidget = {
-                                        haptics.confirm()
-                                        builderState.replacePresetUndoable(
-                                            QuickStyleBaker.applyDefaultTapAction(builderState.preset, null)
-                                        )
-                                        onBanner("Using per-layer touch zones", AetherBannerTone.INFO)
                                     },
                                     onPickImage = {
                                         imagePickTarget = ImagePickTarget.SELECTED_IMAGE_LAYER
@@ -1249,7 +1274,36 @@ fun WidgetStudioScreen(
                                     onBanner = onBanner
                                 )
 
+                                UnifiedStudioTab.TAP -> StudioTapTab(
+                                    state = builderState,
+                                    customTapAppLabel = customTapAppLabel,
+                                    onOpenGlobalAppPicker = { showAppPickerSheet = true },
+                                    onOpenGlobalUriPicker = { showUriPickerSheet = true },
+                                    onUseZonesForWholeWidget = {
+                                        haptics.confirm()
+                                        customTapAppLabel = null
+                                        builderState.replacePresetUndoable(
+                                            QuickStyleBaker.applyDefaultTapAction(builderState.preset, null)
+                                        )
+                                        onBanner("Using per-layer touch zones", AetherBannerTone.INFO)
+                                    }
+                                )
+
                                 UnifiedStudioTab.LAYERS -> Unit
+                            }
+                            }
+                            if (activeScrollState.canScrollForward) {
+                                Box(
+                                    modifier = Modifier
+                                        .align(Alignment.BottomCenter)
+                                        .fillMaxWidth()
+                                        .height(22.dp)
+                                        .background(
+                                            Brush.verticalGradient(
+                                                listOf(Color.Transparent, AetherColors.SurfaceElevated)
+                                            )
+                                        )
+                                )
                             }
                         }
                     }
@@ -1313,6 +1367,32 @@ fun WidgetStudioScreen(
                 onBanner("On Tap set to $appLabel", AetherBannerTone.SUCCESS)
             },
             onDismiss = { showAppPickerSheet = false }
+        )
+
+        val currentGlobalUriAction = builderState.preset.defaultTapAction as? OpenUriAction
+        UriShortcutPickerSheet(
+            visible = showUriPickerSheet,
+            initialUri = currentGlobalUriAction?.uri.orEmpty(),
+            initialFallbackUri = currentGlobalUriAction?.fallbackUri,
+            onSelectUri = { uri, fallbackUri ->
+                showUriPickerSheet = false
+                val label = AetherUriCatalog.resolveDisplayLabel(uri)
+                builderState.replacePresetUndoable(
+                    QuickStyleBaker.applyDefaultTapAction(
+                        builderState.preset,
+                        OpenUriAction(uri = uri, fallbackUri = fallbackUri)
+                    )
+                )
+                onBanner("On Tap set to $label", AetherBannerTone.SUCCESS)
+            },
+            onClearUri = {
+                showUriPickerSheet = false
+                builderState.replacePresetUndoable(
+                    QuickStyleBaker.applyDefaultTapAction(builderState.preset, null)
+                )
+                onBanner("Deep Link removed — using zones", AetherBannerTone.INFO)
+            },
+            onDismiss = { showUriPickerSheet = false }
         )
 
         VectorInsertSheet(
@@ -2506,16 +2586,18 @@ private fun <T> StudioSegmentedBar(
     val haptics = rememberAetherHaptics()
     val outerRadius = if (compact) 18.dp else 22.dp
     val pillRadius = if (compact) 14.dp else 18.dp
-    val barHeight = if (compact) 30.dp else 36.dp
+    val barHeight = if (compact) 38.dp else 40.dp
     val pad = if (compact) 3.dp else 4.dp
 
     BoxWithConstraints(
         modifier = modifier
             .fillMaxWidth()
+            .heightIn(min = 44.dp)
             .clip(RoundedCornerShape(outerRadius))
             .background(AetherColors.SurfaceSecondary)
             .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(outerRadius))
-            .padding(pad)
+            .padding(pad),
+        contentAlignment = Alignment.CenterStart
     ) {
         val count = tabs.size.coerceAtLeast(1)
         val slotW = maxWidth / count
@@ -2546,7 +2628,7 @@ private fun <T> StudioSegmentedBar(
                 Box(
                     modifier = Modifier
                         .weight(1f)
-                        .height(barHeight)
+                        .heightIn(min = 44.dp)
                         .clip(RoundedCornerShape(pillRadius))
                         .tactileClick(pressedScale = 0.96f) {
                             if (!isSelected) {
@@ -2662,7 +2744,7 @@ private fun StudioMiniIconButton(
     }
     Box(
         modifier = Modifier
-            .size(width = 40.dp, height = 48.dp)
+            .size(width = 44.dp, height = 48.dp)
             .tactileClick(enabled = enabled, pressedScale = 0.92f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {

@@ -21,6 +21,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.drawscope.Stroke
@@ -762,11 +763,11 @@ internal fun BuilderCanvasOverlay(
                     else -> {
                         val isAllContent = targetGeom.target is TransformTarget.AllContent
                         val isMulti = targetGeom.target is TransformTarget.Multi
-                        val strokeColor = if (isAllContent) {
-                            palette.Accent.copy(alpha = 0.62f)
-                        } else {
-                            palette.Accent
-                        }
+                        // Wallpaper-independent dual-tone selection outline (readable on dark & light wallpapers alike).
+                        val outerHaloColor = Color.Black.copy(alpha = if (isAllContent) 0.42f else 0.50f)
+                        val innerStrokeColor = Color(0xFFF4F3EF).copy(alpha = if (isAllContent) 0.88f else 1f)
+                        val handleFill = Color(0xFFF4F3EF)
+                        val handleRim = Color(0xFF1B1B1F)
                         val frameEffect = if (isAllContent || isMulti) {
                             PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
                         } else {
@@ -774,48 +775,59 @@ internal fun BuilderCanvasOverlay(
                         }
                         drawPath(
                             path = boxPath,
-                            color = strokeColor,
-                            style = Stroke(width = 1.2.dp.toPx(), pathEffect = frameEffect)
+                            color = outerHaloColor,
+                            style = Stroke(width = 2.8.dp.toPx(), pathEffect = frameEffect)
+                        )
+                        drawPath(
+                            path = boxPath,
+                            color = innerStrokeColor,
+                            style = Stroke(width = 1.25.dp.toPx(), pathEffect = frameEffect)
                         )
 
                         if (targetGeom.canRotate) {
                             val topCenterPx = Offset((tl.x + tr.x) * 0.5f, (tl.y + tr.y) * 0.5f)
                             val knobPx = computeRotationKnobPx(targetGeom, 28.dp.toPx(), ::toPx)
                             drawLine(
-                                color = strokeColor.copy(alpha = 0.85f),
+                                color = outerHaloColor,
                                 start = topCenterPx,
                                 end = knobPx,
-                                strokeWidth = 1.1.dp.toPx()
+                                strokeWidth = 2.6.dp.toPx()
+                            )
+                            drawLine(
+                                color = innerStrokeColor,
+                                start = topCenterPx,
+                                end = knobPx,
+                                strokeWidth = 1.2.dp.toPx()
                             )
                             val knobRadius = if (isAllContent) 4.8.dp.toPx() else 5.5.dp.toPx()
                             drawCircle(
-                                color = palette.OnAccent,
+                                color = handleFill,
                                 radius = knobRadius,
                                 center = knobPx
                             )
                             drawCircle(
-                                color = strokeColor,
+                                color = handleRim,
                                 radius = knobRadius,
                                 center = knobPx,
-                                style = Stroke(width = 1.6.dp.toPx())
+                                style = Stroke(width = 1.5.dp.toPx())
                             )
                             drawCircle(
-                                color = strokeColor,
+                                color = handleRim,
                                 radius = 1.6.dp.toPx(),
                                 center = knobPx
                             )
                         }
 
                         val handleRadius = if (isAllContent) 4.0.dp.toPx() else 4.5.dp.toPx()
-                        val handleStroke = 1.6.dp.toPx()
+                        val handleStroke = 1.5.dp.toPx()
                         listOf(tl, tr, bl, br).forEach { pt ->
                             drawCircle(
-                                color = palette.OnAccent,
+                                color = handleFill,
                                 radius = handleRadius,
                                 center = pt
                             )
                             drawCircle(
-                                color = strokeColor,
+                                color = handleRim,
                                 radius = handleRadius,
                                 center = pt,
                                 style = Stroke(width = handleStroke)

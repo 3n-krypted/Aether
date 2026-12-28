@@ -265,12 +265,9 @@ internal fun BuilderEditTab(
     pinnedCount: Int,
     wallpaperPalette: WallpaperColorPalette = WallpaperColorPalette(),
     customGlobalFontName: String? = null,
-    customTapAppLabel: String? = null,
     onSelectPinSlot: (WidgetSlot) -> Unit = {},
     onAutoMatch: () -> Unit = {},
     onPickGlobalFont: () -> Unit = {},
-    onOpenGlobalAppPicker: () -> Unit = {},
-    onUseZonesForWholeWidget: () -> Unit = {},
     onPickImage: () -> Unit,
     onPickShapeImage: () -> Unit = {},
     onPickFont: () -> Unit = {},
@@ -364,12 +361,10 @@ internal fun BuilderEditTab(
                 pinnedCount = pinnedCount,
                 wallpaperPalette = wallpaperPalette,
                 customGlobalFontName = customGlobalFontName,
-                customTapAppLabel = customTapAppLabel,
                 isParentScrolling = isParentScrolling,
                 onSelectPinSlot = onSelectPinSlot,
                 onAutoMatch = onAutoMatch,
                 onPickGlobalFont = onPickGlobalFont,
-                onOpenGlobalAppPicker = onOpenGlobalAppPicker,
                 onBanner = onBanner
             )
 
@@ -379,7 +374,6 @@ internal fun BuilderEditTab(
                 state = state,
                 isParentScrolling = isParentScrolling,
                 onPickShapeImage = onPickShapeImage,
-                onUseZonesForWholeWidget = onUseZonesForWholeWidget,
                 onBanner = onBanner
             )
 
@@ -391,7 +385,6 @@ internal fun BuilderEditTab(
                 onOpenTokenPicker = { showTokenSheet = true },
                 onPickFont = onPickFont,
                 onSplitText = onSplitText,
-                onUseZonesForWholeWidget = onUseZonesForWholeWidget,
                 onBanner = onBanner
             )
 
@@ -401,7 +394,6 @@ internal fun BuilderEditTab(
                 state = state,
                 isParentScrolling = isParentScrolling,
                 onPickImage = onPickImage,
-                onUseZonesForWholeWidget = onUseZonesForWholeWidget,
                 onBanner = onBanner
             )
 
@@ -410,7 +402,6 @@ internal fun BuilderEditTab(
                 layerKey = layerKey,
                 state = state,
                 isParentScrolling = isParentScrolling,
-                onUseZonesForWholeWidget = onUseZonesForWholeWidget,
                 onBanner = onBanner
             )
 
@@ -419,7 +410,6 @@ internal fun BuilderEditTab(
                 layerKey = layerKey,
                 state = state,
                 isParentScrolling = isParentScrolling,
-                onUseZonesForWholeWidget = onUseZonesForWholeWidget,
                 onBanner = onBanner
             )
         }
@@ -455,7 +445,6 @@ private fun ShapeEditSection(
     state: WidgetBuilderState,
     isParentScrolling: Boolean,
     onPickShapeImage: () -> Unit,
-    onUseZonesForWholeWidget: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
     val kind = layer.shape.lowercase(Locale.US)
@@ -1000,12 +989,6 @@ private fun ShapeEditSection(
         onCommit = { state.commitGestureTransaction() }
     )
 
-    InlineLayerTapSection(
-        state = state,
-        defaultTapAction = state.preset.defaultTapAction,
-        onUseZones = onUseZonesForWholeWidget
-    )
-
     var shapeAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = shapeAdvancedExpanded,
@@ -1248,7 +1231,6 @@ private fun TextEditSection(
     onOpenTokenPicker: () -> Unit,
     onPickFont: () -> Unit,
     onSplitText: () -> Boolean,
-    onUseZonesForWholeWidget: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
     val haptics = rememberAetherHaptics()
@@ -1756,12 +1738,6 @@ private fun TextEditSection(
         onCommit = { state.commitGestureTransaction() }
     )
 
-    InlineLayerTapSection(
-        state = state,
-        defaultTapAction = state.preset.defaultTapAction,
-        onUseZones = onUseZonesForWholeWidget
-    )
-
     var textAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = textAdvancedExpanded,
@@ -1915,7 +1891,6 @@ private fun ImageEditSection(
     state: WidgetBuilderState,
     isParentScrolling: Boolean,
     onPickImage: () -> Unit,
-    onUseZonesForWholeWidget: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
     val isMediaArt = layer.src.trim().equals("{{media_art}}", ignoreCase = true)
@@ -2040,12 +2015,6 @@ private fun ImageEditSection(
         onValueChangeFinished = { state.commitGestureTransaction() }
     )
 
-    InlineLayerTapSection(
-        state = state,
-        defaultTapAction = state.preset.defaultTapAction,
-        onUseZones = onUseZonesForWholeWidget
-    )
-
     var imageAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
     AdvancedDisclosureSection(
         expanded = imageAdvancedExpanded,
@@ -2113,7 +2082,6 @@ private fun PathEditSection(
     layerKey: String,
     state: WidgetBuilderState,
     isParentScrolling: Boolean,
-    onUseZonesForWholeWidget: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
     val haptics = rememberAetherHaptics()
@@ -2609,12 +2577,6 @@ private fun PathEditSection(
             }
         },
         onCommit = { state.commitGestureTransaction() }
-    )
-
-    InlineLayerTapSection(
-        state = state,
-        defaultTapAction = state.preset.defaultTapAction,
-        onUseZones = onUseZonesForWholeWidget
     )
 
     var pathAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }
@@ -3347,7 +3309,6 @@ private fun GroupEditSection(
     layerKey: String,
     state: WidgetBuilderState,
     isParentScrolling: Boolean,
-    onUseZonesForWholeWidget: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
     val haptics = rememberAetherHaptics()
@@ -3474,12 +3435,6 @@ private fun GroupEditSection(
                 onBanner("Group ungrouped", AetherBannerTone.INFO)
             }
         }
-    )
-
-    InlineLayerTapSection(
-        state = state,
-        defaultTapAction = state.preset.defaultTapAction,
-        onUseZones = onUseZonesForWholeWidget
     )
 
     var groupAdvancedExpanded by remember(layerKey) { mutableStateOf(false) }

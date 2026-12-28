@@ -1611,6 +1611,7 @@ class RemoteViewsDispatcher(
                     flags
                 )
             }
+            WidgetTapOverride.CUSTOM_URI -> null
             WidgetTapOverride.REFRESH -> broadcastActionIntent(
                 WidgetActionReceiver.ACTION_REFRESH,
                 appWidgetId,
@@ -1657,14 +1658,17 @@ class RemoteViewsDispatcher(
 
             is OpenUriAction -> {
                 val specialMode = resolveLaunchModeForUri(action.uri)
-                if (specialMode != null) {
+                if (specialMode != null && action.fallbackUri.isNullOrBlank()) {
                     launchActivityIntent(specialMode, null, requestCode, flags)
+                } else if (specialMode != null) {
+                    launchActivityIntent(specialMode, null, requestCode, flags, action.fallbackUri)
                 } else {
                     launchActivityIntent(
                         WidgetLaunchActivity.MODE_URI,
                         action.uri,
                         requestCode,
-                        flags
+                        flags,
+                        action.fallbackUri
                     )
                 }
             }
@@ -1868,12 +1872,16 @@ class RemoteViewsDispatcher(
         mode: String,
         value: String?,
         requestCode: Int,
-        flags: Int
+        flags: Int,
+        fallbackUri: String? = null
     ): PendingIntent {
         val intent = Intent(appContext, WidgetLaunchActivity::class.java).apply {
             putExtra(WidgetLaunchActivity.EXTRA_MODE, mode)
             if (!value.isNullOrBlank()) {
                 putExtra(WidgetLaunchActivity.EXTRA_VALUE, value)
+            }
+            if (!fallbackUri.isNullOrBlank()) {
+                putExtra(WidgetLaunchActivity.EXTRA_FALLBACK_URI, fallbackUri)
             }
             addFlags(Intent.FLAG_ACTIVITY_NEW_TASK or Intent.FLAG_ACTIVITY_NO_ANIMATION)
         }
@@ -1935,16 +1943,7 @@ class RemoteViewsDispatcher(
         }
 
         internal fun resolveLaunchModeForUri(uri: String): String? =
-            when (uri.trim().lowercase(Locale.US)) {
-                "aether://clock" -> WidgetLaunchActivity.MODE_CLOCK
-                "aether://calendar" -> WidgetLaunchActivity.MODE_CALENDAR
-                "aether://aether" -> WidgetLaunchActivity.MODE_AETHER
-                "aether://media", "aether://music" -> WidgetLaunchActivity.MODE_MEDIA
-                "aether://wifi" -> WidgetLaunchActivity.MODE_WIFI_PANEL
-                "aether://bluetooth" -> WidgetLaunchActivity.MODE_BLUETOOTH_SETTINGS
-                "aether://data" -> WidgetLaunchActivity.MODE_DATA_PANEL
-                else -> null
-            }
+            AetherUriCatalog.resolveLegacyLaunchMode(uri)
 
         private val lastSignatures = ConcurrentHashMap<Int, String>()
         private val touchZonesBoundIds: MutableSet<Int> = ConcurrentHashMap.newKeySet()

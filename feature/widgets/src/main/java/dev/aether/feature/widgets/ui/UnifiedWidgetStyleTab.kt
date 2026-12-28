@@ -67,10 +67,8 @@ import dev.aether.feature.widgets.engine.WidgetStyleApplier
 import dev.aether.feature.widgets.model.WidgetFontPreset
 import dev.aether.feature.widgets.model.WidgetSlot
 import dev.aether.feature.widgets.model.WidgetSurfacePreset
-import dev.aether.feature.widgets.model.WidgetTapOverride
 import dev.aether.feature.widgets.model.WidgetTextCasePreset
 import dev.aether.feature.widgets.schema.GradientSpec
-import dev.aether.feature.widgets.schema.LaunchAppAction
 import dev.aether.feature.widgets.schema.WidgetCanvasPreset
 import dev.aether.feature.widgets.schema.WidgetPreset
 import java.util.Locale
@@ -135,12 +133,10 @@ internal fun UnifiedWidgetStyleTab(
     pinnedCount: Int,
     wallpaperPalette: WallpaperColorPalette,
     customGlobalFontName: String?,
-    customTapAppLabel: String?,
     isParentScrolling: Boolean,
     onSelectPinSlot: (WidgetSlot) -> Unit,
     onAutoMatch: () -> Unit,
     onPickGlobalFont: () -> Unit,
-    onOpenGlobalAppPicker: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
     val preset = state.preset
@@ -155,7 +151,6 @@ internal fun UnifiedWidgetStyleTab(
     val detectedTextHex = QuickStyleBaker.detectDominantTextColor(preset)
     val detectedFontPreset = QuickStyleBaker.detectGlobalFont(preset)
     val detectedTextOpacity = QuickStyleBaker.detectGlobalTextOpacity(preset)
-    val activeTapOverride = QuickStyleBaker.touchActionToTapOverride(preset.defaultTapAction)
     val currentClock12h = WidgetStyleApplier.parseClockFormat(preset.clockFormat)
 
     var showSurfaceHexInput by remember { mutableStateOf(false) }
@@ -563,8 +558,8 @@ internal fun UnifiedWidgetStyleTab(
             }
         }
 
-        // PIN & TAP CARD
-        StyleSectionCard(title = "PIN & TAP") {
+        // PIN SIZE CARD
+        StyleSectionCard(title = "PIN SIZE") {
             StudioLabeledSection(
                 label = "Pin Size",
                 trailing = if (pinnedCount > 0) "$pinnedCount pinned" else null
@@ -581,63 +576,6 @@ internal fun UnifiedWidgetStyleTab(
                             modifier = Modifier.weight(1f)
                         )
                     }
-                }
-            }
-
-            StudioLabeledSection(
-                label = "On Tap (Whole Widget)",
-                trailing = when (val act = preset.defaultTapAction) {
-                    is LaunchAppAction -> customTapAppLabel ?: act.packageName
-                    null -> "Per-layer zones"
-                    else -> null
-                }
-            ) {
-                val tapRows = listOf(
-                    listOf(
-                        WidgetTapOverride.PRESET to "Use Zones",
-                        WidgetTapOverride.CLOCK to "Clock",
-                        WidgetTapOverride.CALENDAR to "Calendar"
-                    ),
-                    listOf(
-                        WidgetTapOverride.MUSIC to "Music",
-                        WidgetTapOverride.REFRESH to "Refresh",
-                        WidgetTapOverride.OPEN_AETHER to "Aether"
-                    )
-                )
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    tapRows.forEach { rowItems ->
-                        Row(
-                            modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.spacedBy(6.dp)
-                        ) {
-                            rowItems.forEach { (opt, lbl) ->
-                                StudioChip(
-                                    label = lbl,
-                                    selected = activeTapOverride == opt,
-                                    onClick = {
-                                        val action = QuickStyleBaker.tapOverrideToTouchAction(opt)
-                                        state.replacePresetUndoable(
-                                            QuickStyleBaker.applyDefaultTapAction(state.preset, action)
-                                        )
-                                    },
-                                    modifier = Modifier.weight(1f)
-                                )
-                            }
-                        }
-                    }
-                    val isCustomApp = activeTapOverride == WidgetTapOverride.CUSTOM_APP
-                    val currentPkg = (preset.defaultTapAction as? LaunchAppAction)?.packageName
-                    val customChipLabel = if (isCustomApp) {
-                        "App · ${customTapAppLabel ?: currentPkg ?: "Selected"} (Change)"
-                    } else {
-                        "Choose App…"
-                    }
-                    StudioChip(
-                        label = customChipLabel,
-                        selected = isCustomApp,
-                        onClick = onOpenGlobalAppPicker,
-                        modifier = Modifier.fillMaxWidth()
-                    )
                 }
             }
         }
@@ -1240,10 +1178,12 @@ internal fun StudioLabeledSection(
         Row(
             modifier = Modifier.fillMaxWidth(),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             BasicText(
                 text = label,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
                 style = AetherTypography.Caption.copy(
                     color = AetherColors.LabelSecondary,
                     fontWeight = FontWeight.Medium
@@ -1252,9 +1192,13 @@ internal fun StudioLabeledSection(
             if (!trailing.isNullOrBlank()) {
                 BasicText(
                     text = trailing,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
                     style = AetherTypography.Caption.copy(
-                        color = AetherColors.LabelTertiary
-                    )
+                        color = AetherColors.LabelTertiary,
+                        textAlign = androidx.compose.ui.text.style.TextAlign.End
+                    ),
+                    modifier = Modifier.weight(1f)
                 )
             }
         }
