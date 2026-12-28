@@ -1060,7 +1060,7 @@ fun MtzStudioScreen(
                                 hasChanges = true
                                 imageVersionTick++
                                 haptics.confirm()
-                                onBanner("Folder BG removed — HyperOS native fallback", AetherBannerTone.INFO)
+                                onBanner("Folder BG removed — HyperOS system fallback", AetherBannerTone.INFO)
                             }
                         }
                     }
@@ -1681,7 +1681,7 @@ private fun MtzIconsTab(
                                     subtitle = when (workspace.folderBgMode) {
                                         FolderBgMode.ORIGINAL -> "900×900 PNG"
                                         FolderBgMode.TRANSPARENT -> "Transparent"
-                                        FolderBgMode.NATIVE -> "Native"
+                                        FolderBgMode.NATIVE -> "System"
                                     },
                                     bitmap = folderThumb,
                                     placeholderIcon = Icons.Rounded.Folder,
@@ -2388,7 +2388,7 @@ private fun MtzSpecialAssetSheet(
                         text = when (folderBgMode) {
                             FolderBgMode.ORIGINAL -> "Uses the folder PNG from this .mtz or your last custom replace."
                             FolderBgMode.TRANSPARENT -> "Writes a 900×900 invisible PNG to all 4 folder slots."
-                            FolderBgMode.NATIVE -> "Deletes folder PNGs so HyperOS uses its native system folder."
+                            FolderBgMode.NATIVE -> "Deletes folder PNGs so HyperOS uses its default system folder."
                         },
                         style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary),
                         modifier = Modifier.padding(horizontal = 4.dp)

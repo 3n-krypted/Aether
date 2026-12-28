@@ -94,7 +94,7 @@ data class AttachableWidgetOption(
 enum class FolderBgMode(val label: String) {
     ORIGINAL("Original"),
     TRANSPARENT("Transparent"),
-    NATIVE("Native")
+    NATIVE("System")
 }
 
 data class MtzStudioWorkspace(
