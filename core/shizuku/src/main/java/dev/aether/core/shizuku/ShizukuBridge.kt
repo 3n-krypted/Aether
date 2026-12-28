@@ -5,10 +5,13 @@ import android.content.Context
 import android.content.ServiceConnection
 import android.content.pm.PackageManager
 import android.os.IBinder
+import android.util.Log
 import android.widget.Toast
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -23,12 +26,25 @@ class ShizukuBridge(
 ) {
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private val bindLock = Any()
 
     private val _state = MutableStateFlow<ShizukuState>(ShizukuState.Unavailable)
     val state: StateFlow<ShizukuState> = _state.asStateFlow()
 
     @Volatile
     private var service: IPrivilegedService? = null
+
+    @Volatile
+    private var isBinding: Boolean = false
+
+    @Volatile
+    private var bindStartedAtMs: Long = 0L
+
+    @Volatile
+    private var attachRetryAttempt: Int = 0
+
+    @Volatile
+    private var attachRetryJob: Job? = null
 
     private val userServiceArgs: Shizuku.UserServiceArgs by lazy {
         Shizuku.UserServiceArgs(
@@ -42,6 +58,13 @@ class ShizukuBridge(
 
     private val serviceConnection = object : ServiceConnection {
         override fun onServiceConnected(name: ComponentName?, binder: IBinder?) {
+            synchronized(bindLock) {
+                isBinding = false
+                bindStartedAtMs = 0L
+                attachRetryAttempt = 0
+                attachRetryJob?.cancel()
+                attachRetryJob = null
+            }
             if (binder != null && binder.pingBinder()) {
                 val proxy = IPrivilegedService.Stub.asInterface(binder)
                 service = proxy
@@ -58,16 +81,22 @@ class ShizukuBridge(
 
         override fun onServiceDisconnected(name: ComponentName?) {
             service = null
-            refreshStatus()
+            synchronized(bindLock) {
+                isBinding = false
+                bindStartedAtMs = 0L
+            }
+            scheduleAttachRetry(delayMs = ATTACH_SETTLE_DELAY_MS)
         }
     }
 
     private val binderReceivedListener = Shizuku.OnBinderReceivedListener {
-        refreshStatus()
+        // Defer slightly so Shizuku's client attachApplication finishes before bindUserService.
+        scheduleAttachRetry(delayMs = ATTACH_SETTLE_DELAY_MS, resetAttempts = true)
     }
 
     private val binderDeadListener = Shizuku.OnBinderDeadListener {
         service = null
+        resetBindTracking()
         _state.value = ShizukuState.Unavailable
     }
 
@@ -75,7 +104,7 @@ class ShizukuBridge(
         Shizuku.OnRequestPermissionResultListener { requestCode, grantResult ->
             if (requestCode == REQUEST_CODE_SHIZUKU) {
                 if (grantResult == PackageManager.PERMISSION_GRANTED) {
-                    bindUserService()
+                    scheduleAttachRetry(delayMs = 150L, resetAttempts = true)
                 } else {
                     _state.value = ShizukuState.Unauthorized
                 }
@@ -88,13 +117,54 @@ class ShizukuBridge(
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
         }
-        refreshStatus()
+        // Only schedule a passive refresh if binder is already present; sticky listener also handles it.
+        if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+            scheduleAttachRetry(delayMs = ATTACH_SETTLE_DELAY_MS, resetAttempts = true)
+        }
+    }
+
+    private fun resetBindTracking() {
+        synchronized(bindLock) {
+            isBinding = false
+            bindStartedAtMs = 0L
+            attachRetryAttempt = 0
+            attachRetryJob?.cancel()
+            attachRetryJob = null
+        }
+    }
+
+    private fun scheduleAttachRetry(delayMs: Long, resetAttempts: Boolean = false) {
+        synchronized(bindLock) {
+            if (resetAttempts) {
+                attachRetryAttempt = 0
+            }
+            if (attachRetryJob?.isActive == true && !resetAttempts) {
+                return
+            }
+            attachRetryJob?.cancel()
+            attachRetryJob = scope.launch {
+                delay(delayMs)
+                refreshStatusInternal(showToastOnCheck = false, fromRetry = true)
+            }
+        }
+    }
+
+    private fun isTransientAttachError(error: Throwable): Boolean {
+        val msg = error.message.orEmpty()
+        return msg.contains("not an attached client", ignoreCase = true) ||
+            msg.contains("not attached", ignoreCase = true) ||
+            msg.contains("binder haven't been received", ignoreCase = true)
     }
 
     fun refreshStatus(showToastOnCheck: Boolean = false) {
+        refreshStatusInternal(showToastOnCheck = showToastOnCheck, fromRetry = false)
+    }
+
+    private fun refreshStatusInternal(showToastOnCheck: Boolean, fromRetry: Boolean) {
         val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         if (!binderAlive) {
             service = null
+            resetBindTracking()
             _state.value = ShizukuState.Unavailable
             if (showToastOnCheck) {
                 showToast("Shizuku is INACTIVE. Please start Shizuku app first.")
@@ -102,14 +172,30 @@ class ShizukuBridge(
             return
         }
 
-        val granted = runCatching {
-            Shizuku.checkSelfPermission() == PackageManager.PERMISSION_GRANTED
-        }.getOrDefault(false)
+        val permissionResult = runCatching { Shizuku.checkSelfPermission() }
+        val permission = permissionResult.getOrElse { err ->
+            Log.w(TAG, "Shizuku checkSelfPermission failed (${err.javaClass.simpleName}): ${err.message}")
+            if (attachRetryAttempt < ATTACH_RETRY_DELAYS_MS.size) {
+                val nextDelay = ATTACH_RETRY_DELAYS_MS[attachRetryAttempt]
+                attachRetryAttempt++
+                _state.value = ShizukuState.Connecting
+                scheduleAttachRetry(delayMs = nextDelay)
+            } else {
+                _state.value = ShizukuState.Unavailable
+                if (showToastOnCheck) {
+                    showToast("Shizuku is still starting. Please try again.")
+                }
+            }
+            return
+        }
 
-        if (!granted) {
+        if (permission != PackageManager.PERMISSION_GRANTED) {
             service = null
+            resetBindTracking()
             _state.value = ShizukuState.Unauthorized
-            requestPermission()
+            if (showToastOnCheck) {
+                requestPermission()
+            }
             return
         }
 
@@ -117,12 +203,13 @@ class ShizukuBridge(
         if (current != null && current.asBinder().pingBinder()) {
             val uid = runCatching { current.uid }.getOrDefault(-1)
             if (uid >= 0) {
+                resetBindTracking()
                 _state.value = ShizukuState.Connected(uid)
                 if (showToastOnCheck) showToast("Shizuku Connected (UID $uid)")
                 return
             }
         }
-        bindUserService()
+        bindUserService(fromRetry = fromRetry)
     }
 
     fun requestPermission() {
@@ -140,8 +227,14 @@ class ShizukuBridge(
                 Shizuku.requestPermission(REQUEST_CODE_SHIZUKU)
                 showToast("Requesting Shizuku permission... Check Shizuku Manager app if prompt does not appear.")
             }
-        }.onFailure {
-            showToast("Failed to request permission: ${it.message}")
+        }.onFailure { err ->
+            Log.w(TAG, "requestPermission failed: ${err.message}")
+            if (isTransientAttachError(err)) {
+                showToast("Shizuku is still attaching. Please try again in a moment.")
+                scheduleAttachRetry(delayMs = ATTACH_SETTLE_DELAY_MS)
+            } else {
+                showToast("Failed to request permission: ${err.message}")
+            }
         }
     }
 
@@ -152,20 +245,45 @@ class ShizukuBridge(
     }
 
     fun bindUserService() {
+        bindUserService(fromRetry = false)
+    }
+
+    private fun bindUserService(fromRetry: Boolean) {
         val binderAlive = runCatching { Shizuku.pingBinder() }.getOrDefault(false)
         if (!binderAlive) {
+            resetBindTracking()
             _state.value = ShizukuState.Unavailable
             return
+        }
+        val now = System.currentTimeMillis()
+        synchronized(bindLock) {
+            if (isBinding && (now - bindStartedAtMs) < BIND_STALE_TIMEOUT_MS && !fromRetry) {
+                return
+            }
+            isBinding = true
+            bindStartedAtMs = now
         }
         _state.value = ShizukuState.Connecting
         runCatching {
             Shizuku.bindUserService(userServiceArgs, serviceConnection)
-        }.onFailure {
-            _state.value = ShizukuState.Unavailable
+        }.onFailure { err ->
+            Log.w(TAG, "bindUserService failed (${err.javaClass.simpleName}): ${err.message}")
+            synchronized(bindLock) {
+                isBinding = false
+                bindStartedAtMs = 0L
+            }
+            if (attachRetryAttempt < ATTACH_RETRY_DELAYS_MS.size) {
+                val nextDelay = ATTACH_RETRY_DELAYS_MS[attachRetryAttempt]
+                attachRetryAttempt++
+                scheduleAttachRetry(delayMs = nextDelay)
+            } else {
+                _state.value = ShizukuState.Unavailable
+            }
         }
     }
 
     fun unbind() {
+        resetBindTracking()
         runCatching {
             Shizuku.unbindUserService(userServiceArgs, serviceConnection, true)
         }
@@ -225,6 +343,10 @@ class ShizukuBridge(
     }
 
     companion object {
+        private const val TAG = "ShizukuBridge"
         private const val REQUEST_CODE_SHIZUKU = 1001
+        private const val ATTACH_SETTLE_DELAY_MS = 250L
+        private const val BIND_STALE_TIMEOUT_MS = 5_000L
+        private val ATTACH_RETRY_DELAYS_MS = longArrayOf(250L, 600L, 1200L)
     }
 }

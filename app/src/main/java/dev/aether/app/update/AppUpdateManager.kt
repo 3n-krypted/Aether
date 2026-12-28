@@ -12,6 +12,8 @@ import android.content.pm.SigningInfo
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import android.util.Log
+import android.widget.Toast
 import androidx.core.app.NotificationCompat
 import androidx.core.app.NotificationManagerCompat
 import androidx.core.content.ContextCompat
@@ -450,12 +452,15 @@ class AppUpdateManager(
         }
 
         // 1. Try silent install via Shizuku when connected
+        var shizukuFailureReason: String? = null
         if (shizuku.state.value is ShizukuState.Connected) {
             _state.value = UpdateUiState.Installing(release = release, viaShizuku = true)
-            val shizukuInstalled = tryInstallViaShizuku(apkFile)
-            if (shizukuInstalled) {
+            val shizukuResult = tryInstallViaShizuku(apkFile)
+            if (shizukuResult.ok) {
                 return@withContext
             }
+            shizukuFailureReason = shizukuResult.reason ?: "unknown error"
+            Log.w(TAG, "Shizuku silent install failed; falling back to Android installer: $shizukuFailureReason")
         }
 
         // 2. Clean fallback to standard Android PackageInstaller / FileProvider
@@ -466,13 +471,28 @@ class AppUpdateManager(
                 Uri.parse("package:${appContext.packageName}")
             ).addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
             runCatching { appContext.startActivity(settingsIntent) }
+            val permissionMessage = if (shizukuFailureReason != null) {
+                "Shizuku install failed ($shizukuFailureReason). Allow \"Install unknown apps\" for Aether, then tap Install Update."
+            } else {
+                "Allow \"Install unknown apps\" for Aether, then tap Install Update."
+            }
             _state.value = UpdateUiState.Available(
                 release = release,
-                errorMessage = "Allow \"Install unknown apps\" for Aether, then tap Install Update.",
+                errorMessage = permissionMessage,
                 needsUnknownSourcesPermission = true,
                 cachedApkPath = apkFile.absolutePath
             )
             return@withContext
+        }
+
+        if (shizukuFailureReason != null) {
+            withContext(Dispatchers.Main) {
+                Toast.makeText(
+                    appContext,
+                    "Shizuku install failed ($shizukuFailureReason). Using Android installer…",
+                    Toast.LENGTH_LONG
+                ).show()
+            }
         }
 
         val launched = runCatching {
@@ -578,7 +598,12 @@ class AppUpdateManager(
         }.toSet()
     }
 
-    private suspend fun tryInstallViaShizuku(apkFile: File): Boolean = withContext(Dispatchers.IO) {
+    private data class ShizukuInstallResult(
+        val ok: Boolean,
+        val reason: String? = null
+    )
+
+    private suspend fun tryInstallViaShizuku(apkFile: File): ShizukuInstallResult = withContext(Dispatchers.IO) {
         val stagedFile = File(shizukuStageDir, apkFile.name)
         val tmpPath = "/data/local/tmp/aether_ota_update.apk"
         val sizeBytes = apkFile.length()
@@ -627,10 +652,18 @@ class AppUpdateManager(
             if (ok) {
                 runCatching { apkFile.delete() }
                 verifiedApkFile = null
+                ShizukuInstallResult(ok = true)
+            } else {
+                ShizukuInstallResult(
+                    ok = false,
+                    reason = summarizeShizukuInstallError(result.exitCode, output)
+                )
             }
-            ok
-        } catch (_: Throwable) {
-            false
+        } catch (t: Throwable) {
+            ShizukuInstallResult(
+                ok = false,
+                reason = summarizeShizukuInstallError(exitCode = -1, rawOutput = t.message.orEmpty())
+            )
         } finally {
             runCatching { stagedFile.delete() }
         }
@@ -889,6 +922,7 @@ class AppUpdateManager(
         "'" + value.replace("'", "'\\''") + "'"
 
     companion object {
+        private const val TAG = "AetherOTA"
         const val GITHUB_OWNER = "3n-krypted"
         const val GITHUB_REPO = "Aether"
         const val EXTRA_OPEN_UPDATE_SHEET = "dev.aether.extra.OPEN_UPDATE_SHEET"
@@ -967,6 +1001,24 @@ class AppUpdateManager(
 
         internal fun isUpdateVersionNewer(remoteTag: String, currentVersion: String): Boolean =
             SemanticVersion.isNewer(remoteTag, currentVersion)
+
+        internal fun summarizeShizukuInstallError(exitCode: Int, rawOutput: String): String {
+            val cleaned = rawOutput.lineSequence()
+                .map { it.trim() }
+                .filter { it.isNotEmpty() }
+                .toList()
+            val pmFailure = cleaned.firstOrNull {
+                it.contains("Failure [", ignoreCase = true) ||
+                    it.contains("INSTALL_FAILED_", ignoreCase = true) ||
+                    it.contains("INSTALL_PARSE_FAILED_", ignoreCase = true)
+            }
+            val chosen = pmFailure
+                ?: cleaned.firstOrNull { it.contains("not an attached client", ignoreCase = true) }
+                ?: cleaned.firstOrNull { it.contains("service not connected", ignoreCase = true) }
+                ?: cleaned.firstOrNull()
+                ?: "exit code $exitCode"
+            return if (chosen.length > 120) chosen.take(117) + "…" else chosen
+        }
 
         private fun parseStrictHttpsUri(rawUrl: String): URI? {
             val trimmed = rawUrl.trim()

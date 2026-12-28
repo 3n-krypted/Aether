@@ -212,4 +212,26 @@ class AppUpdateManagerValidationTest {
         assertTrue(AppUpdateManager.isUpdateVersionNewer("v1.0.19", "1.0.18"))
         assertFalse(AppUpdateManager.isUpdateVersionNewer("v1.0.18", "1.0.18"))
     }
+
+    @Test
+    fun summarizeShizukuInstallErrorExtractsConciseReason() {
+        assertEquals(
+            "Failure [INSTALL_FAILED_VERSION_DOWNGRADE]",
+            AppUpdateManager.summarizeShizukuInstallError(
+                exitCode = 1,
+                rawOutput = "Performing Streamed Install\nFailure [INSTALL_FAILED_VERSION_DOWNGRADE]"
+            )
+        )
+        assertEquals(
+            "Caller (uid 10671, pid 14877) is not an attached client",
+            AppUpdateManager.summarizeShizukuInstallError(
+                exitCode = -1,
+                rawOutput = "warning\nCaller (uid 10671, pid 14877) is not an attached client"
+            )
+        )
+        assertEquals(
+            "exit code 255",
+            AppUpdateManager.summarizeShizukuInstallError(exitCode = 255, rawOutput = "   \n ")
+        )
+    }
 }
