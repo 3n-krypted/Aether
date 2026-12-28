@@ -20,15 +20,14 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.grid.GridCells
-import androidx.compose.foundation.lazy.grid.GridItemSpan
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.outlined.Wallpaper
 import androidx.compose.material.icons.rounded.Settings
-import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -49,7 +48,6 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
-import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -181,7 +179,14 @@ fun WallpapersScreen(
         }
     }
 
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+        canScroll = { items.isNotEmpty() }
+    )
+    LaunchedEffect(items.isEmpty()) {
+        if (items.isEmpty()) {
+            scrollBehavior.state.heightOffset = 0f
+        }
+    }
     val gridState = rememberLazyGridState()
     val windowMargin = LocalAetherWindowMargin.current
 
@@ -217,38 +222,37 @@ fun WallpapersScreen(
                 }
             }
         ) { innerPadding ->
-            LazyVerticalGrid(
-                state = gridState,
-                columns = GridCells.Adaptive(minSize = 156.dp),
-                modifier = Modifier
-                    .fillMaxSize()
-                    .padding(top = innerPadding.calculateTopPadding()),
-                contentPadding = PaddingValues(
-                    start = windowMargin,
-                    end = windowMargin,
-                    top = 8.dp,
-                    bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
-                ),
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp)
-            ) {
-                if (items.isEmpty()) {
-                    item(key = "empty", span = { GridItemSpan(maxLineSpan) }) {
-                        val emptyHeight = (LocalConfiguration.current.screenHeightDp * 0.62f).dp
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .height(emptyHeight)
-                        ) {
-                            QuietEmptyState(
-                                icon = Icons.Rounded.Wallpaper,
-                                title = "No wallpapers",
-                                subtitle = "Import photos or videos to set as a live wallpaper.",
-                                onAction = launchImport
-                            )
-                        }
-                    }
-                } else {
+            if (items.isEmpty()) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(
+                            top = innerPadding.calculateTopPadding(),
+                            bottom = bottomContentPadding
+                        )
+                ) {
+                    QuietEmptyState(
+                        icon = Icons.Outlined.Wallpaper,
+                        title = "No wallpapers",
+                        subtitle = "Tap + to import photos or videos"
+                    )
+                }
+            } else {
+                LazyVerticalGrid(
+                    state = gridState,
+                    columns = GridCells.Adaptive(minSize = 156.dp),
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .padding(top = innerPadding.calculateTopPadding()),
+                    contentPadding = PaddingValues(
+                        start = windowMargin,
+                        end = windowMargin,
+                        top = 8.dp,
+                        bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
+                    ),
+                    horizontalArrangement = Arrangement.spacedBy(12.dp),
+                    verticalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
                     items(
                         items = items,
                         key = { it.id }

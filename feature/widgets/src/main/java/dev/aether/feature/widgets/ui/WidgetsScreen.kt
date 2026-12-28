@@ -56,7 +56,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.text.KeyboardActions
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.GridView
+import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.Settings
@@ -476,9 +476,55 @@ fun WidgetsScreen(
         }
     }
 
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+        canScroll = { bundles.isNotEmpty() }
+    )
+    LaunchedEffect(bundles.isEmpty()) {
+        if (bundles.isEmpty()) {
+            scrollBehavior.state.heightOffset = 0f
+        }
+    }
     val listState = rememberLazyListState()
     val windowMargin = LocalAetherWindowMargin.current
+    val renderReplaceBanner: @Composable () -> Unit = {
+        if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = MaterialTheme.colorScheme.primaryContainer
+            ) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(horizontal = 16.dp, vertical = 12.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(12.dp)
+                ) {
+                    Column(
+                        modifier = Modifier.weight(1f),
+                        verticalArrangement = Arrangement.spacedBy(2.dp)
+                    ) {
+                        Text(
+                            text = "Choose ${replaceSlot.label} widget",
+                            style = MaterialTheme.typography.titleSmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer
+                        )
+                        Text(
+                            text = "Tap any widget below to place it on your home screen",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
+                        )
+                    }
+                    AetherButton(
+                        label = "Cancel",
+                        style = AetherButtonStyle.OUTLINED,
+                        compact = true,
+                        onClick = onClearReplaceTarget
+                    )
+                }
+            }
+        }
+    }
 
     Box(modifier = Modifier.fillMaxSize()) {
         Scaffold(
@@ -517,122 +563,102 @@ fun WidgetsScreen(
                 }
             }
         ) { innerPadding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding()),
-            contentPadding = PaddingValues(
-                start = windowMargin,
-                end = windowMargin,
-                top = 8.dp,
-                bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(16.dp)
-        ) {
-            if (!mediaAccessEnabled && (hasMusicWidgets || hasNotifWidgets) && !selectionMode) {
-                item(key = "media_access_banner") {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .tactileClick { showNotificationAccessSheet = true },
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = if (hasNotifWidgets) "Notification access needed" else "Now Playing access needed",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Text(
-                                    text = if (hasNotifWidgets) {
-                                        "Enable Notification Access for live media & notification tokens"
-                                    } else {
-                                        "Enable Notification Access for live songs & controls"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
-                                )
-                            }
-                            AetherButton(
-                                label = "Enable",
-                                style = AetherButtonStyle.FILLED,
-                                compact = true,
-                                onClick = { showNotificationAccessSheet = true }
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
-                item(key = "replace_widget_banner") {
-                    Surface(
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.primaryContainer
-                    ) {
-                        Row(
-                            modifier = Modifier
-                                .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 12.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
-                        ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
-                            ) {
-                                Text(
-                                    text = "Choose ${replaceSlot.label} widget",
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer
-                                )
-                                Text(
-                                    text = "Tap any widget below to place it on your home screen",
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onPrimaryContainer.copy(alpha = 0.85f)
-                                )
-                            }
-                            AetherButton(
-                                label = "Cancel",
-                                style = AetherButtonStyle.OUTLINED,
-                                compact = true,
-                                onClick = onClearReplaceTarget
-                            )
-                        }
-                    }
-                }
-            }
-
-            if (bundles.isEmpty()) {
-                item(key = "empty") {
+        if (bundles.isEmpty()) {
+            Column(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        top = innerPadding.calculateTopPadding(),
+                        bottom = bottomContentPadding
+                    )
+            ) {
+                if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
                     Box(
                         modifier = Modifier
-                            .fillParentMaxHeight(0.64f)
-                            .fillParentMaxWidth()
+                            .fillMaxWidth()
+                            .padding(horizontal = windowMargin, vertical = 8.dp)
                     ) {
-                        QuietEmptyState(
-                            icon = Icons.Rounded.GridView,
-                            title = "No widgets",
-                            subtitle = "Create a custom widget or import .aether, .json, or .zip packs.",
-                            onAction = { showAddActionSheet = true }
-                        )
+                        renderReplaceBanner()
                     }
                 }
-            } else {
+                Box(
+                    modifier = Modifier
+                        .weight(1f)
+                        .fillMaxWidth()
+                ) {
+                    QuietEmptyState(
+                        icon = Icons.Outlined.GridView,
+                        title = "No widgets",
+                        subtitle = "Tap + to create or import a widget"
+                    )
+                }
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = innerPadding.calculateTopPadding()),
+                contentPadding = PaddingValues(
+                    start = windowMargin,
+                    end = windowMargin,
+                    top = 8.dp,
+                    bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(16.dp)
+            ) {
+                if (!mediaAccessEnabled && (hasMusicWidgets || hasNotifWidgets) && !selectionMode) {
+                    item(key = "media_access_banner") {
+                        Surface(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clip(RoundedCornerShape(20.dp))
+                                .tactileClick { showNotificationAccessSheet = true },
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
+                        ) {
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (hasNotifWidgets) "Notification access needed" else "Now Playing access needed",
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = if (hasNotifWidgets) {
+                                            "Enable Notification Access for live media & notification tokens"
+                                        } else {
+                                            "Enable Notification Access for live songs & controls"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                                AetherButton(
+                                    label = "Enable",
+                                    style = AetherButtonStyle.FILLED,
+                                    compact = true,
+                                    onClick = { showNotificationAccessSheet = true }
+                                )
+                            }
+                        }
+                    }
+                }
+
+                if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
+                    item(key = "replace_widget_banner") {
+                        renderReplaceBanner()
+                    }
+                }
                 val renderWidgetCard: @Composable (WidgetBundleRecord, Modifier) -> Unit = { bundle, itemModifier ->
                     val pinnedCount = config.instanceBindings.values.count { it == bundle.id }
                     val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()

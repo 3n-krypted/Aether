@@ -44,7 +44,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.text.BasicText
 import androidx.compose.material.icons.Icons
-import androidx.compose.material.icons.rounded.Layers
+import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.ExperimentalMaterial3Api
@@ -333,7 +333,14 @@ fun ThemesScreen(
         Unit
     }
 
-    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior()
+    val scrollBehavior = TopAppBarDefaults.exitUntilCollapsedScrollBehavior(
+        canScroll = { themes.isNotEmpty() }
+    )
+    LaunchedEffect(themes.isEmpty()) {
+        if (themes.isEmpty()) {
+            scrollBehavior.state.heightOffset = 0f
+        }
+    }
     val listState = rememberLazyListState()
     val windowMargin = LocalAetherWindowMargin.current
 
@@ -389,93 +396,92 @@ fun ThemesScreen(
                 }
             }
         ) { innerPadding ->
-        LazyColumn(
-            state = listState,
-            modifier = Modifier
-                .fillMaxSize()
-                .padding(top = innerPadding.calculateTopPadding()),
-            contentPadding = PaddingValues(
-                start = windowMargin,
-                end = windowMargin,
-                top = 8.dp,
-                bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
-            ),
-            verticalArrangement = Arrangement.spacedBy(12.dp)
-        ) {
-            if (!guardState.isActive && themes.isNotEmpty() && !selectionMode) {
-                item(key = "theme_guard_banner") {
-                    Surface(
-                        modifier = Modifier
-                            .fillMaxWidth()
-                            .clip(RoundedCornerShape(20.dp))
-                            .tactileClick(enabled = !isGuardToggling) {
-                                handleToggleGuard(true)
-                            },
-                        shape = RoundedCornerShape(20.dp),
-                        color = MaterialTheme.colorScheme.secondaryContainer
-                    ) {
-                        Row(
+        if (themes.isEmpty()) {
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(
+                        top = innerPadding.calculateTopPadding(),
+                        bottom = bottomContentPadding
+                    )
+            ) {
+                QuietEmptyState(
+                    icon = Icons.Outlined.Layers,
+                    title = "No themes",
+                    subtitle = "Tap + to import or create a theme"
+                )
+            }
+        } else {
+            LazyColumn(
+                state = listState,
+                modifier = Modifier
+                    .fillMaxSize()
+                    .padding(top = innerPadding.calculateTopPadding()),
+                contentPadding = PaddingValues(
+                    start = windowMargin,
+                    end = windowMargin,
+                    top = 8.dp,
+                    bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
+                ),
+                verticalArrangement = Arrangement.spacedBy(12.dp)
+            ) {
+                if (!guardState.isActive && !selectionMode) {
+                    item(key = "theme_guard_banner") {
+                        Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
-                                .padding(horizontal = 16.dp, vertical = 14.dp),
-                            verticalAlignment = Alignment.CenterVertically,
-                            horizontalArrangement = Arrangement.spacedBy(12.dp)
+                                .clip(RoundedCornerShape(20.dp))
+                                .tactileClick(enabled = !isGuardToggling) {
+                                    handleToggleGuard(true)
+                                },
+                            shape = RoundedCornerShape(20.dp),
+                            color = MaterialTheme.colorScheme.secondaryContainer
                         ) {
-                            Column(
-                                modifier = Modifier.weight(1f),
-                                verticalArrangement = Arrangement.spacedBy(2.dp)
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .padding(horizontal = 16.dp, vertical = 14.dp),
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
                             ) {
-                                Text(
-                                    text = if (guardState.isPausedBySystem) {
-                                        "Theme Guard paused by OS"
-                                    } else {
-                                        "Theme Guard inactive"
+                                Column(
+                                    modifier = Modifier.weight(1f),
+                                    verticalArrangement = Arrangement.spacedBy(2.dp)
+                                ) {
+                                    Text(
+                                        text = if (guardState.isPausedBySystem) {
+                                            "Theme Guard paused by OS"
+                                        } else {
+                                            "Theme Guard inactive"
+                                        },
+                                        style = MaterialTheme.typography.titleSmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer
+                                    )
+                                    Text(
+                                        text = if (guardState.isPausedBySystem) {
+                                            "Tap to restart Guard & keep Battery set to No restrictions"
+                                        } else {
+                                            "Start silent background Guard (no Accessibility needed)"
+                                        },
+                                        style = MaterialTheme.typography.bodySmall,
+                                        color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    )
+                                }
+                                AetherButton(
+                                    label = when {
+                                        isGuardToggling -> "Enabling…"
+                                        guardState.isPausedBySystem -> "Fix"
+                                        else -> "Enable"
                                     },
-                                    style = MaterialTheme.typography.titleSmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer
-                                )
-                                Text(
-                                    text = if (guardState.isPausedBySystem) {
-                                        "Tap to restart Guard & keep Battery set to No restrictions"
-                                    } else {
-                                        "Start silent background Guard (no Accessibility needed)"
-                                    },
-                                    style = MaterialTheme.typography.bodySmall,
-                                    color = MaterialTheme.colorScheme.onSecondaryContainer.copy(alpha = 0.85f)
+                                    style = AetherButtonStyle.FILLED,
+                                    compact = true,
+                                    enabled = !isGuardToggling,
+                                    onClick = { handleToggleGuard(true) }
                                 )
                             }
-                            AetherButton(
-                                label = when {
-                                    isGuardToggling -> "Enabling…"
-                                    guardState.isPausedBySystem -> "Fix"
-                                    else -> "Enable"
-                                },
-                                style = AetherButtonStyle.FILLED,
-                                compact = true,
-                                enabled = !isGuardToggling,
-                                onClick = { handleToggleGuard(true) }
-                            )
                         }
                     }
                 }
-            }
-
-            if (themes.isEmpty()) {
-                item(key = "empty") {
-                    Box(
-                        modifier = Modifier
-                            .fillParentMaxHeight(0.64f)
-                            .fillParentMaxWidth()
-                    ) {
-                        QuietEmptyState(
-                            icon = Icons.Rounded.Layers,
-                            title = "No themes",
-                            subtitle = "Import .mtz themes or build a custom icon pack in MTZ Studio.",
-                            onAction = { showAddThemeSheet = true }
-                        )
-                    }
-                }
-            } else {
                 items(
                     items = themes,
                     key = { it.id }
