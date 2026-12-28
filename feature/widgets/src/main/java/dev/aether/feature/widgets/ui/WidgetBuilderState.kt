@@ -2665,10 +2665,21 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                                 y = roundHalf(r - minLen),
                                 width = roundHalf(max(1.5f, handW * 0.8f)),
                                 height = minLen,
-                                fillColor = "#FF5AC8FA",
+                                fillColor = "#FFFFFFFF",
                                 rotation = "{{minute_angle}}",
                                 pivotX = 0.5f,
                                 pivotY = 1f
+                            ),
+                            ShapeLayer(
+                                shape = "pill",
+                                x = roundHalf(r - max(1.2f, handW * 0.35f) * 0.5f),
+                                y = roundHalf(r - s * 0.46f * 0.8f),
+                                width = roundHalf(max(1.2f, handW * 0.35f)),
+                                height = roundHalf(s * 0.46f),
+                                fillColor = "#FFEF5350",
+                                rotation = "{{second_angle}}",
+                                pivotX = 0.5f,
+                                pivotY = 0.8f
                             ),
                             ShapeLayer(
                                 shape = "circle",
@@ -2676,7 +2687,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                                 y = roundHalf(r - 4f),
                                 width = 8f,
                                 height = 8f,
-                                fillColor = "#FFFFFFFF"
+                                fillColor = "#FFEF5350"
                             )
                         )
                     )
@@ -2701,6 +2712,24 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                                 strokeColor = "#2EFFFFFF",
                                 strokeWidth = 1f
                             ),
+                            ShapeLayer(
+                                shape = "circle",
+                                x = 8f,
+                                y = 8f,
+                                width = 42f,
+                                height = 42f,
+                                fillColor = "#FF26262C"
+                            ),
+                            PathLayer(
+                                x = 19f,
+                                y = 19f,
+                                width = 20f,
+                                height = 20f,
+                                viewportWidth = 24f,
+                                viewportHeight = 24f,
+                                pathData = "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z",
+                                fillColor = "#88E1E0DC"
+                            ),
                             ImageLayer(
                                 x = 8f,
                                 y = 8f,
@@ -2713,38 +2742,58 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                             TextLayer(
                                 x = 60f,
                                 y = 11f,
-                                width = roundHalf((w - 102f).coerceAtLeast(40f)),
+                                width = roundHalf((w - 106f).coerceAtLeast(40f)),
                                 height = 20f,
                                 text = "{{media_title}}",
                                 fontSize = 13f,
                                 fontWeight = "semibold",
                                 color = "#FFFFFFFF",
                                 align = "left",
-                                verticalAlign = "center"
+                                verticalAlign = "center",
+                                maxLines = 1
                             ),
                             TextLayer(
                                 x = 60f,
                                 y = 30f,
-                                width = roundHalf((w - 102f).coerceAtLeast(40f)),
+                                width = roundHalf((w - 106f).coerceAtLeast(40f)),
                                 height = 18f,
                                 text = "{{media_artist}}",
                                 fontSize = 11f,
                                 fontWeight = "normal",
                                 color = "#AAE1E0DC",
                                 align = "left",
-                                verticalAlign = "center"
+                                verticalAlign = "center",
+                                maxLines = 1
                             ),
-                            TextLayer(
-                                x = roundHalf(w - 40f),
-                                y = 15f,
-                                width = 28f,
-                                height = 28f,
-                                text = "{{media_play_icon}}",
-                                fontSize = 14f,
-                                fontWeight = "bold",
-                                color = "#FFFFFFFF",
-                                align = "center",
-                                verticalAlign = "center"
+                            ShapeLayer(
+                                shape = "circle",
+                                x = roundHalf(w - 42f),
+                                y = 13f,
+                                width = 32f,
+                                height = 32f,
+                                fillColor = "#FFFFFFFF"
+                            ),
+                            PathLayer(
+                                x = roundHalf(w - 34f),
+                                y = 21f,
+                                width = 16f,
+                                height = 16f,
+                                viewportWidth = 24f,
+                                viewportHeight = 24f,
+                                pathData = "M8 5v14l11-7z",
+                                fillColor = "#FF161618",
+                                visibleWhen = "\$if(mi(state)=PLAYING, 0, 1)\$"
+                            ),
+                            PathLayer(
+                                x = roundHalf(w - 34f),
+                                y = 21f,
+                                width = 16f,
+                                height = 16f,
+                                viewportWidth = 24f,
+                                viewportHeight = 24f,
+                                pathData = "M6 19h4V5H6v14zm8-14v14h4V5h-4z",
+                                fillColor = "#FF161618",
+                                visibleWhen = "\$if(mi(state)=PLAYING, 1, 0)\$"
                             )
                         )
                     )

@@ -1,6 +1,9 @@
 <?xml version="1.0" encoding="utf-8"?>
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_SPECIAL_USE" />
+
     <queries>
         <intent>
             <action android:name="android.intent.action.MAIN" />
@@ -150,6 +153,16 @@
             <intent-filter>
                 <action android:name="android.service.notification.NotificationListenerService" />
             </intent-filter>
+        </service>
+
+        <service
+            android:name="dev.aether.feature.widgets.provider.WidgetLiveService"
+            android:exported="false"
+            android:foregroundServiceType="specialUse"
+            android:label="@string/aether_widget_live_label">
+            <property
+                android:name="android.app.PROPERTY_SPECIAL_USE_FGS_SUBTYPE"
+                android:value="Keeps opt-in real-time home-screen widget updates (1-second clock hands, media progress, and live system vitals) active while the screen is on." />
         </service>
     </application>
 </manifest>

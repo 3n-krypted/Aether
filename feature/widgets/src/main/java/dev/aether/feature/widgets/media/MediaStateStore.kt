@@ -22,8 +22,17 @@ import java.io.File
 import java.io.FileOutputStream
 import java.net.HttpURLConnection
 import java.net.URL
+import java.util.concurrent.atomic.AtomicLong
 import kotlin.math.max
 import kotlin.math.roundToInt
+
+data class NotificationMediaFallback(
+    val packageName: String = "",
+    val title: String = "",
+    val artist: String = "",
+    val album: String = "",
+    val updatedAtMs: Long = 0L
+)
 
 data class MediaPlaybackSnapshot(
     val title: String = "",
@@ -86,6 +95,14 @@ object MediaStateStore {
     private var lastNotificationArtPkg: String = ""
 
     @Volatile
+    private var notificationMediaFallback: NotificationMediaFallback? = null
+
+    @Volatile
+    private var lastValidTrackAtMs: Long = 0L
+
+    private val artFileSeq = AtomicLong(1L)
+
+    @Volatile
     private var optimisticPlaying: Boolean? = null
 
     @Volatile
@@ -140,14 +157,55 @@ object MediaStateStore {
         runCatching { appContext.startActivity(intent) }
     }
 
+    fun updateNotificationMediaMeta(
+        packageName: String,
+        title: String,
+        artist: String,
+        album: String
+    ) {
+        val cleanTitle = title.trim()
+        val cleanArtist = artist.trim()
+        val cleanAlbum = album.trim()
+        if (cleanTitle.isEmpty() && cleanArtist.isEmpty() && cleanAlbum.isEmpty()) return
+        notificationMediaFallback = NotificationMediaFallback(
+            packageName = packageName,
+            title = cleanTitle,
+            artist = cleanArtist,
+            album = cleanAlbum,
+            updatedAtMs = SystemClock.elapsedRealtime()
+        )
+    }
+
+    fun clearNotificationMediaMeta(packageName: String) {
+        if (notificationMediaFallback?.packageName == packageName) {
+            notificationMediaFallback = null
+        }
+        if (lastNotificationArtPkg == packageName) {
+            lastNotificationArtPath = null
+            lastNotificationArtPkg = ""
+        }
+    }
+
     fun updateNotificationArt(context: Context, packageName: String, bitmap: Bitmap?) {
         if (bitmap == null || bitmap.isRecycled) return
         val appContext = context.applicationContext
-        val artFile = File(AppDirectories(appContext).widgetRenders, "media_art_notif.png")
+        val dir = AppDirectories(appContext).widgetRenders
+        val artFile = File(dir, "media_art_notif_${artFileSeq.incrementAndGet()}.png")
         val saved = saveBitmapToFile(bitmap, artFile)
         if (saved != null) {
+            pruneOldArtFiles(dir, "media_art_notif_", keepCount = 2)
             lastNotificationArtPath = saved
             lastNotificationArtPkg = packageName
+        }
+    }
+
+    private fun pruneOldArtFiles(dir: File, prefix: String, keepCount: Int) {
+        runCatching {
+            dir.listFiles { f -> f.name.startsWith(prefix) && f.name.endsWith(".png") }
+                .orEmpty()
+                .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
+                .drop(keepCount)
+                .forEach { it.delete() }
         }
     }
 
@@ -181,16 +239,36 @@ object MediaStateStore {
 
         val audioManager = appContext.getSystemService(Context.AUDIO_SERVICE) as? AudioManager
         val audioActive = runCatching { audioManager?.isMusicActive == true }.getOrDefault(false)
+        val fallback = notificationMediaFallback
         val current = cached
-        val base = if (current.title.isNotBlank() || current.hasSession) {
-            current.copy(isPlaying = audioActive)
-        } else {
-            MediaPlaybackSnapshot(
-                title = if (audioActive) "Playing" else "",
-                artist = if (audioActive) "Audio Active" else "",
-                isPlaying = audioActive,
-                hasSession = false
-            )
+        val base = when {
+            fallback != null && fallback.title.isNotBlank() && audioActive -> {
+                val notifArt = lastNotificationArtPath?.takeIf {
+                    lastNotificationArtPkg == fallback.packageName && File(it).exists()
+                } ?: current.albumArtPath?.takeIf { current.packageName == fallback.packageName && File(it).exists() }
+                MediaPlaybackSnapshot(
+                    title = fallback.title,
+                    artist = fallback.artist,
+                    album = fallback.album,
+                    isPlaying = true,
+                    hasSession = true,
+                    positionMs = current.positionMs,
+                    durationMs = current.durationMs,
+                    packageName = fallback.packageName,
+                    albumArtPath = notifArt
+                )
+            }
+            current.title.isNotBlank() || current.hasSession -> {
+                current.copy(isPlaying = audioActive)
+            }
+            else -> {
+                MediaPlaybackSnapshot(
+                    title = if (audioActive) "Playing" else "",
+                    artist = if (audioActive) "Audio Active" else "",
+                    isPlaying = audioActive,
+                    hasSession = false
+                )
+            }
         }
         return applyOptimisticOverride(base)
     }
@@ -368,27 +446,46 @@ object MediaStateStore {
     private fun extractSnapshot(context: Context, controller: MediaController): MediaPlaybackSnapshot {
         val metadata = controller.metadata
         val state = controller.playbackState
+        val pkg = controller.packageName.orEmpty()
+        val fallback = notificationMediaFallback?.takeIf {
+            pkg.isBlank() || it.packageName == pkg
+        }
+        val prev = cached
+        val preserveTransientPrev = metadata == null &&
+            prev.packageName == pkg &&
+            prev.title.isNotBlank() &&
+            (SystemClock.elapsedRealtime() - lastValidTrackAtMs) < 3_000L
 
         val title = metadata?.getString(MediaMetadata.METADATA_KEY_TITLE)
             ?.takeIf { it.isNotBlank() }
-            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)
-            .orEmpty()
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_TITLE)?.takeIf { it.isNotBlank() }
+            ?: fallback?.title?.takeIf { it.isNotBlank() }
+            ?: if (preserveTransientPrev) prev.title else ""
 
         val artist = metadata?.getString(MediaMetadata.METADATA_KEY_ARTIST)
             ?.takeIf { it.isNotBlank() }
-            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)
-                ?.takeIf { it.isNotBlank() }
-            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)
-            .orEmpty()
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM_ARTIST)?.takeIf { it.isNotBlank() }
+            ?: metadata?.getString(MediaMetadata.METADATA_KEY_DISPLAY_SUBTITLE)?.takeIf { it.isNotBlank() }
+            ?: fallback?.artist?.takeIf { it.isNotBlank() }
+            ?: if (preserveTransientPrev) prev.artist else ""
 
-        val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM).orEmpty()
-        val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L) ?: 0L
+        val album = metadata?.getString(MediaMetadata.METADATA_KEY_ALBUM)
+            ?.takeIf { it.isNotBlank() }
+            ?: fallback?.album?.takeIf { it.isNotBlank() }
+            ?: if (preserveTransientPrev) prev.album else ""
+
+        val durationMs = metadata?.getLong(MediaMetadata.METADATA_KEY_DURATION)?.coerceAtLeast(0L)
+            ?: if (preserveTransientPrev) prev.durationMs else 0L
         val isPlaying = isControllerPlaying(controller)
         val positionMs = computeCurrentPosition(state, durationMs)
-        val pkg = controller.packageName.orEmpty()
+
+        if (title.isNotBlank()) {
+            lastValidTrackAtMs = SystemClock.elapsedRealtime()
+        }
 
         val trackKey = "$pkg|$title|$artist|$album"
         val artPath = resolveAndCacheAlbumArt(context, metadata, pkg, trackKey)
+            ?: if (preserveTransientPrev) prev.albumArtPath?.takeIf { File(it).exists() } else null
 
         return MediaPlaybackSnapshot(
             title = title,
@@ -425,7 +522,8 @@ object MediaStateStore {
         pkg: String,
         trackKey: String
     ): String? {
-        val artFile = File(AppDirectories(context).widgetRenders, "media_art_current.png")
+        val dir = AppDirectories(context).widgetRenders
+        val existingPath = cached.albumArtPath?.takeIf { File(it).exists() }
 
         val directBitmap = metadata?.getBitmap(MediaMetadata.METADATA_KEY_ALBUM_ART)
             ?: metadata?.getBitmap(MediaMetadata.METADATA_KEY_ART)
@@ -433,9 +531,11 @@ object MediaStateStore {
 
         if (directBitmap != null && !directBitmap.isRecycled) {
             val sig = "$trackKey|bmp|${directBitmap.width}x${directBitmap.height}"
-            if (sig == lastArtSignature && artFile.exists()) return artFile.absolutePath
+            if (sig == lastArtSignature && existingPath != null) return existingPath
+            val artFile = File(dir, "media_art_${artFileSeq.incrementAndGet()}.png")
             val saved = saveBitmapToFile(directBitmap, artFile)
             if (saved != null) {
+                pruneOldArtFiles(dir, "media_art_", keepCount = 2)
                 lastArtSignature = sig
                 return saved
             }
@@ -449,13 +549,15 @@ object MediaStateStore {
 
         if (!artUriStr.isNullOrBlank()) {
             val uriSig = "$trackKey|uri|$artUriStr"
-            if (uriSig == lastArtSignature && artFile.exists()) return artFile.absolutePath
+            if (uriSig == lastArtSignature && existingPath != null) return existingPath
 
             val loadedFromUri = loadBitmapFromUri(context, artUriStr)
             if (loadedFromUri != null) {
                 try {
+                    val artFile = File(dir, "media_art_${artFileSeq.incrementAndGet()}.png")
                     val saved = saveBitmapToFile(loadedFromUri, artFile)
                     if (saved != null) {
+                        pruneOldArtFiles(dir, "media_art_", keepCount = 2)
                         lastArtSignature = uriSig
                         return saved
                     }
@@ -471,7 +573,7 @@ object MediaStateStore {
             return notifArt
         }
 
-        return artFile.takeIf { it.exists() && lastArtSignature.startsWith(trackKey) }?.absolutePath
+        return existingPath?.takeIf { lastArtSignature.startsWith(trackKey) }
     }
 
     private fun loadBitmapFromUri(context: Context, uriString: String): Bitmap? {

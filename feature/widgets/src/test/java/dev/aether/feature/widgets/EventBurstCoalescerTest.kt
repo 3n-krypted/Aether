@@ -26,11 +26,21 @@ class EventBurstCoalescerTest {
     @Test
     fun resolveCoalescedRefreshPlan_collapsesAllOverTargetedKinds() {
         val allPlan = WidgetUpdateScheduler.resolveCoalescedRefreshPlan(
-            setOf(RefreshKind.CONNECTIVITY, RefreshKind.MEDIA, RefreshKind.ALL)
+            setOf(
+                RefreshKind.BATTERY,
+                RefreshKind.CONNECTIVITY,
+                RefreshKind.MEDIA,
+                RefreshKind.CALENDAR,
+                RefreshKind.NOTIFICATIONS,
+                RefreshKind.ALL
+            )
         )
         assertTrue(allPlan.runAll)
+        assertFalse(allPlan.runBattery)
         assertFalse(allPlan.runConnectivity)
         assertFalse(allPlan.runMedia)
+        assertFalse(allPlan.runCalendar)
+        assertFalse(allPlan.runNotifications)
 
         val comboPlan = WidgetUpdateScheduler.resolveCoalescedRefreshPlan(
             setOf(RefreshKind.CONNECTIVITY, RefreshKind.MEDIA)

@@ -141,6 +141,7 @@ fun AetherRoot(
     var selectedTabIndex by rememberSaveable { mutableIntStateOf(0) }
     var showSettingsSheet by remember { mutableStateOf(false) }
     var showShizukuSheet by remember { mutableStateOf(false) }
+    var showAetherEngineSheet by remember { mutableStateOf(false) }
     var previewWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
     var lastPreviewWallpaper by remember { mutableStateOf<WallpaperItem?>(null) }
     if (previewWallpaper != null) lastPreviewWallpaper = previewWallpaper
@@ -173,6 +174,7 @@ fun AetherRoot(
         mtzStudioTarget = null
         showShizukuSheet = false
         showSettingsSheet = false
+        showAetherEngineSheet = false
         isSelectionModeActive = false
         if (revealSystemWallpaper) {
             revealSystemWallpaper = false
@@ -447,6 +449,7 @@ fun AetherRoot(
                             repository = container.widgets,
                             onSelectWidget = { studioWidget = it },
                             onOpenSettings = { showSettingsSheet = true },
+                            onOpenAetherEngine = { showAetherEngineSheet = true },
                             settingsNeedsAttention = settingsNeedsAttention,
                             bottomContentPadding = bottomPadding,
                             onBanner = showBanner,
@@ -825,8 +828,15 @@ fun AetherRoot(
             onThemeModeChange = onThemeModeChange,
             onColorSourceChange = onColorSourceChange,
             onOpenShizuku = handleOpenShizuku,
+            onOpenAetherEngine = { showAetherEngineSheet = true },
             onCheckForUpdates = handleCheckForUpdates,
             onDismiss = { showSettingsSheet = false }
+        )
+
+        AetherEngineSheet(
+            visible = showAetherEngineSheet,
+            onBanner = showBanner,
+            onDismiss = { showAetherEngineSheet = false }
         )
 
         ShizukuSheet(

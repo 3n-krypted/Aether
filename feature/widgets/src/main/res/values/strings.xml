@@ -5,4 +5,9 @@
     <string name="widget_desc_2x2">Square 2×2 Aether widget canvas — tap to pick any preset</string>
     <string name="widget_desc_4x2">Classic 4×2 Aether card widget — tap to pick any preset</string>
     <string name="widget_desc_4x4">Large 4×4 Aether dashboard widget — tap to pick any preset</string>
+    <string name="aether_widget_live_label">Aether Live Widgets</string>
+    <string name="aether_widget_live_channel_name">Live Widgets (Silent)</string>
+    <string name="aether_widget_live_channel_desc">Silent low-priority background service for opt-in real-time widget updates while screen is on. No status bar icon.</string>
+    <string name="aether_widget_live_notif_title">Live widgets active</string>
+    <string name="aether_widget_live_notif_text">Real-time clock &amp; vitals while screen is on</string>
 </resources>

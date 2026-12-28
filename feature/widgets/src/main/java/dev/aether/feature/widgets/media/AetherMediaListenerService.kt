@@ -80,6 +80,7 @@ class AetherMediaListenerService : NotificationListenerService() {
         super.onNotificationPosted(sbn)
         val notif = sbn?.notification ?: return
         if (isMediaNotification(notif)) {
+            cacheNotificationMediaMeta(sbn.packageName, notif)
             cacheNotificationLargeIcon(sbn.packageName, notif)
             rebindActiveSessions()
             syncAndScheduleRefresh()
@@ -93,6 +94,7 @@ class AetherMediaListenerService : NotificationListenerService() {
         super.onNotificationRemoved(sbn)
         val notif = sbn?.notification ?: return
         if (isMediaNotification(notif)) {
+            MediaStateStore.clearNotificationMediaMeta(sbn.packageName)
             rebindActiveSessions()
             syncAndScheduleRefresh()
         } else {
@@ -173,10 +175,19 @@ class AetherMediaListenerService : NotificationListenerService() {
             for (sbn in active) {
                 val notif = sbn.notification ?: continue
                 if (isMediaNotification(notif)) {
+                    cacheNotificationMediaMeta(sbn.packageName, notif)
                     cacheNotificationLargeIcon(sbn.packageName, notif)
                 }
             }
         }
+    }
+
+    private fun cacheNotificationMediaMeta(packageName: String, notif: Notification) {
+        val extras = notif.extras ?: return
+        val title = extras.getCharSequence(Notification.EXTRA_TITLE)?.toString().orEmpty()
+        val artist = extras.getCharSequence(Notification.EXTRA_TEXT)?.toString().orEmpty()
+        val album = extras.getCharSequence(Notification.EXTRA_SUB_TEXT)?.toString().orEmpty()
+        MediaStateStore.updateNotificationMediaMeta(packageName, title, artist, album)
     }
 
     private fun cacheNotificationLargeIcon(packageName: String, notif: Notification) {
@@ -197,6 +208,7 @@ class AetherMediaListenerService : NotificationListenerService() {
             }
             if (bmp != null && !bmp.isRecycled) {
                 MediaStateStore.updateNotificationArt(applicationContext, packageName, bmp)
+                syncAndScheduleRefresh(debounceMs = 60L)
             }
         }
     }
@@ -243,6 +255,7 @@ class AetherMediaListenerService : NotificationListenerService() {
         refreshDebounceJob = serviceScope.launch {
             if (debounceMs > 0L) delay(debounceMs)
             repository.refreshMediaWidgets()
+            dev.aether.feature.widgets.provider.WidgetLiveService.notifyMediaStateChanged()
         }
     }
 

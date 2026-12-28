@@ -143,8 +143,8 @@ class WidgetActionReceiver : BroadcastReceiver() {
                     ACTION_CLOCK_TICK -> {
                         val cfg = repo.config.first()
                         val hasWidgets = repo.dispatcher.hasAnyActiveWidgets()
-                        if (!cfg.liveTickEnabled || !hasWidgets) {
-                            WidgetUpdateScheduler.syncMinuteAlarm(appContext, false)
+                        if (cfg.effectiveUpdateMode == dev.aether.feature.widgets.model.WidgetUpdateMode.OFF || !hasWidgets) {
+                            WidgetUpdateScheduler.syncUpdateEngine(appContext, cfg, false)
                         } else {
                             val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
                             if (pm?.isInteractive != false) {

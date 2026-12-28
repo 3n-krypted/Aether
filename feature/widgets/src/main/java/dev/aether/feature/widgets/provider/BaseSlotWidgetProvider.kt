@@ -83,9 +83,10 @@ abstract class BaseSlotWidgetProvider(private val slot: WidgetSlot) : AppWidgetP
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
                 val cfg = repo.config.first()
-                WidgetUpdateScheduler.syncMinuteAlarm(
+                WidgetUpdateScheduler.syncUpdateEngine(
                     appContext,
-                    cfg.liveTickEnabled && repo.dispatcher.hasAnyActiveWidgets()
+                    cfg,
+                    repo.dispatcher.hasAnyActiveWidgets()
                 )
             } finally {
                 pendingResult.finish()

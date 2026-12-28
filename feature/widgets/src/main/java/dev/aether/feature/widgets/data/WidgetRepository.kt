@@ -546,17 +546,6 @@ class WidgetRepository(
         }
     }
 
-    suspend fun downloadAiSkillMarkdown(): Result<String> = withContext(Dispatchers.IO) {
-        runCatching {
-            val bytes = appContext.assets.open("guides/aether_widget_creator_skill.md").use { it.readBytes() }
-            saveBytesToDownloads(
-                subFolder = "Aether/aether-widget-creator",
-                fileName = "SKILL.md",
-                bytes = bytes
-            )
-        }
-    }
-
     suspend fun downloadBundleArchive(bundleId: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val archiveFile = exportBundleArchive(bundleId).getOrThrow()
@@ -690,7 +679,7 @@ class WidgetRepository(
             "${Environment.DIRECTORY_DOWNLOADS}/$cleanSub/"
         }
 
-        // Remove any prior app-owned copy so Android preserves the exact filename (e.g. SKILL.md)
+        // Remove any prior app-owned copy so Android preserves the exact filename (e.g. .aether / .zip)
         runCatching {
             val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
             resolver.delete(
@@ -702,7 +691,7 @@ class WidgetRepository(
 
         val values = ContentValues().apply {
             put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-            // Keep application/octet-stream so MediaProvider never appends .txt/.markdown to SKILL.md or .aether
+            // Keep application/octet-stream so MediaProvider never appends .txt/.bin to .aether or .zip exports
             put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
             put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
             put(MediaStore.MediaColumns.IS_PENDING, 1)
@@ -1750,10 +1739,12 @@ class WidgetRepository(
             if (bundle != null) {
                 scheduleGeneratedPreview(slot, bundle, updatedCfg)
             }
-            WidgetUpdateScheduler.syncMinuteAlarm(
+            WidgetUpdateScheduler.syncUpdateEngine(
                 appContext,
-                updatedCfg.liveTickEnabled && dispatcher.hasAnyActiveWidgets()
+                updatedCfg,
+                dispatcher.hasAnyActiveWidgets()
             )
+            dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
         }
 
     suspend fun onWidgetsUpdated(slot: WidgetSlot, appWidgetIds: IntArray) =
@@ -1793,9 +1784,10 @@ class WidgetRepository(
                 val styleOverride = bundle?.let { cfg.styleOverrides[it.id] } ?: WidgetStyleOverride()
                 dispatcher.updateSingleWidget(id, slot, bundle, cfg.toggleStates, styleOverride, showRemovedPlaceholder = isRemoved)
             }
-            WidgetUpdateScheduler.syncMinuteAlarm(
+            WidgetUpdateScheduler.syncUpdateEngine(
                 appContext,
-                cfg.liveTickEnabled && dispatcher.hasAnyActiveWidgets()
+                cfg,
+                dispatcher.hasAnyActiveWidgets()
             )
         }
 
@@ -1805,10 +1797,12 @@ class WidgetRepository(
         val updated = updateConfig { cfg ->
             cfg.copy(instanceBindings = cfg.instanceBindings.filterKeys { it !in removedSet })
         }
-        WidgetUpdateScheduler.syncMinuteAlarm(
+        WidgetUpdateScheduler.syncUpdateEngine(
             appContext,
-            updated.liveTickEnabled && dispatcher.hasAnyActiveWidgets()
+            updated,
+            dispatcher.hasAnyActiveWidgets()
         )
+        dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
     }
 
     suspend fun bindSlot(bundleId: String, slot: WidgetSlot?) {
@@ -1827,14 +1821,40 @@ class WidgetRepository(
     }
 
     suspend fun setLiveTickEnabled(enabled: Boolean) {
-        val updated = updateConfig { it.copy(liveTickEnabled = enabled) }
-        WidgetUpdateScheduler.syncMinuteAlarm(
+        setUpdateMode(if (enabled) dev.aether.feature.widgets.model.WidgetUpdateMode.STANDARD else dev.aether.feature.widgets.model.WidgetUpdateMode.OFF)
+    }
+
+    suspend fun setUpdateMode(mode: dev.aether.feature.widgets.model.WidgetUpdateMode) {
+        val updated = updateConfig {
+            it.copy(
+                updateMode = mode,
+                liveTickEnabled = mode != dev.aether.feature.widgets.model.WidgetUpdateMode.OFF
+            )
+        }
+        if (mode == dev.aether.feature.widgets.model.WidgetUpdateMode.REAL_TIME) {
+            runCatching {
+                dev.aether.feature.widgets.engine.LiveEnginePrivilegedHook.whitelistBackground?.invoke(appContext)
+            }
+        }
+        WidgetUpdateScheduler.syncUpdateEngine(
             appContext,
-            enabled && dispatcher.hasAnyActiveWidgets()
+            updated,
+            dispatcher.hasAnyActiveWidgets()
         )
-        if (enabled) {
+        dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
+        if (mode != dev.aether.feature.widgets.model.WidgetUpdateMode.OFF) {
             refreshAllWidgets(updated)
         }
+    }
+
+    suspend fun setPauseLiveOnBatterySaver(pause: Boolean) {
+        val updated = updateConfig { it.copy(pauseLiveOnBatterySaver = pause) }
+        WidgetUpdateScheduler.syncUpdateEngine(
+            appContext,
+            updated,
+            dispatcher.hasAnyActiveWidgets()
+        )
+        dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
     }
 
     suspend fun setTapAnimationsEnabled(enabled: Boolean) {
@@ -1902,6 +1922,7 @@ class WidgetRepository(
             )
         }
         refreshAllWidgets(updatedCfg)
+        dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
     }
 
     suspend fun refreshAllWidgets(overrideConfig: WidgetEngineConfig? = null) =
@@ -1931,6 +1952,24 @@ class WidgetRepository(
             val allBundles = bundles.first()
             val cfg = overrideConfig ?: config.first()
             dispatcher.updateConnectivityInstances(allBundles, cfg, bypassOptimisticHold)
+        }
+
+    suspend fun refreshCategoryWidgets(
+        category: RemoteViewsDispatcher.WidgetEventCategory,
+        overrideConfig: WidgetEngineConfig? = null,
+        bypassOptimisticHold: Boolean = false,
+        snapshotOverride: SystemSnapshot? = null
+    ) =
+        withContext(Dispatchers.IO) {
+            val allBundles = bundles.first()
+            val cfg = overrideConfig ?: config.first()
+            dispatcher.updateCategoryInstances(
+                allBundles = allBundles,
+                config = cfg,
+                category = category,
+                bypassOptimisticHold = bypassOptimisticHold,
+                snapshotOverride = snapshotOverride
+            )
         }
 
     suspend fun refreshSlotWidget(

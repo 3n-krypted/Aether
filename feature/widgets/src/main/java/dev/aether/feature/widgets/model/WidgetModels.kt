@@ -241,6 +241,13 @@ data class WidgetBundleRecord(
 const val REMOVED_BUNDLE_ID = "__aether_removed__"
 
 @Serializable
+enum class WidgetUpdateMode(val label: String) {
+    OFF("Off"),
+    STANDARD("Standard"),
+    REAL_TIME("Real-time")
+}
+
+@Serializable
 data class WidgetEngineConfig(
     val slotBindings: Map<WidgetSlot, String> = emptyMap(),
     val instanceBindings: Map<Int, String> = emptyMap(),
@@ -251,6 +258,11 @@ data class WidgetEngineConfig(
     val toggleStates: Map<String, Boolean> = emptyMap(),
     val cycleStates: Map<String, Int> = emptyMap(),
     val liveTickEnabled: Boolean = true,
+    val updateMode: WidgetUpdateMode? = null,
+    val pauseLiveOnBatterySaver: Boolean = true,
     val tapAnimationsEnabled: Boolean = true,
     val expandedGroups: Map<String, Boolean> = emptyMap()
-)
+) {
+    val effectiveUpdateMode: WidgetUpdateMode
+        get() = updateMode ?: if (liveTickEnabled) WidgetUpdateMode.STANDARD else WidgetUpdateMode.OFF
+}

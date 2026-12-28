@@ -27,9 +27,11 @@ class WidgetBootReceiver : BroadcastReceiver() {
             try {
                 val cfg = repo.config.first()
                 repo.refreshAllWidgets(cfg)
-                WidgetUpdateScheduler.syncMinuteAlarm(
+                WidgetUpdateScheduler.syncUpdateEngine(
                     appContext,
-                    cfg.liveTickEnabled && repo.dispatcher.hasAnyActiveWidgets()
+                    cfg,
+                    repo.dispatcher.hasAnyActiveWidgets(),
+                    fromBoot = action == Intent.ACTION_BOOT_COMPLETED
                 )
             } finally {
                 pending.finish()

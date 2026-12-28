@@ -202,6 +202,7 @@ fun WidgetsScreen(
     repository: WidgetRepository,
     onSelectWidget: (WidgetBundleRecord) -> Unit,
     onOpenSettings: () -> Unit = {},
+    onOpenAetherEngine: () -> Unit = {},
     settingsNeedsAttention: Boolean = false,
     bottomContentPadding: Dp = 0.dp,
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
@@ -232,6 +233,8 @@ fun WidgetsScreen(
     var renderTick by remember { mutableLongStateOf(0L) }
     var mediaAccessEnabled by remember { mutableStateOf(MediaStateStore.isListenerEnabled(context)) }
     var exactAlarmEnabled by remember { mutableStateOf(WidgetUpdateScheduler.canScheduleExactAlarms(context)) }
+    val liveState by dev.aether.feature.widgets.provider.WidgetLiveState.state.collectAsStateWithLifecycle()
+    var hasActiveWidgets by remember { mutableStateOf(repository.dispatcher.hasAnyActiveWidgets()) }
     var hasMusicWidgets by remember { mutableStateOf(false) }
     var hasNotifWidgets by remember { mutableStateOf(false) }
     LaunchedEffect(bundles) {
@@ -283,6 +286,7 @@ fun WidgetsScreen(
                 val enabledNow = MediaStateStore.isListenerEnabled(context)
                 mediaAccessEnabled = enabledNow
                 exactAlarmEnabled = WidgetUpdateScheduler.canScheduleExactAlarms(context)
+                hasActiveWidgets = repository.dispatcher.hasAnyActiveWidgets()
                 if (enabledNow) {
                     MediaStateStore.requestRebindIfEnabled(context)
                     if (showNotificationAccessSheet) {
@@ -290,8 +294,8 @@ fun WidgetsScreen(
                         onBanner("Notification Access enabled", AetherBannerTone.SUCCESS)
                     }
                 }
-                if (exactAlarmEnabled && repository.lastConfig.liveTickEnabled) {
-                    WidgetUpdateScheduler.syncMinuteAlarm(context, repository.dispatcher.hasAnyActiveWidgets())
+                if (repository.lastConfig.effectiveUpdateMode != dev.aether.feature.widgets.model.WidgetUpdateMode.OFF) {
+                    WidgetUpdateScheduler.syncUpdateEngine(context, repository.lastConfig, hasActiveWidgets)
                 }
                 renderTick++
                 scope.launch {
@@ -775,13 +779,27 @@ fun WidgetsScreen(
             )
         }
 
+        LaunchedEffect(showEngineSheet) {
+            if (showEngineSheet) {
+                hasActiveWidgets = repository.dispatcher.hasAnyActiveWidgets()
+            }
+        }
+
         WidgetEngineSheet(
             visible = showEngineSheet,
             config = config,
             mediaAccessEnabled = mediaAccessEnabled,
             exactAlarmEnabled = exactAlarmEnabled,
-            onLiveTickChange = { enabled ->
-                scope.launch { repository.setLiveTickEnabled(enabled) }
+            liveState = liveState,
+            hasActiveWidgets = hasActiveWidgets,
+            onUpdateModeChange = { mode ->
+                scope.launch {
+                    hasActiveWidgets = repository.dispatcher.hasAnyActiveWidgets()
+                    repository.setUpdateMode(mode)
+                }
+            },
+            onPauseOnBatterySaverChange = { pause ->
+                scope.launch { repository.setPauseLiveOnBatterySaver(pause) }
             },
             onTapAnimationsChange = { enabled ->
                 scope.launch { repository.setTapAnimationsEnabled(enabled) }
@@ -806,16 +824,9 @@ fun WidgetsScreen(
                 showEngineSheet = false
                 showCreateWidgetSheet = true
             },
-            onExportAiSkill = {
+            onOpenAetherEngine = {
                 showEngineSheet = false
-                scope.launch {
-                    val res = repository.downloadAiSkillMarkdown()
-                    res.onSuccess { savedPath ->
-                        onBanner("Saved to $savedPath", AetherBannerTone.SUCCESS)
-                    }.onFailure { err ->
-                        onBanner(err.message ?: "Download failed", AetherBannerTone.ERROR)
-                    }
-                }
+                onOpenAetherEngine()
             },
             onPasteJson = {
                 showEngineSheet = false

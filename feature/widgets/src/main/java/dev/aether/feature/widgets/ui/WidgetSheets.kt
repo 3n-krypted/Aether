@@ -1,21 +1,33 @@
 package dev.aether.feature.widgets.ui
 
 import android.os.Build
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.components.AetherActionRow
+import dev.aether.core.designsystem.components.AetherConnectedRow
 import dev.aether.core.designsystem.components.AetherDivider
 import dev.aether.core.designsystem.components.AetherModalSheet
 import dev.aether.core.designsystem.components.AetherSection
 import dev.aether.core.designsystem.components.AetherToggleRow
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.feature.widgets.model.WidgetEngineConfig
+import dev.aether.feature.widgets.model.WidgetUpdateMode
+import dev.aether.feature.widgets.provider.WidgetLiveSnapshot
 
 @Composable
 fun WidgetEngineSheet(
@@ -23,13 +35,16 @@ fun WidgetEngineSheet(
     config: WidgetEngineConfig,
     mediaAccessEnabled: Boolean,
     exactAlarmEnabled: Boolean = true,
-    onLiveTickChange: (Boolean) -> Unit,
+    liveState: WidgetLiveSnapshot = WidgetLiveSnapshot(),
+    hasActiveWidgets: Boolean = false,
+    onUpdateModeChange: (WidgetUpdateMode) -> Unit = {},
+    onPauseOnBatterySaverChange: (Boolean) -> Unit = {},
     onTapAnimationsChange: (Boolean) -> Unit = {},
     onOpenExactAlarm: () -> Unit = {},
     onOpenMediaAccess: () -> Unit,
     onOpenAutostart: () -> Unit,
     onCreateNewWidget: () -> Unit = {},
-    onExportAiSkill: () -> Unit,
+    onOpenAetherEngine: () -> Unit = {},
     onPasteJson: () -> Unit,
     onRefreshAll: () -> Unit,
     onDismiss: () -> Unit
@@ -51,11 +66,61 @@ fun WidgetEngineSheet(
         Spacer(modifier = Modifier.height(14.dp))
 
         AetherSection(title = "Sync & permissions") {
-            AetherToggleRow(
-                label = "Live 1-min clock sync",
-                checked = config.liveTickEnabled,
-                onCheckedChange = onLiveTickChange
+            val mode = config.effectiveUpdateMode
+            AetherConnectedRow(
+                label = "Update mode",
+                options = WidgetUpdateMode.entries.map { it to it.label },
+                selected = mode,
+                onSelect = onUpdateModeChange
             )
+            val (statusText, statusDot) = when (mode) {
+                WidgetUpdateMode.OFF ->
+                    "Manual refresh and 15-min fallback only" to null
+                WidgetUpdateMode.STANDARD ->
+                    "1-min clock + instant system events (battery, toggles, media, calendar)" to null
+                WidgetUpdateMode.REAL_TIME -> when {
+                    !hasActiveWidgets ->
+                        "Pin a widget to start live updates" to AetherColors.Outline
+                    liveState.isStartRestricted ->
+                        "Background start restricted — allow Background autostart" to AetherColors.Orange
+                    liveState.isPausedBatterySaver ->
+                        "Paused by Battery Saver (Standard events active)" to AetherColors.Orange
+                    liveState.isRunning ->
+                        "Active · 1s clock & live vitals (pauses when screen is off)" to AetherColors.Green
+                    else ->
+                        "Starting live engine…" to AetherColors.Outline
+                }
+            }
+            Row(
+                modifier = Modifier.padding(start = 16.dp, end = 16.dp, bottom = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(7.dp)
+            ) {
+                if (statusDot != null) {
+                    Box(
+                        modifier = Modifier
+                            .size(7.dp)
+                            .clip(CircleShape)
+                            .background(statusDot)
+                    )
+                }
+                Text(
+                    text = statusText,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
+                )
+            }
+            AnimatedVisibility(visible = mode == WidgetUpdateMode.REAL_TIME) {
+                androidx.compose.foundation.layout.Column {
+                    AetherDivider(startIndent = true)
+                    AetherToggleRow(
+                        label = "Pause on Battery Saver",
+                        subtitle = "Uses Standard events while Battery Saver is on",
+                        checked = config.pauseLiveOnBatterySaver,
+                        onCheckedChange = onPauseOnBatterySaverChange
+                    )
+                }
+            }
             AetherDivider(startIndent = true)
             AetherToggleRow(
                 label = "Tap animations",
@@ -97,9 +162,10 @@ fun WidgetEngineSheet(
             )
             AetherDivider(startIndent = true)
             AetherActionRow(
-                label = "Download SKILL.md",
-                trailingText = "Downloads",
-                onClick = onExportAiSkill
+                label = "Aether Engine",
+                trailingText = "GitHub & prompt",
+                showChevron = true,
+                onClick = onOpenAetherEngine
             )
         }
 

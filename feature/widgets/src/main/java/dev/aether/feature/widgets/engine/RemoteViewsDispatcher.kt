@@ -123,26 +123,29 @@ class RemoteViewsDispatcher(
         }
     }
 
+    enum class WidgetEventCategory {
+        BATTERY,
+        CONNECTIVITY,
+        MEDIA,
+        CALENDAR,
+        NOTIFICATIONS
+    }
+
+    data class ActiveLiveNeeds(
+        val hasSecondWidgets: Boolean = false,
+        val hasMediaPosWidgets: Boolean = false,
+        val hasVitalWidgets: Boolean = false,
+        val hasPrivilegedVitalWidgets: Boolean = false,
+        val secondCount: Int = 0,
+        val vitalCount: Int = 0
+    )
+
     fun updateMediaInstances(
         allBundles: List<WidgetBundleRecord>,
         config: WidgetEngineConfig,
         bypassOptimisticHold: Boolean = false
     ) {
-        val byId = allBundles.associateBy { it.id }
-        val now = SystemClock.elapsedRealtime()
-        for (slot in WidgetSlot.entries) {
-            val widgetIds = getActiveWidgetIds(slot)
-            if (widgetIds.isEmpty()) continue
-            val fallbackId = config.slotBindings[slot]
-            for (widgetId in widgetIds) {
-                if (!bypassOptimisticHold && (optimisticHoldUntilMs[widgetId] ?: 0L) > now) continue
-                val targetId = config.instanceBindings[widgetId] ?: fallbackId
-                val bundle = targetId?.let { byId[it] } ?: continue
-                if (!isMediaBundle(bundle)) continue
-                val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()
-                updateSingleWidget(widgetId, slot, bundle, config.toggleStates, styleOverride, cycleStates = config.cycleStates)
-            }
-        }
+        updateCategoryInstances(allBundles, config, WidgetEventCategory.MEDIA, bypassOptimisticHold)
     }
 
     fun updateConnectivityInstances(
@@ -150,6 +153,16 @@ class RemoteViewsDispatcher(
         config: WidgetEngineConfig,
         bypassOptimisticHold: Boolean = false
     ) {
+        updateCategoryInstances(allBundles, config, WidgetEventCategory.CONNECTIVITY, bypassOptimisticHold)
+    }
+
+    fun updateCategoryInstances(
+        allBundles: List<WidgetBundleRecord>,
+        config: WidgetEngineConfig,
+        category: WidgetEventCategory,
+        bypassOptimisticHold: Boolean = false,
+        snapshotOverride: SystemSnapshot? = null
+    ) {
         val byId = allBundles.associateBy { it.id }
         val now = SystemClock.elapsedRealtime()
         for (slot in WidgetSlot.entries) {
@@ -160,70 +173,131 @@ class RemoteViewsDispatcher(
                 if (!bypassOptimisticHold && (optimisticHoldUntilMs[widgetId] ?: 0L) > now) continue
                 val targetId = config.instanceBindings[widgetId] ?: fallbackId
                 val bundle = targetId?.let { byId[it] } ?: continue
-                if (!isConnectivityBundle(bundle)) continue
+                val profile = getLiveProfile(bundle)
+                val matches = when (category) {
+                    WidgetEventCategory.BATTERY -> profile.needsBatteryEvents
+                    WidgetEventCategory.CONNECTIVITY -> profile.needsConnectivityEvents
+                    WidgetEventCategory.MEDIA -> profile.needsMediaEvents
+                    WidgetEventCategory.CALENDAR -> profile.needsCalendarOrAlarmEvents
+                    WidgetEventCategory.NOTIFICATIONS -> profile.needsNotificationEvents
+                }
+                if (!matches) continue
                 val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()
-                updateSingleWidget(widgetId, slot, bundle, config.toggleStates, styleOverride, cycleStates = config.cycleStates)
+                updateSingleWidget(
+                    widgetId,
+                    slot,
+                    bundle,
+                    config.toggleStates,
+                    styleOverride,
+                    snapshotOverride = snapshotOverride,
+                    cycleStates = config.cycleStates
+                )
             }
         }
     }
 
-    private fun isMediaBundle(bundle: WidgetBundleRecord): Boolean {
-        val presetFile = File(bundle.bundleDirPath, "preset.json")
-        if (!presetFile.exists()) return false
-        val stamp = "${presetFile.lastModified()}:${presetFile.length()}"
-        mediaFlagCache[presetFile.path]?.let { if (it.first == stamp) return it.second }
-        return runCatching {
-            val raw = presetFile.readText(Charsets.UTF_8)
-            raw.contains("{{media_", ignoreCase = true) ||
-                raw.contains("media_play_pause", ignoreCase = true) ||
-                raw.contains("volume_media", ignoreCase = true) ||
-                raw.contains("volume_ring", ignoreCase = true) ||
-                raw.contains("volume_alarm", ignoreCase = true) ||
-                raw.contains("volume_up", ignoreCase = true) ||
-                raw.contains("volume_down", ignoreCase = true)
-        }.getOrDefault(false).also { mediaFlagCache[presetFile.path] = stamp to it }
+    fun inspectActiveLiveNeeds(
+        allBundles: List<WidgetBundleRecord>,
+        config: WidgetEngineConfig
+    ): ActiveLiveNeeds {
+        val byId = allBundles.associateBy { it.id }
+        var hasSecond = false
+        var hasMediaPos = false
+        var hasVital = false
+        var hasPrivilegedVital = false
+        var secondCount = 0
+        var vitalCount = 0
+        for (slot in WidgetSlot.entries) {
+            val widgetIds = getActiveWidgetIds(slot)
+            if (widgetIds.isEmpty()) continue
+            val fallbackId = config.slotBindings[slot]
+            for (widgetId in widgetIds) {
+                val targetId = config.instanceBindings[widgetId] ?: fallbackId
+                val bundle = targetId?.let { byId[it] } ?: continue
+                val profile = getLiveProfile(bundle)
+                if (profile.needsSecondTick) {
+                    hasSecond = true
+                    secondCount++
+                }
+                if (profile.needsMediaPositionTick) {
+                    hasMediaPos = true
+                }
+                if (profile.needsVitalsPoll) {
+                    hasVital = true
+                    vitalCount++
+                }
+                if (profile.needsPrivilegedVitals) {
+                    hasPrivilegedVital = true
+                }
+            }
+        }
+        return ActiveLiveNeeds(
+            hasSecondWidgets = hasSecond,
+            hasMediaPosWidgets = hasMediaPos,
+            hasVitalWidgets = hasVital,
+            hasPrivilegedVitalWidgets = hasPrivilegedVital,
+            secondCount = secondCount,
+            vitalCount = vitalCount
+        )
     }
 
-    private fun isConnectivityBundle(bundle: WidgetBundleRecord): Boolean {
+    fun updateLiveTickInstances(
+        allBundles: List<WidgetBundleRecord>,
+        config: WidgetEngineConfig,
+        snapshot: SystemSnapshot,
+        tickSeconds: Boolean,
+        tickVitals: Boolean
+    ) {
+        val byId = allBundles.associateBy { it.id }
+        val now = SystemClock.elapsedRealtime()
+        for (slot in WidgetSlot.entries) {
+            val widgetIds = getActiveWidgetIds(slot)
+            if (widgetIds.isEmpty()) continue
+            val fallbackId = config.slotBindings[slot]
+            for (widgetId in widgetIds) {
+                if (widgetId in activeAnimIds) continue
+                if ((optimisticHoldUntilMs[widgetId] ?: 0L) > now) continue
+                val targetId = config.instanceBindings[widgetId] ?: fallbackId
+                val bundle = targetId?.let { byId[it] } ?: continue
+                val profile = getLiveProfile(bundle)
+                val shouldRenderSecond = tickSeconds && (
+                    profile.needsSecondTick ||
+                        (profile.needsMediaPositionTick && snapshot.media.isPlaying)
+                    )
+                var shouldRenderVital = false
+                if (tickVitals && profile.needsVitalsPoll) {
+                    val fp = LiveTickPolicy.computeVitalsFingerprint(profile, snapshot)
+                    if (lastVitalFingerprints[widgetId] != fp) {
+                        lastVitalFingerprints[widgetId] = fp
+                        shouldRenderVital = true
+                    }
+                }
+                if (!shouldRenderSecond && !shouldRenderVital) continue
+                val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()
+                updateSingleWidget(
+                    appWidgetId = widgetId,
+                    slot = slot,
+                    bundle = bundle,
+                    toggleStates = config.toggleStates,
+                    styleOverride = styleOverride,
+                    snapshotOverride = snapshot,
+                    cycleStates = config.cycleStates,
+                    fastEncode = shouldRenderSecond
+                )
+            }
+        }
+    }
+
+    private fun getLiveProfile(bundle: WidgetBundleRecord): WidgetLiveProfile {
         val presetFile = File(bundle.bundleDirPath, "preset.json")
-        if (!presetFile.exists()) return false
+        if (!presetFile.exists()) return WidgetLiveProfile()
         val stamp = "${presetFile.lastModified()}:${presetFile.length()}"
-        connectivityFlagCache[presetFile.path]?.let { if (it.first == stamp) return it.second }
+        liveProfileCache[presetFile.path]?.let { if (it.first == stamp) return it.second }
         return runCatching {
-            val raw = presetFile.readText(Charsets.UTF_8)
-            raw.contains("toggle_wifi", ignoreCase = true) ||
-                raw.contains("toggle_bluetooth", ignoreCase = true) ||
-                raw.contains("toggle_data", ignoreCase = true) ||
-                raw.contains("toggle_flashlight", ignoreCase = true) ||
-                raw.contains("toggle_airplane", ignoreCase = true) ||
-                raw.contains("toggle_dnd", ignoreCase = true) ||
-                raw.contains("toggle_dark_mode", ignoreCase = true) ||
-                raw.contains("toggle_power_save", ignoreCase = true) ||
-                raw.contains("toggle_auto_rotate", ignoreCase = true) ||
-                raw.contains("toggle_location", ignoreCase = true) ||
-                raw.contains("toggle_nfc", ignoreCase = true) ||
-                raw.contains("toggle_auto_brightness", ignoreCase = true) ||
-                raw.contains("toggle_ringer", ignoreCase = true) ||
-                raw.contains("flashlight_", ignoreCase = true) ||
-                raw.contains("dnd_", ignoreCase = true) ||
-                raw.contains("nfc_", ignoreCase = true) ||
-                raw.contains("location_", ignoreCase = true) ||
-                raw.contains("autorotate_", ignoreCase = true) ||
-                raw.contains("auto_brightness_", ignoreCase = true) ||
-                raw.contains("bt_device_", ignoreCase = true) ||
-                raw.contains("wifi_ssid", ignoreCase = true) ||
-                raw.contains("ringer_mode", ignoreCase = true) ||
-                raw.contains("wifi_state", ignoreCase = true) ||
-                raw.contains("wifi_toggle_state", ignoreCase = true) ||
-                raw.contains("wifi_enabled", ignoreCase = true) ||
-                raw.contains("bluetooth_state", ignoreCase = true) ||
-                raw.contains("bluetooth_enabled", ignoreCase = true) ||
-                raw.contains("data_state", ignoreCase = true) ||
-                raw.contains("data_enabled", ignoreCase = true) ||
-                raw.contains("network_type", ignoreCase = true) ||
-                raw.contains("airplane_mode", ignoreCase = true) ||
-                raw.contains("nc(", ignoreCase = true)
-        }.getOrDefault(false).also { connectivityFlagCache[presetFile.path] = stamp to it }
+            WidgetLiveProfileAnalyzer.analyze(presetFile.readText(Charsets.UTF_8))
+        }.getOrDefault(WidgetLiveProfile()).also {
+            liveProfileCache[presetFile.path] = stamp to it
+        }
     }
 
     private fun isAnimBundle(bundle: WidgetBundleRecord): Boolean {
@@ -311,11 +385,12 @@ class RemoteViewsDispatcher(
         showRemovedPlaceholder: Boolean = false,
         overrideOptions: Bundle? = null,
         snapshotOverride: SystemSnapshot? = null,
-        cycleStates: Map<String, Int> = emptyMap()
+        cycleStates: Map<String, Int> = emptyMap(),
+        fastEncode: Boolean = false
     ) {
         // One render at a time per widget (minute alarm and TIME_TICK can fire together)
         synchronized(widgetLocks.getOrPut(appWidgetId) { Any() }) {
-            renderWidget(appWidgetId, slot, bundle, toggleStates, styleOverride, showRemovedPlaceholder, overrideOptions, snapshotOverride, cycleStates)
+            renderWidget(appWidgetId, slot, bundle, toggleStates, styleOverride, showRemovedPlaceholder, overrideOptions, snapshotOverride, cycleStates, fastEncode)
         }
     }
 
@@ -560,7 +635,8 @@ class RemoteViewsDispatcher(
         showRemovedPlaceholder: Boolean = false,
         overrideOptions: Bundle? = null,
         snapshotOverride: SystemSnapshot? = null,
-        cycleStates: Map<String, Int> = emptyMap()
+        cycleStates: Map<String, Int> = emptyMap(),
+        fastEncode: Boolean = false
     ) {
         if (snapshotOverride == null && overrideOptions == null && appWidgetId in activeAnimIds) {
             return
@@ -658,7 +734,7 @@ class RemoteViewsDispatcher(
 
         var usedUri = false
         try {
-            val uri = writeRenderAndGrantUri(appWidgetId, bitmap)
+            val uri = writeRenderAndGrantUri(appWidgetId, bitmap, fastEncode = fastEncode)
             if (uri != null) {
                 views.setImageViewUri(R.id.widget_canvas_image, uri)
                 usedUri = true
@@ -911,7 +987,8 @@ class RemoteViewsDispatcher(
     private fun writeRenderAndGrantUri(
         appWidgetId: Int,
         bitmap: Bitmap,
-        keepAtLeast: Int = 6
+        keepAtLeast: Int = 6,
+        fastEncode: Boolean = false
     ): Uri? {
         return runCatching {
             val dir = directories.widgetRenders
@@ -920,12 +997,16 @@ class RemoteViewsDispatcher(
                 .orEmpty()
                 .sortedWith(compareByDescending<File> { it.lastModified() }.thenByDescending { it.name })
 
-            val useWebpLossless = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
-            val ext = if (useWebpLossless) "webp" else "png"
+            val supportsWebp = Build.VERSION.SDK_INT >= Build.VERSION_CODES.R
+            val ext = if (supportsWebp) "webp" else "png"
             val outFile = File(dir, "${prefix}${System.currentTimeMillis()}_${fileSeq.incrementAndGet()}.$ext")
             FileOutputStream(outFile).use { fos ->
-                if (useWebpLossless) {
-                    bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, fos)
+                if (supportsWebp) {
+                    if (fastEncode) {
+                        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSY, 92, fos)
+                    } else {
+                        bitmap.compress(Bitmap.CompressFormat.WEBP_LOSSLESS, 100, fos)
+                    }
                 } else {
                     bitmap.compress(Bitmap.CompressFormat.PNG, 100, fos)
                 }
@@ -1491,8 +1572,8 @@ class RemoteViewsDispatcher(
         private val animGenerations = ConcurrentHashMap<Int, AtomicLong>()
         private val optimisticHoldUntilMs = ConcurrentHashMap<Int, Long>()
         private val presetCache = ConcurrentHashMap<String, Pair<String, WidgetPreset>>()
-        private val mediaFlagCache = ConcurrentHashMap<String, Pair<String, Boolean>>()
-        private val connectivityFlagCache = ConcurrentHashMap<String, Pair<String, Boolean>>()
+        private val liveProfileCache = ConcurrentHashMap<String, Pair<String, WidgetLiveProfile>>()
+        private val lastVitalFingerprints = ConcurrentHashMap<Int, String>()
         private val animFlagCache = ConcurrentHashMap<String, Pair<String, Boolean>>()
         private val fileSeq = AtomicLong(1L)
         @Volatile private var launcherCache: Pair<Long, Set<String>>? = null
@@ -1619,6 +1700,7 @@ class RemoteViewsDispatcher(
             activeAnimIds.remove(id)
             animLayerVisibleIds.remove(id)
             optimisticHoldUntilMs.remove(id)
+            lastVitalFingerprints.remove(id)
         }
 
         /** Clears both in-memory and persisted layout/touch signatures for deleted widget instances. */
@@ -1645,10 +1727,16 @@ class RemoteViewsDispatcher(
         }
 
         /** Forces the next update of these widgets to be sent to the launcher. */
-        fun invalidate(appWidgetIds: IntArray) = appWidgetIds.forEach { lastSignatures.remove(it) }
+        fun invalidate(appWidgetIds: IntArray) = appWidgetIds.forEach {
+            lastSignatures.remove(it)
+            lastVitalFingerprints.remove(it)
+        }
 
         /** Forces the next update of all active widgets to be sent to the launcher. */
-        fun invalidateAllSignatures() = lastSignatures.clear()
+        fun invalidateAllSignatures() {
+            lastSignatures.clear()
+            lastVitalFingerprints.clear()
+        }
 
         private fun renderPlaceholderCard(
             targetW: Int,
@@ -1740,13 +1828,13 @@ class RemoteViewsDispatcher(
             return bmp
         }
 
-    /** Clears decoded preset, media-flag, and render signatures after preset.json writes/renames. */
+    /** Clears decoded preset, live-profile, and render signatures after preset.json writes/renames. */
         fun invalidatePresetCache(presetFilePath: String) {
             presetCache.remove(presetFilePath)
-            mediaFlagCache.remove(presetFilePath)
-            connectivityFlagCache.remove(presetFilePath)
+            liveProfileCache.remove(presetFilePath)
             animFlagCache.remove(presetFilePath)
             lastSignatures.clear()
+            lastVitalFingerprints.clear()
         }
 
         private const val TAG = "AetherRemoteViews"

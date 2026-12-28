@@ -23,6 +23,7 @@ import androidx.compose.material.icons.rounded.CropSquare
 import androidx.compose.material.icons.rounded.Memory
 import androidx.compose.material.icons.rounded.MusicNote
 import androidx.compose.material.icons.rounded.Schedule
+import androidx.compose.material.icons.rounded.WatchLater
 import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedTextField
@@ -31,9 +32,11 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.delay
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -118,12 +121,22 @@ fun CreateWidgetSheet(
     var selectedSize by remember { mutableStateOf(WidgetCanvasPreset.SLOT_4X2) }
     var selectedTemplate by remember { mutableStateOf(WidgetStarterTemplate.MINIMAL_CLOCK) }
     var previewBitmap by remember { mutableStateOf<Bitmap?>(null) }
+    var previewTick by remember { mutableLongStateOf(0L) }
 
     LaunchedEffect(visible) {
         if (visible) {
             widgetName = ""
             selectedSize = WidgetCanvasPreset.SLOT_4X2
             selectedTemplate = WidgetStarterTemplate.MINIMAL_CLOCK
+            previewTick = 0L
+        }
+    }
+
+    LaunchedEffect(visible, selectedTemplate) {
+        if (!visible || selectedTemplate != WidgetStarterTemplate.LIVE_ANALOG_CLOCK) return@LaunchedEffect
+        while (true) {
+            delay(1000L)
+            previewTick++
         }
     }
 
@@ -135,7 +148,7 @@ fun CreateWidgetSheet(
         )
     }
 
-    LaunchedEffect(visible, previewPreset) {
+    LaunchedEffect(visible, previewPreset, previewTick) {
         if (!visible) return@LaunchedEffect
         val rendered = withContext(Dispatchers.Default) {
             runCatching {
@@ -145,7 +158,7 @@ fun CreateWidgetSheet(
                     targetWidthPx = 680,
                     targetHeightPx = 380,
                     toggleStates = emptyMap(),
-                    useCachedSnapshot = true
+                    useCachedSnapshot = selectedTemplate != WidgetStarterTemplate.LIVE_ANALOG_CLOCK
                 )
             }.getOrNull()
         }
@@ -267,6 +280,9 @@ fun CreateWidgetSheet(
                                     modifier = Modifier.weight(1f)
                                 )
                             }
+                            if (rowTemplates.size == 1) {
+                                Spacer(modifier = Modifier.weight(1f))
+                            }
                         }
                     }
                 }
@@ -299,6 +315,7 @@ private fun StarterTemplateCard(
     val icon: ImageVector = when (template) {
         WidgetStarterTemplate.BLANK -> Icons.Rounded.CropSquare
         WidgetStarterTemplate.MINIMAL_CLOCK -> Icons.Rounded.Schedule
+        WidgetStarterTemplate.LIVE_ANALOG_CLOCK -> Icons.Rounded.WatchLater
         WidgetStarterTemplate.MEDIA_DECK -> Icons.Rounded.MusicNote
         WidgetStarterTemplate.SYSTEM_PILL -> Icons.Rounded.Memory
     }

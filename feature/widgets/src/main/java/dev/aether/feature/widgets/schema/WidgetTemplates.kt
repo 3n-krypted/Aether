@@ -2,6 +2,8 @@ package dev.aether.feature.widgets.schema
 
 import dev.aether.feature.widgets.model.WidgetSlot
 import java.util.Locale
+import kotlin.math.cos
+import kotlin.math.sin
 
 enum class WidgetCanvasPreset(
     val slot: WidgetSlot,
@@ -24,26 +26,36 @@ enum class WidgetStarterTemplate(
     val defaultName: String
 ) {
     BLANK("blank", "Blank Canvas", "Transparent canvas", "Untitled Widget"),
-    MINIMAL_CLOCK("minimal_clock", "Minimal Clock", "Ivory time & date", "Minimal Clock"),
-    MEDIA_DECK("media_deck", "Media Deck", "Art & clean controls", "Clean Media Deck"),
+    MINIMAL_CLOCK("minimal_clock", "Minimal Clock", "Adaptive time & date", "Minimal Clock"),
+    LIVE_ANALOG_CLOCK("live_analog_clock", "Live Analog", "Ticking seconds hand", "Live Analog Clock"),
+    MEDIA_DECK("media_deck", "Media Deck", "Art, progress & controls", "Media Deck"),
     SYSTEM_PILL("system_pill", "System Pill", "Battery, RAM & disk", "System Pill")
 }
 
 object WidgetTemplates {
 
-    private const val CARD_BG = "#E6141416"
-    private const val CARD_BORDER = "#24E1E0DC"
-    private const val SURFACE_CHIP = "#FF1E1E22"
-    private const val SURFACE_BTN = "#FF26262C"
-    private const val INK_PRIMARY = "#E1E0DC"
-    private const val INK_SECONDARY = "#989792"
-    private const val INK_MUTED = "#6E6D6A"
-    private const val INK_ON_ACCENT = "#0B0B0D"
-    private const val TRACK_DARK = "#FF2A2A30"
+    // Adaptive Material Mono Dark / Light color formulas (borderless M3 cards)
+    private const val CARD_BG = "\$if(si(darkmode)=1, #FF161618, #FFF5F5F7)\$"
+    private const val SURFACE_CHIP = "\$if(si(darkmode)=1, #FF26262A, #FFE4E4E8)\$"
+    private const val SURFACE_BTN = "\$if(si(darkmode)=1, #FF26262A, #FFE4E4E8)\$"
+    private const val TRACK_COLOR = "\$if(si(darkmode)=1, #FF34343A, #FFD4D4DA)\$"
+    private const val DIAL_BG = "\$if(si(darkmode)=1, #FF1F1F23, #FFEAEAEE)\$"
+    private const val INK_PRIMARY = "\$if(si(darkmode)=1, #FFF2F2F4, #FF161618)\$"
+    private const val INK_SECONDARY = "\$if(si(darkmode)=1, #FFA0A0A8, #FF5E5E66)\$"
+    private const val INK_MUTED = "\$if(si(darkmode)=1, #FF6E6E76, #FF8A8A94)\$"
+    private const val INK_ON_ACCENT = "\$if(si(darkmode)=1, #FF161618, #FFF5F5F7)\$"
+    private const val DIVIDER_COLOR = "\$if(si(darkmode)=1, #FF2C2C32, #FFDCDCDE)\$"
+    private const val SECOND_ACCENT = "#FFEF5350"
 
     private const val ICON_PREV = "M6 6h2v12H6zm3.5 6l8.5 6V6z"
     private const val ICON_NEXT = "M6 18l8.5-6L6 6v12zM16 6v12h2V6h-2z"
+    private const val ICON_PLAY = "M8 5v14l11-7z"
+    private const val ICON_PAUSE = "M6 19h4V5H6v14zm8-14v14h4V5h-4z"
     private const val ICON_MUSIC = "M12 3v10.55c-.59-.34-1.27-.55-2-.55-2.21 0-4 1.79-4 4s1.79 4 4 4 4-1.79 4-4V7h4V3h-6z"
+
+    private const val VISIBLE_PLAYING = "\$if(mi(state)=PLAYING, 1, 0)\$"
+    private const val VISIBLE_NOT_PLAYING = "\$if(mi(state)=PLAYING, 0, 1)\$"
+    private const val ALARM_OR_STATUS = "\$if(si(alarmt)!=\"\", si(alarmt), bi(status))\$"
 
     fun buildPreset(
         template: WidgetStarterTemplate,
@@ -59,27 +71,26 @@ object WidgetTemplates {
         val w = canvasPreset.width
         val h = canvasPreset.height
         val corner = when (canvasPreset) {
-            WidgetCanvasPreset.SLOT_2X1, WidgetCanvasPreset.SLOT_4X1 -> 22f
+            WidgetCanvasPreset.SLOT_2X1, WidgetCanvasPreset.SLOT_4X1 -> 24f
             WidgetCanvasPreset.SLOT_4X4 -> 28f
-            else -> 24f
+            else -> 26f
         }
 
         val canvas = CanvasSpec(
             width = w,
             height = h,
             cornerRadius = corner,
-            backgroundColor = CARD_BG
+            backgroundColor = "#00000000"
         )
 
-        val borderLayer = ShapeLayer(
+        val backdrop = ShapeLayer(
             shape = "rect",
-            x = 0.75f,
-            y = 0.75f,
-            width = w - 1.5f,
-            height = h - 1.5f,
-            cornerRadius = (corner - 0.75f).coerceAtLeast(0f),
-            strokeColor = CARD_BORDER,
-            strokeWidth = 1.2f
+            x = 0f,
+            y = 0f,
+            width = w,
+            height = h,
+            cornerRadius = corner,
+            fillColor = CARD_BG
         )
 
         return when (template) {
@@ -88,7 +99,7 @@ object WidgetTemplates {
                 id = slug,
                 name = cleanName,
                 author = "Aether Studio",
-                canvas = canvas.copy(backgroundColor = "#00000000"),
+                canvas = canvas,
                 layers = emptyList(),
                 touchZones = emptyList()
             )
@@ -97,7 +108,15 @@ object WidgetTemplates {
                 id = slug,
                 name = cleanName,
                 canvas = canvas,
-                borderLayer = borderLayer,
+                backdrop = backdrop,
+                preset = canvasPreset
+            )
+
+            WidgetStarterTemplate.LIVE_ANALOG_CLOCK -> buildLiveAnalogClock(
+                id = slug,
+                name = cleanName,
+                canvas = canvas,
+                backdrop = backdrop,
                 preset = canvasPreset
             )
 
@@ -105,7 +124,7 @@ object WidgetTemplates {
                 id = slug,
                 name = cleanName,
                 canvas = canvas,
-                borderLayer = borderLayer,
+                backdrop = backdrop,
                 preset = canvasPreset
             )
 
@@ -113,7 +132,7 @@ object WidgetTemplates {
                 id = slug,
                 name = cleanName,
                 canvas = canvas,
-                borderLayer = borderLayer,
+                backdrop = backdrop,
                 preset = canvasPreset
             )
         }
@@ -123,12 +142,12 @@ object WidgetTemplates {
         id: String,
         name: String,
         canvas: CanvasSpec,
-        borderLayer: ShapeLayer,
+        backdrop: ShapeLayer,
         preset: WidgetCanvasPreset
     ): WidgetPreset {
         val w = canvas.width
         val h = canvas.height
-        val layers = mutableListOf<WidgetLayer>(borderLayer)
+        val layers = mutableListOf<WidgetLayer>(backdrop)
 
         when (preset) {
             WidgetCanvasPreset.SLOT_2X1 -> {
@@ -139,7 +158,7 @@ object WidgetTemplates {
                     height = 18f,
                     text = "{{day_short}} · {{month_short}} {{day_num}}",
                     fontSize = 11f,
-                    fontWeight = "medium",
+                    fontWeight = "semibold",
                     color = INK_SECONDARY,
                     align = "center",
                     verticalAlign = "center",
@@ -153,7 +172,7 @@ object WidgetTemplates {
                     height = 54f,
                     text = "{{time:HH:mm}}",
                     fontSize = 42f,
-                    fontWeight = "light",
+                    fontWeight = "medium",
                     color = INK_PRIMARY,
                     align = "center",
                     verticalAlign = "center",
@@ -169,7 +188,7 @@ object WidgetTemplates {
                     height = 64f,
                     text = "{{time:HH:mm}}",
                     fontSize = 48f,
-                    fontWeight = "light",
+                    fontWeight = "medium",
                     color = INK_PRIMARY,
                     align = "left",
                     verticalAlign = "center",
@@ -194,7 +213,7 @@ object WidgetTemplates {
                     y = 50f,
                     width = 164f,
                     height = 20f,
-                    text = "BAT {{battery}}% · {{next_alarm_time}}",
+                    text = "BAT {{battery}}%  ·  $ALARM_OR_STATUS",
                     fontSize = 11f,
                     fontWeight = "medium",
                     color = INK_SECONDARY,
@@ -226,27 +245,27 @@ object WidgetTemplates {
                     height = 78f,
                     text = "{{time:HH:mm}}",
                     fontSize = 54f,
-                    fontWeight = "light",
+                    fontWeight = "medium",
                     color = INK_PRIMARY,
                     align = "center",
                     verticalAlign = "center",
                     letterSpacing = -0.04f
                 )
                 layers += ShapeLayer(
-                    shape = "line",
+                    shape = "rect",
                     x = 64f,
                     y = 146f,
                     width = 72f,
-                    height = 2f,
-                    strokeColor = CARD_BORDER,
-                    strokeWidth = 1.2f
+                    height = 1.5f,
+                    cornerRadius = 1f,
+                    fillColor = DIVIDER_COLOR
                 )
                 layers += TextLayer(
                     x = 18f,
                     y = 156f,
                     width = w - 36f,
                     height = 20f,
-                    text = "{{battery}}% · {{battery_state}}",
+                    text = "{{battery}}%  ·  $ALARM_OR_STATUS",
                     fontSize = 11f,
                     fontWeight = "medium",
                     color = INK_MUTED,
@@ -278,7 +297,7 @@ object WidgetTemplates {
                     height = 92f,
                     text = "{{time:HH:mm}}",
                     fontSize = 76f,
-                    fontWeight = "light",
+                    fontWeight = "medium",
                     color = INK_PRIMARY,
                     align = "center",
                     verticalAlign = "center",
@@ -289,7 +308,7 @@ object WidgetTemplates {
                     y = 146f,
                     width = w - 52f,
                     height = 20f,
-                    text = "BATTERY {{battery}}%  ·  ALARM {{next_alarm_time}}",
+                    text = "BAT {{battery}}%  ·  $ALARM_OR_STATUS",
                     fontSize = 11f,
                     fontWeight = "medium",
                     color = INK_MUTED,
@@ -321,7 +340,7 @@ object WidgetTemplates {
                     height = 128f,
                     text = "{{time:HH:mm}}",
                     fontSize = 104f,
-                    fontWeight = "light",
+                    fontWeight = "medium",
                     color = INK_PRIMARY,
                     align = "center",
                     verticalAlign = "center",
@@ -341,20 +360,20 @@ object WidgetTemplates {
                     letterSpacing = 0.04f
                 )
                 layers += ShapeLayer(
-                    shape = "line",
+                    shape = "rect",
                     x = 120f,
                     y = 282f,
                     width = 160f,
-                    height = 2f,
-                    strokeColor = CARD_BORDER,
-                    strokeWidth = 1.2f
+                    height = 1.5f,
+                    cornerRadius = 1f,
+                    fillColor = DIVIDER_COLOR
                 )
                 layers += TextLayer(
                     x = 32f,
                     y = 310f,
                     width = w - 64f,
                     height = 24f,
-                    text = "BAT {{battery}}%  ·  RAM {{ram_used}}  ·  {{storage_free}} FREE",
+                    text = "BAT {{battery}}%  ·  $ALARM_OR_STATUS  ·  {{ram_used}} RAM",
                     fontSize = 12f,
                     fontWeight = "medium",
                     color = INK_MUTED,
@@ -374,13 +393,408 @@ object WidgetTemplates {
             layers = layers,
             touchZones = listOf(
                 TouchZone(
-                    id = "refresh_clock",
+                    id = "open_clock",
                     x = 0f,
                     y = 0f,
                     width = w,
                     height = h,
-                    action = RefreshAction
+                    action = OpenUriAction("aether://clock")
                 )
+            )
+        )
+    }
+
+    private fun buildAnalogDialLayers(
+        cx: Float,
+        cy: Float,
+        diameter: Float,
+        cardinalOnly: Boolean
+    ): List<WidgetLayer> {
+        val r = diameter * 0.5f
+        val list = mutableListOf<WidgetLayer>()
+        list += ShapeLayer(
+            shape = "circle",
+            x = cx - r,
+            y = cy - r,
+            width = diameter,
+            height = diameter,
+            fillColor = DIAL_BG
+        )
+
+        val tickCount = if (cardinalOnly) 4 else 12
+        val stepDeg = 360f / tickCount
+        for (i in 0 until tickCount) {
+            val deg = i * stepDeg
+            val isCardinal = if (cardinalOnly) true else (i % 3 == 0)
+            val rad = Math.toRadians((deg - 90f).toDouble())
+            val tickLen = if (isCardinal) diameter * 0.095f else diameter * 0.055f
+            val tickW = if (isCardinal) (diameter * 0.022f).coerceAtLeast(1.8f) else (diameter * 0.014f).coerceAtLeast(1.2f)
+            val dist = r - diameter * 0.08f - tickLen * 0.5f
+            val tx = cx + (cos(rad) * dist).toFloat()
+            val ty = cy + (sin(rad) * dist).toFloat()
+            list += ShapeLayer(
+                shape = "pill",
+                x = tx - tickW * 0.5f,
+                y = ty - tickLen * 0.5f,
+                width = tickW,
+                height = tickLen,
+                fillColor = if (isCardinal) INK_PRIMARY else INK_MUTED,
+                rotation = deg.toString(),
+                pivotX = 0.5f,
+                pivotY = 0.5f
+            )
+        }
+
+        val hourW = (diameter * 0.044f).coerceAtLeast(3f)
+        val hourLen = r * 0.50f
+        list += ShapeLayer(
+            shape = "pill",
+            x = cx - hourW * 0.5f,
+            y = cy - hourLen,
+            width = hourW,
+            height = hourLen,
+            fillColor = INK_PRIMARY,
+            rotation = "{{hour_angle}}",
+            pivotX = 0.5f,
+            pivotY = 1f
+        )
+
+        val minW = (diameter * 0.030f).coerceAtLeast(2.2f)
+        val minLen = r * 0.72f
+        list += ShapeLayer(
+            shape = "pill",
+            x = cx - minW * 0.5f,
+            y = cy - minLen,
+            width = minW,
+            height = minLen,
+            fillColor = INK_PRIMARY,
+            rotation = "{{minute_angle}}",
+            pivotX = 0.5f,
+            pivotY = 1f
+        )
+
+        val secW = (diameter * 0.015f).coerceAtLeast(1.3f)
+        val secTotal = r * 0.96f
+        val secPivotY = 0.80f
+        list += ShapeLayer(
+            shape = "pill",
+            x = cx - secW * 0.5f,
+            y = cy - secTotal * secPivotY,
+            width = secW,
+            height = secTotal,
+            fillColor = SECOND_ACCENT,
+            rotation = "{{second_angle}}",
+            pivotX = 0.5f,
+            pivotY = secPivotY
+        )
+
+        val capD = (diameter * 0.068f).coerceAtLeast(5f)
+        list += ShapeLayer(
+            shape = "circle",
+            x = cx - capD * 0.5f,
+            y = cy - capD * 0.5f,
+            width = capD,
+            height = capD,
+            fillColor = SECOND_ACCENT
+        )
+        val innerCapD = capD * 0.44f
+        list += ShapeLayer(
+            shape = "circle",
+            x = cx - innerCapD * 0.5f,
+            y = cy - innerCapD * 0.5f,
+            width = innerCapD,
+            height = innerCapD,
+            fillColor = DIAL_BG
+        )
+        return list
+    }
+
+    private fun buildLiveAnalogClock(
+        id: String,
+        name: String,
+        canvas: CanvasSpec,
+        backdrop: ShapeLayer,
+        preset: WidgetCanvasPreset
+    ): WidgetPreset {
+        val w = canvas.width
+        val h = canvas.height
+        val layers = mutableListOf<WidgetLayer>(backdrop)
+
+        when (preset) {
+            WidgetCanvasPreset.SLOT_2X1 -> {
+                layers += buildAnalogDialLayers(cx = 50f, cy = 50f, diameter = 72f, cardinalOnly = true)
+                layers += TextLayer(
+                    x = 96f,
+                    y = 24f,
+                    width = 90f,
+                    height = 24f,
+                    text = "{{time:HH:mm:ss}}",
+                    fontSize = 18f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.02f
+                )
+                layers += TextLayer(
+                    x = 96f,
+                    y = 50f,
+                    width = 90f,
+                    height = 18f,
+                    text = "{{day_short}} {{day_num}}",
+                    fontSize = 11f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.10f,
+                    uppercase = true
+                )
+                layers += TextLayer(
+                    x = 96f,
+                    y = 68f,
+                    width = 90f,
+                    height = 16f,
+                    text = "BAT {{battery}}%",
+                    fontSize = 10f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center"
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_4X1 -> {
+                layers += buildAnalogDialLayers(cx = 54f, cy = 50f, diameter = 74f, cardinalOnly = true)
+                layers += TextLayer(
+                    x = 106f,
+                    y = 22f,
+                    width = 166f,
+                    height = 38f,
+                    text = "{{time:HH:mm:ss}}",
+                    fontSize = 30f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.03f
+                )
+                layers += TextLayer(
+                    x = 106f,
+                    y = 60f,
+                    width = 166f,
+                    height = 18f,
+                    text = "{{day_short}} · {{month_short}} {{day_num}}",
+                    fontSize = 11.5f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.12f,
+                    uppercase = true
+                )
+                layers += TextLayer(
+                    x = 278f,
+                    y = 30f,
+                    width = 98f,
+                    height = 20f,
+                    text = "BAT {{battery}}%",
+                    fontSize = 13f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "right",
+                    verticalAlign = "center"
+                )
+                layers += TextLayer(
+                    x = 278f,
+                    y = 52f,
+                    width = 98f,
+                    height = 18f,
+                    text = ALARM_OR_STATUS,
+                    fontSize = 11f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "right",
+                    verticalAlign = "center"
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_2X2 -> {
+                layers += buildAnalogDialLayers(cx = 100f, cy = 94f, diameter = 148f, cardinalOnly = false)
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 64f,
+                    y = 172f,
+                    width = 72f,
+                    height = 18f,
+                    fillColor = SURFACE_CHIP
+                )
+                layers += TextLayer(
+                    x = 64f,
+                    y = 172f,
+                    width = 72f,
+                    height = 18f,
+                    text = "{{day_short}} {{day_num}}",
+                    fontSize = 9.5f,
+                    fontWeight = "bold",
+                    color = INK_SECONDARY,
+                    align = "center",
+                    verticalAlign = "center",
+                    letterSpacing = 0.10f,
+                    uppercase = true
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_4X2 -> {
+                layers += buildAnalogDialLayers(cx = 98f, cy = 95f, diameter = 152f, cardinalOnly = false)
+                layers += TextLayer(
+                    x = 196f,
+                    y = 38f,
+                    width = 180f,
+                    height = 20f,
+                    text = "{{day_short}} · {{month_short}} {{day_num}}",
+                    fontSize = 12f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.14f,
+                    uppercase = true
+                )
+                layers += TextLayer(
+                    x = 196f,
+                    y = 66f,
+                    width = 180f,
+                    height = 54f,
+                    text = "{{time:HH:mm:ss}}",
+                    fontSize = 36f,
+                    fontWeight = "medium",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = -0.03f
+                )
+                layers += ShapeLayer(
+                    shape = "rect",
+                    x = 196f,
+                    y = 128f,
+                    width = 48f,
+                    height = 2f,
+                    cornerRadius = 1f,
+                    fillColor = SECOND_ACCENT
+                )
+                layers += TextLayer(
+                    x = 196f,
+                    y = 138f,
+                    width = 180f,
+                    height = 20f,
+                    text = "BAT {{battery}}%  ·  $ALARM_OR_STATUS",
+                    fontSize = 11.5f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.06f
+                )
+            }
+
+            WidgetCanvasPreset.SLOT_4X4 -> {
+                layers += buildAnalogDialLayers(cx = 200f, cy = 166f, diameter = 264f, cardinalOnly = false)
+                layers += ShapeLayer(
+                    shape = "pill",
+                    x = 36f,
+                    y = 326f,
+                    width = 328f,
+                    height = 44f,
+                    fillColor = SURFACE_CHIP
+                )
+                layers += TextLayer(
+                    x = 56f,
+                    y = 326f,
+                    width = 148f,
+                    height = 44f,
+                    text = "{{day_short}} · {{month_short}} {{day_num}}",
+                    fontSize = 12.5f,
+                    fontWeight = "semibold",
+                    color = INK_PRIMARY,
+                    align = "left",
+                    verticalAlign = "center",
+                    letterSpacing = 0.12f,
+                    uppercase = true
+                )
+                layers += TextLayer(
+                    x = 204f,
+                    y = 326f,
+                    width = 140f,
+                    height = 44f,
+                    text = "{{time:HH:mm:ss}}  ·  {{battery}}%",
+                    fontSize = 12.5f,
+                    fontWeight = "semibold",
+                    color = INK_SECONDARY,
+                    align = "right",
+                    verticalAlign = "center"
+                )
+            }
+        }
+
+        return WidgetPreset(
+            schemaVersion = 2,
+            id = id,
+            name = name,
+            author = "Aether Studio",
+            canvas = canvas,
+            layers = layers,
+            touchZones = listOf(
+                TouchZone(
+                    id = "open_clock",
+                    x = 0f,
+                    y = 0f,
+                    width = w,
+                    height = h,
+                    action = OpenUriAction("aether://clock")
+                )
+            )
+        )
+    }
+
+    private fun buildPlayPauseVectorLayers(
+        btnX: Float,
+        btnY: Float,
+        btnSize: Float,
+        iconSize: Float
+    ): List<WidgetLayer> {
+        val ix = btnX + (btnSize - iconSize) * 0.5f
+        val iy = btnY + (btnSize - iconSize) * 0.5f
+        return listOf(
+            ShapeLayer(
+                shape = "circle",
+                x = btnX,
+                y = btnY,
+                width = btnSize,
+                height = btnSize,
+                fillColor = INK_PRIMARY
+            ),
+            PathLayer(
+                x = ix + iconSize * 0.05f,
+                y = iy,
+                width = iconSize,
+                height = iconSize,
+                viewportWidth = 24f,
+                viewportHeight = 24f,
+                pathData = ICON_PLAY,
+                fillColor = INK_ON_ACCENT,
+                visibleWhen = VISIBLE_NOT_PLAYING
+            ),
+            PathLayer(
+                x = ix,
+                y = iy,
+                width = iconSize,
+                height = iconSize,
+                viewportWidth = 24f,
+                viewportHeight = 24f,
+                pathData = ICON_PAUSE,
+                fillColor = INK_ON_ACCENT,
+                visibleWhen = VISIBLE_PLAYING
             )
         )
     }
@@ -389,12 +803,12 @@ object WidgetTemplates {
         id: String,
         name: String,
         canvas: CanvasSpec,
-        borderLayer: ShapeLayer,
+        backdrop: ShapeLayer,
         preset: WidgetCanvasPreset
     ): WidgetPreset {
         val w = canvas.width
         val h = canvas.height
-        val layers = mutableListOf<WidgetLayer>(borderLayer)
+        val layers = mutableListOf<WidgetLayer>(backdrop)
         val zones = mutableListOf<TouchZone>()
 
         when (preset) {
@@ -429,9 +843,9 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 94f,
-                    y = 16f,
+                    y = 14f,
                     width = 94f,
-                    height = 22f,
+                    height = 20f,
                     text = "{{media_title}}",
                     fontSize = 13f,
                     fontWeight = "semibold",
@@ -442,7 +856,7 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 94f,
-                    y = 36f,
+                    y = 33f,
                     width = 94f,
                     height = 16f,
                     text = "{{media_artist}}",
@@ -454,36 +868,28 @@ object WidgetTemplates {
                     maxLines = 1
                 )
                 layers += ShapeLayer(
-                    shape = "circle",
-                    x = 104f,
-                    y = 56f,
-                    width = 32f,
-                    height = 32f,
-                    fillColor = INK_PRIMARY
+                    shape = "bar",
+                    x = 94f,
+                    y = 51f,
+                    width = 92f,
+                    height = 3f,
+                    cornerRadius = 1.5f,
+                    fillColor = INK_PRIMARY,
+                    trackColor = TRACK_COLOR,
+                    progressToken = "{{media_pct}}"
                 )
-                layers += TextLayer(
-                    x = 104f,
-                    y = 56f,
-                    width = 32f,
-                    height = 32f,
-                    text = "{{media_play_icon}}",
-                    fontSize = 13f,
-                    fontWeight = "bold",
-                    color = INK_ON_ACCENT,
-                    align = "center",
-                    verticalAlign = "center"
-                )
+                layers += buildPlayPauseVectorLayers(btnX = 104f, btnY = 58f, btnSize = 30f, iconSize = 16f)
                 layers += ShapeLayer(
                     shape = "circle",
                     x = 144f,
-                    y = 56f,
-                    width = 32f,
-                    height = 32f,
+                    y = 58f,
+                    width = 30f,
+                    height = 30f,
                     fillColor = SURFACE_BTN
                 )
                 layers += PathLayer(
-                    x = 152f,
-                    y = 64f,
+                    x = 151f,
+                    y = 65f,
                     width = 16f,
                     height = 16f,
                     viewportWidth = 24f,
@@ -491,9 +897,10 @@ object WidgetTemplates {
                     pathData = ICON_NEXT,
                     fillColor = INK_PRIMARY
                 )
-                zones += TouchZone("open_media", 10f, 10f, 82f, 80f, OpenMediaAppAction)
-                zones += TouchZone("play_pause", 98f, 52f, 42f, 40f, MediaPlayPauseAction)
-                zones += TouchZone("next", 142f, 52f, 42f, 40f, MediaNextAction)
+                zones += TouchZone("open_media", 0f, 0f, 198f, 52f, OpenMediaAppAction)
+                zones += TouchZone("open_media_art", 0f, 52f, 94f, 48f, OpenMediaAppAction)
+                zones += TouchZone("play_pause", 96f, 54f, 44f, 44f, MediaPlayPauseAction)
+                zones += TouchZone("next", 142f, 54f, 46f, 44f, MediaNextAction)
             }
 
             WidgetCanvasPreset.SLOT_4X1 -> {
@@ -527,9 +934,9 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 98f,
-                    y = 22f,
+                    y = 18f,
                     width = 156f,
-                    height = 26f,
+                    height = 24f,
                     text = "{{media_title}}",
                     fontSize = 15f,
                     fontWeight = "semibold",
@@ -540,9 +947,9 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 98f,
-                    y = 50f,
+                    y = 43f,
                     width = 156f,
-                    height = 22f,
+                    height = 18f,
                     text = "{{media_artist}}",
                     fontSize = 12f,
                     fontWeight = "normal",
@@ -550,6 +957,17 @@ object WidgetTemplates {
                     align = "left",
                     verticalAlign = "center",
                     maxLines = 1
+                )
+                layers += ShapeLayer(
+                    shape = "bar",
+                    x = 98f,
+                    y = 67f,
+                    width = 150f,
+                    height = 3.5f,
+                    cornerRadius = 2f,
+                    fillColor = INK_PRIMARY,
+                    trackColor = TRACK_COLOR,
+                    progressToken = "{{media_pct}}"
                 )
                 layers += ShapeLayer(
                     shape = "circle",
@@ -569,26 +987,7 @@ object WidgetTemplates {
                     pathData = ICON_PREV,
                     fillColor = INK_PRIMARY
                 )
-                layers += ShapeLayer(
-                    shape = "circle",
-                    x = 304f,
-                    y = 29f,
-                    width = 42f,
-                    height = 42f,
-                    fillColor = INK_PRIMARY
-                )
-                layers += TextLayer(
-                    x = 304f,
-                    y = 29f,
-                    width = 42f,
-                    height = 42f,
-                    text = "{{media_play_icon}}",
-                    fontSize = 16f,
-                    fontWeight = "bold",
-                    color = INK_ON_ACCENT,
-                    align = "center",
-                    verticalAlign = "center"
-                )
+                layers += buildPlayPauseVectorLayers(btnX = 304f, btnY = 29f, btnSize = 42f, iconSize = 20f)
                 layers += ShapeLayer(
                     shape = "circle",
                     x = 352f,
@@ -607,25 +1006,25 @@ object WidgetTemplates {
                     pathData = ICON_NEXT,
                     fillColor = INK_PRIMARY
                 )
-                zones += TouchZone("open_media", 12f, 12f, 240f, 76f, OpenMediaAppAction)
-                zones += TouchZone("prev", 258f, 24f, 44f, 52f, MediaPrevAction)
-                zones += TouchZone("play_pause", 302f, 24f, 46f, 52f, MediaPlayPauseAction)
-                zones += TouchZone("next", 350f, 24f, 44f, 52f, MediaNextAction)
+                zones += TouchZone("open_media", 0f, 0f, 256f, 100f, OpenMediaAppAction)
+                zones += TouchZone("prev", 256f, 20f, 46f, 60f, MediaPrevAction)
+                zones += TouchZone("play_pause", 302f, 20f, 48f, 60f, MediaPlayPauseAction)
+                zones += TouchZone("next", 350f, 20f, 48f, 60f, MediaNextAction)
             }
 
             WidgetCanvasPreset.SLOT_2X2 -> {
                 layers += ShapeLayer(
                     shape = "rect",
-                    x = 18f,
-                    y = 16f,
-                    width = 64f,
-                    height = 64f,
-                    cornerRadius = 16f,
+                    x = 16f,
+                    y = 14f,
+                    width = 60f,
+                    height = 60f,
+                    cornerRadius = 15f,
                     fillColor = SURFACE_CHIP
                 )
                 layers += PathLayer(
-                    x = 38f,
-                    y = 36f,
+                    x = 34f,
+                    y = 32f,
                     width = 24f,
                     height = 24f,
                     viewportWidth = 24f,
@@ -634,18 +1033,18 @@ object WidgetTemplates {
                     fillColor = INK_MUTED
                 )
                 layers += ImageLayer(
-                    x = 18f,
-                    y = 16f,
-                    width = 64f,
-                    height = 64f,
+                    x = 16f,
+                    y = 14f,
+                    width = 60f,
+                    height = 60f,
                     src = "{{media_art}}",
                     scaleType = "crop",
-                    cornerRadius = 16f
+                    cornerRadius = 15f
                 )
                 layers += TextLayer(
-                    x = 92f,
-                    y = 20f,
-                    width = 92f,
+                    x = 86f,
+                    y = 24f,
+                    width = 98f,
                     height = 16f,
                     text = "{{media_state}}",
                     fontSize = 9.5f,
@@ -657,12 +1056,24 @@ object WidgetTemplates {
                     uppercase = true
                 )
                 layers += TextLayer(
-                    x = 18f,
-                    y = 88f,
-                    width = w - 36f,
-                    height = 26f,
+                    x = 86f,
+                    y = 42f,
+                    width = 98f,
+                    height = 16f,
+                    text = "{{media_pos}} / {{media_dur}}",
+                    fontSize = 10f,
+                    fontWeight = "medium",
+                    color = INK_SECONDARY,
+                    align = "left",
+                    verticalAlign = "center"
+                )
+                layers += TextLayer(
+                    x = 16f,
+                    y = 82f,
+                    width = w - 32f,
+                    height = 24f,
                     text = "{{media_title}}",
-                    fontSize = 15f,
+                    fontSize = 14.5f,
                     fontWeight = "semibold",
                     color = INK_PRIMARY,
                     align = "left",
@@ -670,17 +1081,28 @@ object WidgetTemplates {
                     maxLines = 1
                 )
                 layers += TextLayer(
-                    x = 18f,
-                    y = 114f,
-                    width = w - 36f,
-                    height = 20f,
+                    x = 16f,
+                    y = 106f,
+                    width = w - 32f,
+                    height = 18f,
                     text = "{{media_artist}}",
-                    fontSize = 12f,
+                    fontSize = 11.5f,
                     fontWeight = "normal",
                     color = INK_SECONDARY,
                     align = "left",
                     verticalAlign = "center",
                     maxLines = 1
+                )
+                layers += ShapeLayer(
+                    shape = "bar",
+                    x = 16f,
+                    y = 130f,
+                    width = w - 32f,
+                    height = 4f,
+                    cornerRadius = 2f,
+                    fillColor = INK_PRIMARY,
+                    trackColor = TRACK_COLOR,
+                    progressToken = "{{media_pct}}"
                 )
                 layers += ShapeLayer(
                     shape = "circle",
@@ -700,26 +1122,7 @@ object WidgetTemplates {
                     pathData = ICON_PREV,
                     fillColor = INK_PRIMARY
                 )
-                layers += ShapeLayer(
-                    shape = "circle",
-                    x = 78f,
-                    y = 143f,
-                    width = 44f,
-                    height = 44f,
-                    fillColor = INK_PRIMARY
-                )
-                layers += TextLayer(
-                    x = 78f,
-                    y = 143f,
-                    width = 44f,
-                    height = 44f,
-                    text = "{{media_play_icon}}",
-                    fontSize = 16f,
-                    fontWeight = "bold",
-                    color = INK_ON_ACCENT,
-                    align = "center",
-                    verticalAlign = "center"
-                )
+                layers += buildPlayPauseVectorLayers(btnX = 78f, btnY = 143f, btnSize = 44f, iconSize = 21f)
                 layers += ShapeLayer(
                     shape = "circle",
                     x = 138f,
@@ -738,10 +1141,10 @@ object WidgetTemplates {
                     pathData = ICON_NEXT,
                     fillColor = INK_PRIMARY
                 )
-                zones += TouchZone("open_media", 14f, 14f, 172f, 120f, OpenMediaAppAction)
-                zones += TouchZone("prev", 18f, 140f, 50f, 50f, MediaPrevAction)
-                zones += TouchZone("play_pause", 74f, 138f, 52f, 52f, MediaPlayPauseAction)
-                zones += TouchZone("next", 132f, 140f, 50f, 50f, MediaNextAction)
+                zones += TouchZone("open_media", 0f, 0f, w, 134f, OpenMediaAppAction)
+                zones += TouchZone("prev", 14f, 138f, 54f, 56f, MediaPrevAction)
+                zones += TouchZone("play_pause", 72f, 136f, 56f, 58f, MediaPlayPauseAction)
+                zones += TouchZone("next", 132f, 138f, 54f, 56f, MediaNextAction)
             }
 
             WidgetCanvasPreset.SLOT_4X2 -> {
@@ -775,11 +1178,11 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 186f,
-                    y = 22f,
+                    y = 18f,
                     width = 192f,
-                    height = 18f,
+                    height = 16f,
                     text = "{{media_state}}",
-                    fontSize = 10.5f,
+                    fontSize = 10f,
                     fontWeight = "bold",
                     color = INK_MUTED,
                     align = "left",
@@ -789,105 +1192,136 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 186f,
-                    y = 44f,
+                    y = 36f,
                     width = 192f,
-                    height = 46f,
+                    height = 28f,
                     text = "{{media_title}}",
-                    fontSize = 18f,
+                    fontSize = 17.5f,
                     fontWeight = "semibold",
                     color = INK_PRIMARY,
                     align = "left",
-                    verticalAlign = "top",
-                    maxLines = 2
+                    verticalAlign = "center",
+                    maxLines = 1
                 )
                 layers += TextLayer(
                     x = 186f,
-                    y = 92f,
+                    y = 63f,
                     width = 192f,
-                    height = 20f,
+                    height = 18f,
                     text = "{{media_artist}}",
-                    fontSize = 13f,
-                    fontWeight = "normal",
+                    fontSize = 12.5f,
+                    fontWeight = "medium",
                     color = INK_SECONDARY,
                     align = "left",
                     verticalAlign = "center",
                     maxLines = 1
                 )
+                layers += TextLayer(
+                    x = 186f,
+                    y = 80f,
+                    width = 192f,
+                    height = 16f,
+                    text = "{{media_album}}",
+                    fontSize = 10.5f,
+                    fontWeight = "normal",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center",
+                    maxLines = 1,
+                    visibleWhen = "\$if(mi(album)!=\"\", 1, 0)\$"
+                )
+                layers += ShapeLayer(
+                    shape = "bar",
+                    x = 186f,
+                    y = 103f,
+                    width = 192f,
+                    height = 4f,
+                    cornerRadius = 2f,
+                    fillColor = INK_PRIMARY,
+                    trackColor = TRACK_COLOR,
+                    progressToken = "{{media_pct}}"
+                )
+                layers += TextLayer(
+                    x = 186f,
+                    y = 109f,
+                    width = 90f,
+                    height = 14f,
+                    text = "{{media_pos}}",
+                    fontSize = 9.5f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center"
+                )
+                layers += TextLayer(
+                    x = 288f,
+                    y = 109f,
+                    width = 90f,
+                    height = 14f,
+                    text = "{{media_dur}}",
+                    fontSize = 9.5f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "right",
+                    verticalAlign = "center"
+                )
                 layers += ShapeLayer(
                     shape = "circle",
-                    x = 190f,
-                    y = 124f,
-                    width = 44f,
-                    height = 44f,
+                    x = 194f,
+                    y = 130f,
+                    width = 40f,
+                    height = 40f,
                     fillColor = SURFACE_BTN
                 )
                 layers += PathLayer(
-                    x = 201f,
-                    y = 135f,
-                    width = 22f,
-                    height = 22f,
+                    x = 204f,
+                    y = 140f,
+                    width = 20f,
+                    height = 20f,
                     viewportWidth = 24f,
                     viewportHeight = 24f,
                     pathData = ICON_PREV,
                     fillColor = INK_PRIMARY
                 )
+                layers += buildPlayPauseVectorLayers(btnX = 252f, btnY = 125f, btnSize = 50f, iconSize = 23f)
                 layers += ShapeLayer(
                     shape = "circle",
-                    x = 250f,
-                    y = 120f,
-                    width = 52f,
-                    height = 52f,
-                    fillColor = INK_PRIMARY
-                )
-                layers += TextLayer(
-                    x = 250f,
-                    y = 120f,
-                    width = 52f,
-                    height = 52f,
-                    text = "{{media_play_icon}}",
-                    fontSize = 19f,
-                    fontWeight = "bold",
-                    color = INK_ON_ACCENT,
-                    align = "center",
-                    verticalAlign = "center"
-                )
-                layers += ShapeLayer(
-                    shape = "circle",
-                    x = 318f,
-                    y = 124f,
-                    width = 44f,
-                    height = 44f,
+                    x = 320f,
+                    y = 130f,
+                    width = 40f,
+                    height = 40f,
                     fillColor = SURFACE_BTN
                 )
                 layers += PathLayer(
-                    x = 329f,
-                    y = 135f,
-                    width = 22f,
-                    height = 22f,
+                    x = 330f,
+                    y = 140f,
+                    width = 20f,
+                    height = 20f,
                     viewportWidth = 24f,
                     viewportHeight = 24f,
                     pathData = ICON_NEXT,
                     fillColor = INK_PRIMARY
                 )
-                zones += TouchZone("open_media", 16f, 16f, 156f, 158f, OpenMediaAppAction)
-                zones += TouchZone("prev", 184f, 118f, 56f, 56f, MediaPrevAction)
-                zones += TouchZone("play_pause", 246f, 116f, 60f, 60f, MediaPlayPauseAction)
-                zones += TouchZone("next", 312f, 118f, 56f, 56f, MediaNextAction)
+                zones += TouchZone("open_media_art", 0f, 0f, 180f, h, OpenMediaAppAction)
+                zones += TouchZone("open_media_meta", 180f, 0f, 220f, 118f, OpenMediaAppAction)
+                zones += TouchZone("prev", 186f, 122f, 56f, 58f, MediaPrevAction)
+                zones += TouchZone("play_pause", 246f, 120f, 62f, 62f, MediaPlayPauseAction)
+                zones += TouchZone("next", 312f, 122f, 58f, 58f, MediaNextAction)
             }
 
             WidgetCanvasPreset.SLOT_4X4 -> {
                 layers += ShapeLayer(
                     shape = "rect",
-                    x = 96f,
-                    y = 28f,
-                    width = 208f,
-                    height = 208f,
+                    x = 104f,
+                    y = 24f,
+                    width = 192f,
+                    height = 192f,
                     cornerRadius = 24f,
                     fillColor = SURFACE_CHIP
                 )
                 layers += PathLayer(
                     x = 172f,
-                    y = 104f,
+                    y = 92f,
                     width = 56f,
                     height = 56f,
                     viewportWidth = 24f,
@@ -896,21 +1330,21 @@ object WidgetTemplates {
                     fillColor = INK_MUTED
                 )
                 layers += ImageLayer(
-                    x = 96f,
-                    y = 28f,
-                    width = 208f,
-                    height = 208f,
+                    x = 104f,
+                    y = 24f,
+                    width = 192f,
+                    height = 192f,
                     src = "{{media_art}}",
                     scaleType = "crop",
                     cornerRadius = 24f
                 )
                 layers += TextLayer(
                     x = 32f,
-                    y = 248f,
+                    y = 224f,
                     width = w - 64f,
-                    height = 18f,
+                    height = 16f,
                     text = "{{media_state}}",
-                    fontSize = 11f,
+                    fontSize = 10.5f,
                     fontWeight = "bold",
                     color = INK_MUTED,
                     align = "center",
@@ -920,9 +1354,9 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 28f,
-                    y = 268f,
+                    y = 242f,
                     width = w - 56f,
-                    height = 30f,
+                    height = 28f,
                     text = "{{media_title}}",
                     fontSize = 21f,
                     fontWeight = "semibold",
@@ -933,28 +1367,77 @@ object WidgetTemplates {
                 )
                 layers += TextLayer(
                     x = 28f,
-                    y = 298f,
+                    y = 270f,
                     width = w - 56f,
-                    height = 22f,
+                    height = 20f,
                     text = "{{media_artist}}",
                     fontSize = 14f,
-                    fontWeight = "normal",
+                    fontWeight = "medium",
                     color = INK_SECONDARY,
                     align = "center",
                     verticalAlign = "center",
                     maxLines = 1
                 )
+                layers += TextLayer(
+                    x = 28f,
+                    y = 289f,
+                    width = w - 56f,
+                    height = 16f,
+                    text = "{{media_album}}",
+                    fontSize = 11.5f,
+                    fontWeight = "normal",
+                    color = INK_MUTED,
+                    align = "center",
+                    verticalAlign = "center",
+                    maxLines = 1,
+                    visibleWhen = "\$if(mi(album)!=\"\", 1, 0)\$"
+                )
+                layers += ShapeLayer(
+                    shape = "bar",
+                    x = 40f,
+                    y = 313f,
+                    width = w - 80f,
+                    height = 5f,
+                    cornerRadius = 2.5f,
+                    fillColor = INK_PRIMARY,
+                    trackColor = TRACK_COLOR,
+                    progressToken = "{{media_pct}}"
+                )
+                layers += TextLayer(
+                    x = 40f,
+                    y = 321f,
+                    width = 80f,
+                    height = 14f,
+                    text = "{{media_pos}}",
+                    fontSize = 10f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "left",
+                    verticalAlign = "center"
+                )
+                layers += TextLayer(
+                    x = w - 120f,
+                    y = 321f,
+                    width = 80f,
+                    height = 14f,
+                    text = "{{media_dur}}",
+                    fontSize = 10f,
+                    fontWeight = "medium",
+                    color = INK_MUTED,
+                    align = "right",
+                    verticalAlign = "center"
+                )
                 layers += ShapeLayer(
                     shape = "circle",
                     x = 96f,
-                    y = 330f,
-                    width = 48f,
-                    height = 48f,
+                    y = 338f,
+                    width = 46f,
+                    height = 46f,
                     fillColor = SURFACE_BTN
                 )
                 layers += PathLayer(
-                    x = 108f,
-                    y = 342f,
+                    x = 107f,
+                    y = 349f,
                     width = 24f,
                     height = 24f,
                     viewportWidth = 24f,
@@ -962,37 +1445,18 @@ object WidgetTemplates {
                     pathData = ICON_PREV,
                     fillColor = INK_PRIMARY
                 )
+                layers += buildPlayPauseVectorLayers(btnX = 172f, btnY = 333f, btnSize = 56f, iconSize = 26f)
                 layers += ShapeLayer(
                     shape = "circle",
-                    x = 171f,
-                    y = 325f,
-                    width = 58f,
-                    height = 58f,
-                    fillColor = INK_PRIMARY
-                )
-                layers += TextLayer(
-                    x = 171f,
-                    y = 325f,
-                    width = 58f,
-                    height = 58f,
-                    text = "{{media_play_icon}}",
-                    fontSize = 22f,
-                    fontWeight = "bold",
-                    color = INK_ON_ACCENT,
-                    align = "center",
-                    verticalAlign = "center"
-                )
-                layers += ShapeLayer(
-                    shape = "circle",
-                    x = 256f,
-                    y = 330f,
-                    width = 48f,
-                    height = 48f,
+                    x = 258f,
+                    y = 338f,
+                    width = 46f,
+                    height = 46f,
                     fillColor = SURFACE_BTN
                 )
                 layers += PathLayer(
-                    x = 268f,
-                    y = 342f,
+                    x = 269f,
+                    y = 349f,
                     width = 24f,
                     height = 24f,
                     viewportWidth = 24f,
@@ -1000,10 +1464,10 @@ object WidgetTemplates {
                     pathData = ICON_NEXT,
                     fillColor = INK_PRIMARY
                 )
-                zones += TouchZone("open_media", 60f, 24f, 280f, 224f, OpenMediaAppAction)
-                zones += TouchZone("prev", 90f, 324f, 60f, 60f, MediaPrevAction)
-                zones += TouchZone("play_pause", 166f, 320f, 68f, 68f, MediaPlayPauseAction)
-                zones += TouchZone("next", 250f, 324f, 60f, 60f, MediaNextAction)
+                zones += TouchZone("open_media", 0f, 0f, w, 316f, OpenMediaAppAction)
+                zones += TouchZone("prev", 84f, 326f, 68f, 66f, MediaPrevAction)
+                zones += TouchZone("play_pause", 164f, 326f, 72f, 66f, MediaPlayPauseAction)
+                zones += TouchZone("next", 248f, 326f, 68f, 66f, MediaNextAction)
             }
         }
 
@@ -1022,12 +1486,12 @@ object WidgetTemplates {
         id: String,
         name: String,
         canvas: CanvasSpec,
-        borderLayer: ShapeLayer,
+        backdrop: ShapeLayer,
         preset: WidgetCanvasPreset
     ): WidgetPreset {
         val w = canvas.width
         val h = canvas.height
-        val layers = mutableListOf<WidgetLayer>(borderLayer)
+        val layers = mutableListOf<WidgetLayer>(backdrop)
 
         when (preset) {
             WidgetCanvasPreset.SLOT_2X1 -> {
@@ -1038,7 +1502,7 @@ object WidgetTemplates {
                     width = 64f,
                     height = 64f,
                     strokeColor = INK_PRIMARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     strokeWidth = 6f,
                     strokeCap = "round",
                     startAngle = -90f,
@@ -1103,7 +1567,7 @@ object WidgetTemplates {
                     width = 64f,
                     height = 64f,
                     strokeColor = INK_PRIMARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     strokeWidth = 6f,
                     strokeCap = "round",
                     startAngle = -90f,
@@ -1152,7 +1616,7 @@ object WidgetTemplates {
                     y = 24f,
                     width = 80f,
                     height = 16f,
-                    text = "MEMORY",
+                    text = "RAM",
                     fontSize = 10f,
                     fontWeight = "bold",
                     color = INK_MUTED,
@@ -1207,7 +1671,7 @@ object WidgetTemplates {
                     width = 100f,
                     height = 100f,
                     strokeColor = INK_PRIMARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     strokeWidth = 8f,
                     strokeCap = "round",
                     startAngle = -90f,
@@ -1298,7 +1762,7 @@ object WidgetTemplates {
                     width = 124f,
                     height = 124f,
                     strokeColor = INK_PRIMARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     strokeWidth = 9f,
                     strokeCap = "round",
                     startAngle = -90f,
@@ -1334,13 +1798,13 @@ object WidgetTemplates {
                     y = 30f,
                     width = 200f,
                     height = 18f,
-                    text = "MEMORY  ·  {{ram_used}}",
+                    text = "RAM  ·  {{ram_used_gb}} ({{ram_used}})",
                     fontSize = 11.5f,
                     fontWeight = "semibold",
                     color = INK_PRIMARY,
                     align = "left",
                     verticalAlign = "center",
-                    letterSpacing = 0.10f
+                    letterSpacing = 0.08f
                 )
                 layers += ShapeLayer(
                     shape = "bar",
@@ -1350,7 +1814,7 @@ object WidgetTemplates {
                     height = 8f,
                     cornerRadius = 4f,
                     fillColor = INK_PRIMARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     progressToken = "{{ram_pct}}"
                 )
                 layers += TextLayer(
@@ -1364,7 +1828,7 @@ object WidgetTemplates {
                     color = INK_PRIMARY,
                     align = "left",
                     verticalAlign = "center",
-                    letterSpacing = 0.10f
+                    letterSpacing = 0.08f
                 )
                 layers += ShapeLayer(
                     shape = "bar",
@@ -1374,7 +1838,7 @@ object WidgetTemplates {
                     height = 8f,
                     cornerRadius = 4f,
                     fillColor = INK_SECONDARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     progressToken = "{{storage_pct}}"
                 )
                 layers += TextLayer(
@@ -1382,7 +1846,7 @@ object WidgetTemplates {
                     y = 136f,
                     width = 198f,
                     height = 20f,
-                    text = "TEMP {{battery_temp}}  ·  DAY {{day_short}}",
+                    text = "TEMP {{battery_temp}}  ·  {{day_short}}",
                     fontSize = 11f,
                     fontWeight = "medium",
                     color = INK_MUTED,
@@ -1413,7 +1877,7 @@ object WidgetTemplates {
                     width = 156f,
                     height = 156f,
                     strokeColor = INK_PRIMARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     strokeWidth = 11f,
                     strokeCap = "round",
                     startAngle = -90f,
@@ -1449,13 +1913,13 @@ object WidgetTemplates {
                     y = 248f,
                     width = w - 72f,
                     height = 20f,
-                    text = "MEMORY  ·  {{ram_used}}",
+                    text = "RAM  ·  {{ram_used_gb}} ({{ram_used}})",
                     fontSize = 12f,
                     fontWeight = "semibold",
                     color = INK_PRIMARY,
                     align = "left",
                     verticalAlign = "center",
-                    letterSpacing = 0.12f
+                    letterSpacing = 0.10f
                 )
                 layers += ShapeLayer(
                     shape = "bar",
@@ -1465,7 +1929,7 @@ object WidgetTemplates {
                     height = 10f,
                     cornerRadius = 5f,
                     fillColor = INK_PRIMARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     progressToken = "{{ram_pct}}"
                 )
                 layers += TextLayer(
@@ -1479,7 +1943,7 @@ object WidgetTemplates {
                     color = INK_PRIMARY,
                     align = "left",
                     verticalAlign = "center",
-                    letterSpacing = 0.12f
+                    letterSpacing = 0.10f
                 )
                 layers += ShapeLayer(
                     shape = "bar",
@@ -1489,7 +1953,7 @@ object WidgetTemplates {
                     height = 10f,
                     cornerRadius = 5f,
                     fillColor = INK_SECONDARY,
-                    trackColor = TRACK_DARK,
+                    trackColor = TRACK_COLOR,
                     progressToken = "{{storage_pct}}"
                 )
             }

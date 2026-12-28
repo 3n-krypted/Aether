@@ -29,6 +29,7 @@ fun AetherSettingsSheet(
     onThemeModeChange: (AetherThemeMode) -> Unit,
     onColorSourceChange: (AetherColorSource) -> Unit,
     onOpenShizuku: () -> Unit,
+    onOpenAetherEngine: () -> Unit,
     onCheckForUpdates: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -77,6 +78,16 @@ fun AetherSettingsSheet(
                 onClick = {
                     onDismiss()
                     onOpenShizuku()
+                }
+            )
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = "Aether Engine",
+                trailingText = "Widgets & themes",
+                showChevron = true,
+                onClick = {
+                    onDismiss()
+                    onOpenAetherEngine()
                 }
             )
             AetherDivider(startIndent = true)

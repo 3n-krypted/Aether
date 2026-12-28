@@ -25,6 +25,13 @@ class AetherApplication : Application() {
         container.shizuku.initialize()
         SystemToggleBridge.handler = { ctx, target -> toggleViaShizuku(ctx, target) }
         PrivilegedStateStore.reader = { ctx -> readPrivilegedStateViaShizuku(ctx) }
+        dev.aether.feature.widgets.engine.LiveEnginePrivilegedHook.whitelistBackground = { ctx ->
+            if (container.shizuku.state.value is ShizukuState.Connected) {
+                val pkg = ctx.packageName
+                container.shizuku.exec("dumpsys", "deviceidle", "whitelist", "+$pkg")
+                container.shizuku.exec("cmd", "appops", "set", pkg, "RUN_ANY_IN_BACKGROUND", "allow")
+            }
+        }
         TorchStateStore.init(this)
         ThemeGuardState.refresh(this)
         ThemeGuardState.ensureRunningIfEnabled(this)

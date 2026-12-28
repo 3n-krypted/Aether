@@ -3,19 +3,28 @@ package dev.aether.feature.widgets.provider
 import android.app.AlarmManager
 import android.app.PendingIntent
 import android.bluetooth.BluetoothAdapter
+import android.bluetooth.BluetoothDevice
+import android.bluetooth.BluetoothA2dp
+import android.bluetooth.BluetoothHeadset
+import android.app.NotificationManager
 import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.IntentFilter
+import android.content.pm.PackageManager
 import android.database.ContentObserver
+import android.media.AudioManager
 import android.net.ConnectivityManager
 import android.net.Network
 import android.net.Uri
 import android.net.wifi.WifiManager
+import android.nfc.NfcAdapter
+import android.os.BatteryManager
 import android.os.Build
 import android.os.Handler
 import android.os.Looper
 import android.os.PowerManager
+import android.provider.CalendarContract
 import android.provider.Settings
 import androidx.core.content.ContextCompat
 import androidx.work.CoroutineWorker
@@ -26,7 +35,13 @@ import androidx.work.WorkerParameters
 import dev.aether.core.storage.AppDirectories
 import dev.aether.core.storage.PreferencesStore
 import dev.aether.feature.widgets.data.WidgetRepository
+import dev.aether.feature.widgets.engine.LiveTickPolicy
+import dev.aether.feature.widgets.engine.PrivilegedStateStore
+import dev.aether.feature.widgets.engine.RemoteViewsDispatcher
+import dev.aether.feature.widgets.engine.TorchStateStore
 import dev.aether.feature.widgets.media.AetherMediaListenerService
+import dev.aether.feature.widgets.model.WidgetEngineConfig
+import dev.aether.feature.widgets.model.WidgetUpdateMode
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -50,7 +65,7 @@ class WidgetRefreshWorker(
         )
         val cfg = repo.config.first()
         repo.refreshAllWidgets(cfg)
-        WidgetUpdateScheduler.syncMinuteAlarm(applicationContext, cfg.liveTickEnabled && repo.dispatcher.hasAnyActiveWidgets())
+        WidgetUpdateScheduler.syncUpdateEngine(applicationContext, cfg, repo.dispatcher.hasAnyActiveWidgets())
         return Result.success()
     }
 }
@@ -61,18 +76,25 @@ object WidgetUpdateScheduler {
     private const val CLOCK_ALARM_REQUEST_CODE = 40917
     internal const val EVENT_COALESCE_WINDOW_MS = 300L
     private val tickRegistered = AtomicBoolean(false)
+    @Volatile private var lastBatteryKey = ""
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
 
     internal enum class RefreshKind {
+        BATTERY,
         CONNECTIVITY,
         MEDIA,
+        CALENDAR,
+        NOTIFICATIONS,
         ALL
     }
 
     internal data class CoalescedRefreshPlan(
         val runAll: Boolean,
         val runConnectivity: Boolean,
-        val runMedia: Boolean
+        val runMedia: Boolean,
+        val runBattery: Boolean = false,
+        val runCalendar: Boolean = false,
+        val runNotifications: Boolean = false
     )
 
     internal fun resolveCoalescedRefreshPlan(events: Set<RefreshKind>): CoalescedRefreshPlan {
@@ -82,7 +104,10 @@ object WidgetUpdateScheduler {
         return CoalescedRefreshPlan(
             runAll = false,
             runConnectivity = RefreshKind.CONNECTIVITY in events,
-            runMedia = RefreshKind.MEDIA in events
+            runMedia = RefreshKind.MEDIA in events,
+            runBattery = RefreshKind.BATTERY in events,
+            runCalendar = RefreshKind.CALENDAR in events,
+            runNotifications = RefreshKind.NOTIFICATIONS in events
         )
     }
 
@@ -202,6 +227,21 @@ object WidgetUpdateScheduler {
         }
     }
 
+    fun syncUpdateEngine(
+        context: Context,
+        config: WidgetEngineConfig,
+        hasActiveWidgets: Boolean,
+        fromBoot: Boolean = false
+    ) {
+        val mode = config.effectiveUpdateMode
+        syncMinuteAlarm(context, mode != WidgetUpdateMode.OFF && hasActiveWidgets)
+        if (LiveTickPolicy.shouldRunLiveService(mode, hasActiveWidgets)) {
+            WidgetLiveService.start(context, fromBoot = fromBoot)
+        } else {
+            WidgetLiveService.stop(context)
+        }
+    }
+
     fun registerScreenOnTickReceiver(context: Context, repository: WidgetRepository) {
         if (!tickRegistered.compareAndSet(false, true)) return
         val appContext = context.applicationContext
@@ -216,81 +256,158 @@ object WidgetUpdateScheduler {
                     val cfg = repository.config.first()
                     val hasWidgets = repository.dispatcher.hasAnyActiveWidgets()
                     val hasBindings = cfg.slotBindings.isNotEmpty() || cfg.instanceBindings.isNotEmpty()
-                    if (cfg.liveTickEnabled && (hasWidgets || hasBindings)) {
+                    if (cfg.effectiveUpdateMode != WidgetUpdateMode.OFF && (hasWidgets || hasBindings)) {
                         repository.refreshAllWidgets(cfg)
-                        syncMinuteAlarm(appContext, hasWidgets)
+                        syncUpdateEngine(appContext, cfg, hasWidgets)
                     } else {
-                        syncMinuteAlarm(appContext, false)
+                        syncUpdateEngine(appContext, cfg, false)
                     }
                     return@runCatching
                 }
                 if (!repository.dispatcher.hasAnyActiveWidgets()) return@runCatching
+                if (plan.runBattery) {
+                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.BATTERY)
+                }
                 if (plan.runConnectivity) {
                     repository.refreshConnectivityWidgets()
                 }
                 if (plan.runMedia) {
                     repository.refreshMediaWidgets(bypassOptimisticHold = false)
                 }
+                if (plan.runCalendar) {
+                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.CALENDAR)
+                }
+                if (plan.runNotifications) {
+                    repository.refreshCategoryWidgets(RemoteViewsDispatcher.WidgetEventCategory.NOTIFICATIONS)
+                }
             }
         }
 
         val receiver = object : BroadcastReceiver() {
             override fun onReceive(ctx: Context, intent: Intent) {
-                val action = intent.action
-                val isConnectivityBroadcast = action == BluetoothAdapter.ACTION_STATE_CHANGED ||
-                    action == WifiManager.WIFI_STATE_CHANGED_ACTION
-                if (isConnectivityBroadcast) {
-                    if (action == BluetoothAdapter.ACTION_STATE_CHANGED) {
+                when (val action = intent.action) {
+                    Intent.ACTION_SCREEN_OFF -> {
+                        WidgetLiveService.onScreenStateChanged(isInteractive = false)
+                        return
+                    }
+
+                    Intent.ACTION_BATTERY_CHANGED -> {
+                        val level = intent.getIntExtra(BatteryManager.EXTRA_LEVEL, -1)
+                        val status = intent.getIntExtra(BatteryManager.EXTRA_STATUS, -1)
+                        val plugged = intent.getIntExtra(BatteryManager.EXTRA_PLUGGED, 0)
+                        val tempWhole = intent.getIntExtra(BatteryManager.EXTRA_TEMPERATURE, Int.MIN_VALUE) / 10
+                        val key = "$level|$status|$plugged|$tempWhole"
+                        if (key == lastBatteryKey) return
+                        lastBatteryKey = key
+                        if (powerManager?.isInteractive == false) return
+                        coalescer.submit(RefreshKind.BATTERY)
+                        return
+                    }
+
+                    PowerManager.ACTION_POWER_SAVE_MODE_CHANGED -> {
+                        val isSaver = powerManager?.isPowerSaveMode == true
+                        WidgetLiveService.onPowerSaveChanged(isSaver)
+                        coalescer.submit(RefreshKind.BATTERY)
+                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        return
+                    }
+
+                    Intent.ACTION_AIRPLANE_MODE_CHANGED,
+                    AudioManager.RINGER_MODE_CHANGED_ACTION -> {
+                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        return
+                    }
+
+                    NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED,
+                    BluetoothDevice.ACTION_ACL_CONNECTED,
+                    BluetoothDevice.ACTION_ACL_DISCONNECTED,
+                    BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED,
+                    BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED,
+                    NfcAdapter.ACTION_ADAPTER_STATE_CHANGED -> {
+                        PrivilegedStateStore.invalidate()
+                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        return
+                    }
+
+                    AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED -> {
+                        coalescer.submit(RefreshKind.CALENDAR)
+                        return
+                    }
+
+                    BluetoothAdapter.ACTION_STATE_CHANGED -> {
                         val state = intent.getIntExtra(BluetoothAdapter.EXTRA_STATE, BluetoothAdapter.ERROR)
                         if (state != BluetoothAdapter.STATE_ON && state != BluetoothAdapter.STATE_OFF) return
-                    } else if (action == WifiManager.WIFI_STATE_CHANGED_ACTION) {
+                        PrivilegedStateStore.invalidate()
+                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        return
+                    }
+
+                    WifiManager.WIFI_STATE_CHANGED_ACTION -> {
                         val state = intent.getIntExtra(WifiManager.EXTRA_WIFI_STATE, WifiManager.WIFI_STATE_UNKNOWN)
                         if (state != WifiManager.WIFI_STATE_ENABLED && state != WifiManager.WIFI_STATE_DISABLED) return
+                        coalescer.submit(RefreshKind.CONNECTIVITY)
+                        return
                     }
-                    coalescer.submit(RefreshKind.CONNECTIVITY)
-                    return
-                }
 
-                if (action == "android.media.VOLUME_CHANGED_ACTION") {
-                    val pm = appContext.getSystemService(Context.POWER_SERVICE) as? PowerManager
-                    if (pm?.isInteractive == false) return
-                    val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
-                    if (streamType == -1 ||
-                        streamType == android.media.AudioManager.STREAM_MUSIC ||
-                        streamType == android.media.AudioManager.STREAM_RING ||
-                        streamType == android.media.AudioManager.STREAM_ALARM
-                    ) {
-                        coalescer.submit(RefreshKind.MEDIA)
+                    "android.media.VOLUME_CHANGED_ACTION" -> {
+                        if (powerManager?.isInteractive == false) return
+                        val streamType = intent.getIntExtra("android.media.EXTRA_VOLUME_STREAM_TYPE", -1)
+                        if (streamType == -1 ||
+                            streamType == AudioManager.STREAM_MUSIC ||
+                            streamType == AudioManager.STREAM_RING ||
+                            streamType == AudioManager.STREAM_ALARM
+                        ) {
+                            coalescer.submit(RefreshKind.MEDIA)
+                        }
+                        return
                     }
-                    return
-                }
 
-                val interactive = powerManager?.isInteractive ?: true
-                if (!interactive && action == Intent.ACTION_TIME_TICK) return
-                if (interactive && (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT)) {
-                    AetherMediaListenerService.triggerSync(appContext)
-                }
+                    Intent.ACTION_CONFIGURATION_CHANGED -> {
+                        coalescer.submit(RefreshKind.ALL)
+                        return
+                    }
 
-                coalescer.submit(RefreshKind.ALL)
+                    else -> {
+                        val interactive = powerManager?.isInteractive ?: true
+                        if (!interactive && action == Intent.ACTION_TIME_TICK) return
+                        if (interactive && (action == Intent.ACTION_SCREEN_ON || action == Intent.ACTION_USER_PRESENT)) {
+                            WidgetLiveService.onScreenStateChanged(isInteractive = true)
+                            AetherMediaListenerService.triggerSync(appContext)
+                        }
+                        coalescer.submit(RefreshKind.ALL)
+                    }
+                }
             }
         }
 
         val filter = IntentFilter().apply {
             addAction(Intent.ACTION_TIME_TICK)
             addAction(Intent.ACTION_SCREEN_ON)
+            addAction(Intent.ACTION_SCREEN_OFF)
             addAction(Intent.ACTION_USER_PRESENT)
             addAction(Intent.ACTION_TIME_CHANGED)
             addAction(Intent.ACTION_TIMEZONE_CHANGED)
             addAction(Intent.ACTION_DATE_CHANGED)
+            addAction(Intent.ACTION_CONFIGURATION_CHANGED)
+            addAction(Intent.ACTION_BATTERY_CHANGED)
             addAction(Intent.ACTION_POWER_CONNECTED)
             addAction(Intent.ACTION_POWER_DISCONNECTED)
+            addAction(PowerManager.ACTION_POWER_SAVE_MODE_CHANGED)
+            addAction(Intent.ACTION_AIRPLANE_MODE_CHANGED)
+            addAction(NotificationManager.ACTION_INTERRUPTION_FILTER_CHANGED)
+            addAction(AudioManager.RINGER_MODE_CHANGED_ACTION)
+            addAction(AlarmManager.ACTION_NEXT_ALARM_CLOCK_CHANGED)
             addAction(BluetoothAdapter.ACTION_STATE_CHANGED)
+            addAction(BluetoothDevice.ACTION_ACL_CONNECTED)
+            addAction(BluetoothDevice.ACTION_ACL_DISCONNECTED)
+            addAction(BluetoothHeadset.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(BluetoothA2dp.ACTION_CONNECTION_STATE_CHANGED)
+            addAction(NfcAdapter.ACTION_ADAPTER_STATE_CHANGED)
             addAction(WifiManager.WIFI_STATE_CHANGED_ACTION)
             addAction("android.media.VOLUME_CHANGED_ACTION")
         }
-        // Audit (Android 14–17): All 11 actions above are framework protected system broadcasts
-        // dispatched by core UIDs (SYSTEM_UID / BLUETOOTH_UID). RECEIVER_NOT_EXPORTED satisfies
-        // explicit-export rules while blocking spoofed broadcasts from third-party apps.
+        // Audit (Android 14–17): All actions above are framework protected system broadcasts.
+        // RECEIVER_NOT_EXPORTED satisfies explicit-export rules while blocking spoofed broadcasts.
         ContextCompat.registerReceiver(
             appContext,
             receiver,
@@ -298,17 +415,52 @@ object WidgetUpdateScheduler {
             ContextCompat.RECEIVER_NOT_EXPORTED
         )
 
-        // Observe Settings.Global toggles so Control Center / Settings changes reflect immediately
-        val observer = object : ContentObserver(Handler(Looper.getMainLooper())) {
+        val mainHandler = Handler(Looper.getMainLooper())
+        val connectivityObserver = object : ContentObserver(mainHandler) {
             override fun onChange(selfChange: Boolean) {
                 coalescer.submit(RefreshKind.CONNECTIVITY)
             }
         }
-        val cr = appContext.contentResolver
-        listOf("wifi_on", Settings.Global.BLUETOOTH_ON, "mobile_data").forEach { key ->
-            runCatching {
-                cr.registerContentObserver(Settings.Global.getUriFor(key), false, observer)
+        val calendarObserver = object : ContentObserver(mainHandler) {
+            override fun onChange(selfChange: Boolean) {
+                coalescer.submit(RefreshKind.CALENDAR)
             }
+        }
+        val cr = appContext.contentResolver
+        listOf(
+            "wifi_on",
+            Settings.Global.BLUETOOTH_ON,
+            "mobile_data",
+            "zen_mode",
+            Settings.Global.AIRPLANE_MODE_ON,
+            "low_power"
+        ).forEach { key ->
+            runCatching {
+                cr.registerContentObserver(Settings.Global.getUriFor(key), false, connectivityObserver)
+            }
+        }
+        listOf(
+            Settings.System.SCREEN_BRIGHTNESS,
+            Settings.System.SCREEN_BRIGHTNESS_MODE,
+            Settings.System.ACCELEROMETER_ROTATION,
+            "peak_refresh_rate"
+        ).forEach { key ->
+            runCatching {
+                cr.registerContentObserver(Settings.System.getUriFor(key), false, connectivityObserver)
+            }
+        }
+        runCatching {
+            cr.registerContentObserver(Settings.Secure.getUriFor(Settings.Secure.LOCATION_MODE), false, connectivityObserver)
+        }
+        if (ContextCompat.checkSelfPermission(appContext, android.Manifest.permission.READ_CALENDAR) == PackageManager.PERMISSION_GRANTED) {
+            runCatching {
+                cr.registerContentObserver(CalendarContract.CONTENT_URI, true, calendarObserver)
+            }
+        }
+
+        // Torch changes from Control Center / Quick Settings update flashlight widgets immediately
+        TorchStateStore.onTorchChanged = {
+            coalescer.submit(RefreshKind.CONNECTIVITY)
         }
 
         // React to Wi-Fi / cellular connect & disconnect transitions without polling
@@ -325,10 +477,10 @@ object WidgetUpdateScheduler {
             })
         }
 
-        // Arm initial minute sync if widgets are already placed
+        // Arm initial minute sync / real-time service if widgets are already placed
         scope.launch {
             val cfg = repository.config.first()
-            syncMinuteAlarm(appContext, cfg.liveTickEnabled && repository.dispatcher.hasAnyActiveWidgets())
+            syncUpdateEngine(appContext, cfg, repository.dispatcher.hasAnyActiveWidgets())
         }
     }
 

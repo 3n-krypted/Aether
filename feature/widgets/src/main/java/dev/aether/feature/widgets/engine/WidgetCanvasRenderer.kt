@@ -1894,7 +1894,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         val imageFile = resolveImageFile(layer, bundleDir, snapshot, globals, virtualW, virtualH, effectiveUse12HourClock) ?: return
         if (!imageFile.exists()) return
 
-        val cacheKey = "${imageFile.absolutePath}|${imageFile.lastModified()}"
+        val cacheKey = "${imageFile.absolutePath}|${imageFile.lastModified()}|${imageFile.length()}"
         val decodedBitmap = layerBitmapCache.get(cacheKey)?.takeUnless { it.isRecycled }
             ?: decodeSampled(imageFile)?.also { decoded ->
                 layerBitmapCache.put(cacheKey, decoded)

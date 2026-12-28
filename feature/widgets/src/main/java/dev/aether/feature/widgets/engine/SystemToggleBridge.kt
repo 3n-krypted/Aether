@@ -59,10 +59,14 @@ object PrivilegedStateStore {
         cached = cached.copy(updatedAtMs = 0L)
     }
 
-    suspend fun refreshIfStale(context: Context, force: Boolean = false): PrivilegedReadSnapshot {
+    suspend fun refreshIfStale(
+        context: Context,
+        force: Boolean = false,
+        maxAgeMs: Long = CACHE_TTL_MS
+    ): PrivilegedReadSnapshot {
         val now = System.currentTimeMillis()
         val current = cached
-        if (!force && current.updatedAtMs > 0L && (now - current.updatedAtMs) < CACHE_TTL_MS) {
+        if (!force && current.updatedAtMs > 0L && (now - current.updatedAtMs) < maxAgeMs) {
             return current
         }
         val fn = reader ?: return current
@@ -91,6 +95,9 @@ object TorchStateStore {
     @Volatile
     private var cachedCameraId: String? = null
 
+    @Volatile
+    var onTorchChanged: ((Boolean) -> Unit)? = null
+
     fun init(context: Context) {
         if (!initialized.compareAndSet(false, true)) return
         val appContext = context.applicationContext ?: return
@@ -102,13 +109,17 @@ object TorchStateStore {
                 object : CameraManager.TorchCallback() {
                     override fun onTorchModeChanged(cameraId: String, enabled: Boolean) {
                         if (cameraId == cachedCameraId) {
+                            val changed = torchEnabled != enabled
                             torchEnabled = enabled
+                            if (changed) onTorchChanged?.invoke(enabled)
                         }
                     }
 
                     override fun onTorchModeUnavailable(cameraId: String) {
                         if (cameraId == cachedCameraId) {
+                            val changed = torchEnabled
                             torchEnabled = false
+                            if (changed) onTorchChanged?.invoke(false)
                         }
                     }
                 },
@@ -168,4 +179,13 @@ object SystemToggleBridge {
         return runCatching { fn(context.applicationContext, target) }
             .getOrElse { SystemToggleResult.Failed(it.message) }
     }
+}
+
+/**
+ * Optional hook allowing `:app` to whitelist Aether against Doze / background kills
+ * when the user enables Real-time live widget updates and Shizuku is connected.
+ */
+object LiveEnginePrivilegedHook {
+    @Volatile
+    var whitelistBackground: (suspend (Context) -> Unit)? = null
 }
