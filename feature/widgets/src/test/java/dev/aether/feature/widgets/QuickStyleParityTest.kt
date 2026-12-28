@@ -13,6 +13,7 @@ import dev.aether.feature.widgets.schema.CanvasSpec
 import dev.aether.feature.widgets.schema.GradientSpec
 import dev.aether.feature.widgets.schema.GroupLayer
 import dev.aether.feature.widgets.schema.ImageLayer
+import dev.aether.feature.widgets.schema.PathLayer
 import dev.aether.feature.widgets.schema.ShapeLayer
 import dev.aether.feature.widgets.schema.TextLayer
 import dev.aether.feature.widgets.schema.WidgetPreset
@@ -448,5 +449,136 @@ class QuickStyleParityTest {
         val clockOnly = WidgetStyleOverride(use12HourClock = true)
         assertFalse(clockOnly.hasBakeableVisualOverride())
         assertTrue(clockOnly.hasAnyVisualOverride())
+    }
+
+    @Test
+    fun resolveExpandedCardBounds_expandsRectCardsAndPreservesFullPill() {
+        val cardLayer = ShapeLayer(
+            shape = "rect", x = 0f, y = 0f, width = 200f, height = 200f,
+            cornerRadius = 28f, fillColor = "#FF1B1B1B"
+        )
+        val cardPreset = WidgetPreset(
+            id = "mm_2x2", name = "Battery",
+            canvas = CanvasSpec(width = 200f, height = 200f, cornerRadius = 28f, backgroundColor = "#00000000"),
+            layers = listOf(cardLayer)
+        )
+        val ov = WidgetStyleOverride()
+        val rt2x2 = WidgetRenderTransform.compute(cardPreset, 357, 390, ov, fillTargetBounds = true)
+        val expanded2x2 = WidgetStyleApplier.resolveExpandedCardBounds(
+            preset = cardPreset,
+            firstVisibleLayer = cardLayer,
+            transform = rt2x2,
+            styleOverride = ov,
+            fillTargetBounds = true,
+            effectiveCornerRadius = 28f,
+            hasVisibleFirstRectFill = true
+        )
+        assertNotNull(expanded2x2)
+        expanded2x2!!
+        assertEquals(0f, rt2x2.drawLeft + expanded2x2.left * rt2x2.boxScale, 0.05f)
+        assertEquals(0f, rt2x2.drawTop + expanded2x2.top * rt2x2.boxScale, 0.05f)
+        assertEquals(357f, rt2x2.drawLeft + expanded2x2.right * rt2x2.boxScale, 0.05f)
+        assertEquals(390f, rt2x2.drawTop + expanded2x2.bottom * rt2x2.boxScale, 0.05f)
+        assertEquals(28f, expanded2x2.cornerRadius, 0.05f)
+
+        val pillLayer = ShapeLayer(
+            shape = "rect", x = 0f, y = 0f, width = 460f, height = 100f,
+            cornerRadius = 50f, fillColor = "#FF1B1B1B"
+        )
+        val pillPreset = WidgetPreset(
+            id = "mm_4x1_pill", name = "Media",
+            canvas = CanvasSpec(width = 460f, height = 100f, cornerRadius = 50f, backgroundColor = "#00000000"),
+            layers = listOf(pillLayer)
+        )
+        val rt4x1 = WidgetRenderTransform.compute(pillPreset, 776, 176, ov, fillTargetBounds = true)
+        val expandedPill = WidgetStyleApplier.resolveExpandedCardBounds(
+            preset = pillPreset,
+            firstVisibleLayer = pillLayer,
+            transform = rt4x1,
+            styleOverride = ov,
+            fillTargetBounds = true,
+            effectiveCornerRadius = 50f,
+            hasVisibleFirstRectFill = true
+        )
+        assertNotNull(expandedPill)
+        expandedPill!!
+        val expectedHalf = (expandedPill.bottom - expandedPill.top) * 0.5f
+        assertEquals(expectedHalf, expandedPill.cornerRadius, 0.05f)
+    }
+
+    @Test
+    fun resolveExpandedCardBounds_skipsExpressivePathsAndManualPlacementOverrides() {
+        val expressiveLayer = PathLayer(
+            x = 0f, y = 0f, width = 200f, height = 200f,
+            viewportWidth = 200f, viewportHeight = 200f,
+            pathData = "M0,0 L200,0 L200,200 Z", fillColor = "#FF1F1F1F"
+        )
+        val expressivePreset = WidgetPreset(
+            id = "mm_clover", name = "Clover",
+            canvas = CanvasSpec(width = 200f, height = 200f, cornerRadius = 28f, backgroundColor = "#00000000"),
+            layers = listOf(expressiveLayer)
+        )
+        val ov = WidgetStyleOverride()
+        val rtClover = WidgetRenderTransform.compute(expressivePreset, 357, 390, ov, fillTargetBounds = true)
+        assertNull(
+            WidgetStyleApplier.resolveExpandedCardBounds(
+                preset = expressivePreset,
+                firstVisibleLayer = expressiveLayer,
+                transform = rtClover,
+                styleOverride = ov,
+                fillTargetBounds = true,
+                effectiveCornerRadius = 28f,
+                hasVisibleFirstRectFill = true
+            )
+        )
+
+        val cardLayer = ShapeLayer(
+            shape = "rect", x = 0f, y = 0f, width = 200f, height = 200f,
+            cornerRadius = 28f, fillColor = "#FF1B1B1B"
+        )
+        val cardPreset = WidgetPreset(
+            id = "mm_card", name = "Card",
+            canvas = CanvasSpec(width = 200f, height = 200f, cornerRadius = 28f, backgroundColor = "#00000000"),
+            layers = listOf(cardLayer)
+        )
+        val rtZoom = WidgetRenderTransform.compute(cardPreset, 357, 390, ov.copy(contentScale = 0.9f), fillTargetBounds = true)
+        assertNull(
+            WidgetStyleApplier.resolveExpandedCardBounds(
+                cardPreset, cardLayer, rtZoom, ov.copy(contentScale = 0.9f),
+                fillTargetBounds = true, effectiveCornerRadius = 28f, hasVisibleFirstRectFill = true
+            )
+        )
+        val rtAnchor = WidgetRenderTransform.compute(cardPreset, 357, 390, ov.copy(anchor = WidgetAnchor.TOP_LEFT), fillTargetBounds = true)
+        assertNull(
+            WidgetStyleApplier.resolveExpandedCardBounds(
+                cardPreset, cardLayer, rtAnchor, ov.copy(anchor = WidgetAnchor.TOP_LEFT),
+                fillTargetBounds = true, effectiveCornerRadius = 28f, hasVisibleFirstRectFill = true
+            )
+        )
+        val rtBase = WidgetRenderTransform.compute(cardPreset, 357, 390, ov, fillTargetBounds = true)
+        assertNull(
+            WidgetStyleApplier.resolveExpandedCardBounds(
+                cardPreset, cardLayer, rtBase, ov,
+                fillTargetBounds = false, effectiveCornerRadius = 28f, hasVisibleFirstRectFill = true
+            )
+        )
+        assertNull(
+            WidgetStyleApplier.resolveExpandedCardBounds(
+                cardPreset, cardLayer, rtBase, ov,
+                fillTargetBounds = true, effectiveCornerRadius = 28f, firstLayerRotationDeg = 5f, hasVisibleFirstRectFill = true
+            )
+        )
+        assertNull(
+            WidgetStyleApplier.resolveExpandedCardBounds(
+                cardPreset, cardLayer.copy(fillImage = "bg.png"), rtBase, ov,
+                fillTargetBounds = true, effectiveCornerRadius = 28f, hasVisibleFirstRectFill = true
+            )
+        )
+        assertNull(
+            WidgetStyleApplier.resolveExpandedCardBounds(
+                cardPreset, cardLayer, rtBase, ov,
+                fillTargetBounds = true, effectiveCornerRadius = 28f, hasVisibleFirstRectFill = false
+            )
+        )
     }
 }

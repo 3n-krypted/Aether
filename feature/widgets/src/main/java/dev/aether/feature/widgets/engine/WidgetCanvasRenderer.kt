@@ -143,6 +143,29 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         val firstVisibleLayer = preset.layers.firstOrNull {
             tokenResolver.resolveVisibility(it.visibleWhen, snapshot, globals, virtualW, virtualH)
         }
+        val firstShapeLayer = firstVisibleLayer as? ShapeLayer
+        val firstShapeRotationDeg = firstShapeLayer?.let {
+            tokenResolver.resolveAngle(it.rotation, snapshot, globals, virtualW, virtualH)
+        } ?: 0f
+        val firstShapeHasVisibleFill = firstShapeLayer != null && (
+            firstShapeLayer.fillGradient != null ||
+                Color.alpha(
+                    parseColor(
+                        resolveDynamicColorStr(firstShapeLayer.fillColor, snapshot, globals, virtualW, virtualH),
+                        Color.TRANSPARENT
+                    )
+                ) > 0
+            )
+        val expandedCardBounds = WidgetStyleApplier.resolveExpandedCardBounds(
+            preset = preset,
+            firstVisibleLayer = firstVisibleLayer,
+            transform = transform,
+            styleOverride = styleOverride,
+            fillTargetBounds = fillTargetBounds,
+            effectiveCornerRadius = effectiveCornerRadius,
+            firstLayerRotationDeg = firstShapeRotationDeg,
+            hasVisibleFirstRectFill = firstShapeHasVisibleFill
+        )
         // Prevent white/light anti-alias fringe when an opaque full-canvas Layer 0 covers a contrasting canvas bg
         val firstLayerIsOpaqueBackdrop = !isTransparentCanvas &&
             firstVisibleLayer is ShapeLayer &&
@@ -169,10 +192,20 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         canvas.translate(transform.drawLeft, transform.drawTop)
         canvas.scale(boxScale, boxScale)
 
-        val rootRect = RectF(0f, 0f, virtualW, virtualH)
+        val rootRect = if (expandedCardBounds != null) {
+            RectF(
+                expandedCardBounds.left,
+                expandedCardBounds.top,
+                expandedCardBounds.right,
+                expandedCardBounds.bottom
+            )
+        } else {
+            RectF(0f, 0f, virtualW, virtualH)
+        }
+        val rootCornerRadius = expandedCardBounds?.cornerRadius ?: effectiveCornerRadius
         if (!freeformScalable && !firstLayerIsOpaqueBackdrop) {
             val rootClip = Path().apply {
-                addRoundRect(rootRect, effectiveCornerRadius, effectiveCornerRadius, Path.Direction.CW)
+                addRoundRect(rootRect, rootCornerRadius, rootCornerRadius, Path.Direction.CW)
             }
             canvas.clipPath(rootClip)
         }
@@ -185,7 +218,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             drawCanvasSurface(
                 canvas = canvas,
                 rect = rootRect,
-                cornerRadius = effectiveCornerRadius,
+                cornerRadius = rootCornerRadius,
                 presetBgColor = rawCanvasBg,
                 presetBgGradient = preset.canvas.backgroundGradient,
                 surfacePreset = styleOverride.surfacePreset,
@@ -287,7 +320,8 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
                         styleOverride = styleOverride,
                         accentOverride = accentOverride,
                         surfaceTint = surfaceTintOverride,
-                        effectiveUse12HourClock = effectiveUse12HourClock
+                        effectiveUse12HourClock = effectiveUse12HourClock,
+                        expandedCardBounds = expandedCardBounds
                     )
                 }
                 is PathLayer -> withLayerBlend(canvas, layer.blendMode, layer.removeColor) { c ->
@@ -356,7 +390,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             drawCustomCardBorder(
                 canvas = canvas,
                 rect = rootRect,
-                cornerRadius = effectiveCornerRadius,
+                cornerRadius = rootCornerRadius,
                 styleOverride = styleOverride,
                 fallbackStrokeWidth = matchedOuterBorder?.strokeWidth,
                 fallbackStrokeColor = fallbackStrokeColor
@@ -905,9 +939,9 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         styleOverride: WidgetStyleOverride,
         accentOverride: Int?,
         surfaceTint: Int?,
-        effectiveUse12HourClock: Boolean?
+        effectiveUse12HourClock: Boolean?,
+        expandedCardBounds: WidgetStyleApplier.ExpandedCardBounds? = null
     ) {
-        val rect = RectF(layer.x, layer.y, layer.x + layer.width, layer.y + layer.height)
         val bgOpacity = styleOverride.backgroundOpacity.coerceIn(0f, 1f)
 
         val isOuterFrame = isOuterFrameBorder(layer, virtualW, virtualH)
@@ -918,6 +952,25 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
             WidgetStyleApplier.isOuterBackdrop(layer, virtualW, virtualH)
         if (isRectBackdrop && bgOpacity <= 0.005f) return
 
+        val expandBounds = expandedCardBounds?.takeIf {
+            isOuterFrame || (isRectBackdrop && layer.shape.equals("rect", ignoreCase = true) && layer.fillImage.isNullOrBlank())
+        }
+        val expandToCardBounds = expandBounds != null
+        val rect = if (expandBounds != null) {
+            val insetL = layer.x.coerceAtLeast(0f)
+            val insetT = layer.y.coerceAtLeast(0f)
+            val insetR = (virtualW - (layer.x + layer.width)).coerceAtLeast(0f)
+            val insetB = (virtualH - (layer.y + layer.height)).coerceAtLeast(0f)
+            RectF(
+                expandBounds.left + insetL,
+                expandBounds.top + insetT,
+                expandBounds.right - insetR,
+                expandBounds.bottom - insetB
+            )
+        } else {
+            RectF(layer.x, layer.y, layer.x + layer.width, layer.y + layer.height)
+        }
+
         val effectiveAlpha = when {
             isCircleBackdrop || isRectBackdrop -> layer.alpha * bgOpacity
             isOuterFrame -> layer.alpha * bgOpacity
@@ -927,14 +980,16 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         val alphaInt = (effectiveAlpha * 255f).roundToInt()
         if (alphaInt <= 0) return
 
-        val rotDeg = tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
+        val rotDeg = if (expandToCardBounds) 0f else tokenResolver.resolveAngle(layer.rotation, snapshot, globals, virtualW, virtualH)
         canvas.save()
         if (rotDeg != 0f) {
             val px = layer.x + layer.width * layer.pivotX
             val py = layer.y + layer.height * layer.pivotY
             canvas.rotate(rotDeg, px, py)
         }
-        applyFlip(canvas, layer)
+        if (!expandToCardBounds) {
+            applyFlip(canvas, layer)
+        }
 
         val dynFillColor = resolveDynamicColorStr(layer.fillColor, snapshot, globals, virtualW, virtualH)
         val dynStrokeColor = resolveDynamicColorStr(layer.strokeColor, snapshot, globals, virtualW, virtualH)
@@ -1070,6 +1125,10 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
 
             else -> {
                 val radius = when {
+                    expandBounds != null -> {
+                        val inset = layer.x.coerceAtLeast(0f)
+                        (expandBounds.cornerRadius - inset).coerceAtLeast(0f)
+                    }
                     isOuterFrame -> (effectiveCornerRadius - layer.x.coerceAtLeast(0f)).coerceAtLeast(0f)
                     isRectBackdrop && styleOverride.cornerRadius != null && kind == "rect" -> effectiveCornerRadius
                     kind == "pill" -> min(layer.width, layer.height) * 0.5f

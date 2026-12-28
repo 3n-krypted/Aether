@@ -1,6 +1,7 @@
 package dev.aether.feature.widgets.engine
 
 import android.graphics.Color
+import dev.aether.feature.widgets.model.WidgetAnchor
 import dev.aether.feature.widgets.model.WidgetStyleOverride
 import dev.aether.feature.widgets.model.WidgetSurfacePreset
 import dev.aether.feature.widgets.model.WidgetTextCasePreset
@@ -8,9 +9,12 @@ import dev.aether.feature.widgets.model.WidgetTextShadowPreset
 import dev.aether.feature.widgets.schema.GradientSpec
 import dev.aether.feature.widgets.schema.ShadowSpec
 import dev.aether.feature.widgets.schema.ShapeLayer
+import dev.aether.feature.widgets.schema.WidgetLayer
 import dev.aether.feature.widgets.schema.WidgetPreset
 import java.util.Locale
+import kotlin.math.abs
 import kotlin.math.max
+import kotlin.math.min
 import kotlin.math.roundToInt
 
 /**
@@ -152,6 +156,85 @@ object WidgetStyleApplier {
     fun isFullCircleBackdrop(layer: ShapeLayer, virtualW: Float, virtualH: Float): Boolean {
         if (!layer.shape.equals("circle", ignoreCase = true)) return false
         return layer.width >= virtualW * 0.85f && layer.height >= virtualH * 0.85f
+    }
+
+    data class ExpandedCardBounds(
+        val left: Float,
+        val top: Float,
+        val right: Float,
+        val bottom: Float,
+        val cornerRadius: Float
+    )
+
+    /**
+     * Expands eligible rectangular card backdrops to fill the full rendered slot bounds
+     * while keeping inner layers centered at exact 1:1 scale (Google M3 WL-1.1 / WL-4).
+     * Expressive non-rect shapes, image-filled cards, rotated backdrops, and manually
+     * scaled/anchored/nudged Quick Style overrides stay untouched.
+     */
+    fun resolveExpandedCardBounds(
+        preset: WidgetPreset,
+        firstVisibleLayer: WidgetLayer?,
+        transform: WidgetRenderTransform,
+        styleOverride: WidgetStyleOverride,
+        fillTargetBounds: Boolean,
+        effectiveCornerRadius: Float,
+        firstLayerRotationDeg: Float = 0f,
+        hasVisibleFirstRectFill: Boolean = false
+    ): ExpandedCardBounds? {
+        if (!fillTargetBounds) return null
+        if (styleOverride.backgroundOpacity.coerceIn(0f, 1f) <= 0.005f) return null
+        if (abs(transform.contentScale - 1f) > 0.001f) return null
+        if (styleOverride.anchor != WidgetAnchor.CENTER) return null
+        if (abs(styleOverride.offsetX) > 0.001f || abs(styleOverride.offsetY) > 0.001f) return null
+        if (transform.boxScale <= 0.001f) return null
+
+        val hasSlack = abs(transform.drawnWidth - transform.outWidth) > 0.5f ||
+            abs(transform.drawnHeight - transform.outHeight) > 0.5f
+        if (!hasSlack) return null
+
+        val virtualW = transform.virtualWidth
+        val virtualH = transform.virtualHeight
+        val transparentCanvas = isTransparentCanvas(preset)
+        val firstRect = firstVisibleLayer as? ShapeLayer
+        val hasExpandableFirstRect = firstRect != null &&
+            firstRect.shape.equals("rect", ignoreCase = true) &&
+            firstRect.maskMode.equals("none", ignoreCase = true) &&
+            firstRect.fillImage.isNullOrBlank() &&
+            !firstRect.flipX && !firstRect.flipY &&
+            abs(firstLayerRotationDeg) <= 0.05f &&
+            firstRect.x <= 4f && firstRect.y <= 4f &&
+            firstRect.width >= virtualW - 8f && firstRect.height >= virtualH - 8f &&
+            hasVisibleFirstRectFill
+
+        if (transparentCanvas && !hasExpandableFirstRect) return null
+
+        val left = -transform.drawLeft / transform.boxScale
+        val top = -transform.drawTop / transform.boxScale
+        val right = (transform.outWidth - transform.drawLeft) / transform.boxScale
+        val bottom = (transform.outHeight - transform.drawTop) / transform.boxScale
+        val expandedW = (right - left).coerceAtLeast(1f)
+        val expandedH = (bottom - top).coerceAtLeast(1f)
+
+        val baseRadius = if (transparentCanvas && styleOverride.cornerRadius == null && firstRect != null) {
+            firstRect.cornerRadius
+        } else {
+            effectiveCornerRadius
+        }
+        val isFullPill = baseRadius >= min(virtualW, virtualH) * 0.5f - 0.5f
+        val expandedCornerRadius = if (isFullPill) {
+            min(expandedW, expandedH) * 0.5f
+        } else {
+            baseRadius.coerceIn(0f, min(expandedW, expandedH) * 0.5f)
+        }
+
+        return ExpandedCardBounds(
+            left = left,
+            top = top,
+            right = right,
+            bottom = bottom,
+            cornerRadius = expandedCornerRadius
+        )
     }
 
     fun isFreeformScalable(
