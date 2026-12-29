@@ -1,11 +1,14 @@
 package dev.aether.feature.wallpapers.service
 
+import android.app.WallpaperColors
 import android.graphics.Bitmap
 import android.graphics.BitmapFactory
+import android.graphics.Canvas
 import android.graphics.Color
 import android.graphics.Matrix
 import android.graphics.Paint
 import android.graphics.PixelFormat
+import android.media.MediaMetadataRetriever
 import android.net.Uri
 import android.service.wallpaper.WallpaperService
 import android.util.Log
@@ -71,7 +74,11 @@ class AetherWallpaperService : WallpaperService() {
 
         private var currentBitmap: Bitmap? = null
         private var currentPhotoJob: Job? = null
+        private var colorExtractJob: Job? = null
         private var formatFlipJob: Job? = null
+
+        @Volatile private var cachedWallpaperColors: WallpaperColors? = null
+        @Volatile private var cachedColorsKey: String = ""
 
         private var activeItem: WallpaperItem? = null
         private var currentConfig: WallpaperConfig = WallpaperConfig()
@@ -87,6 +94,8 @@ class AetherWallpaperService : WallpaperService() {
         private var currentPixelFormat = PixelFormat.OPAQUE
         private var surfaceWidth = 0
         private var surfaceHeight = 0
+
+        override fun onComputeColors(): WallpaperColors? = cachedWallpaperColors
 
         private val playerListener = object : Player.Listener {
             override fun onRenderedFirstFrame() {
@@ -240,10 +249,93 @@ class AetherWallpaperService : WallpaperService() {
             }
             formatFlipJob?.cancel()
             formatFlipJob = null
+            colorExtractJob?.cancel()
+            colorExtractJob = null
             releasePlayerAndGl()
             releaseBitmap()
             engineScope.cancel()
             super.onDestroy()
+        }
+
+        private fun refreshWallpaperColors(item: WallpaperItem?, adjustments: WallpaperAdjustments) {
+            if (item == null) {
+                if (cachedColorsKey.isNotEmpty() || cachedWallpaperColors != null) {
+                    cachedColorsKey = ""
+                    cachedWallpaperColors = null
+                    runCatching { notifyColorsChanged() }
+                }
+                return
+            }
+            val key = "${item.filePath}|${item.type}|${adjustments.hashCode()}"
+            if (key == cachedColorsKey && cachedWallpaperColors != null) return
+            cachedColorsKey = key
+            colorExtractJob?.cancel()
+            colorExtractJob = engineScope.launch {
+                val computed = withContext(Dispatchers.IO) {
+                    computeWallpaperColors(item, adjustments)
+                }
+                if (cachedColorsKey != key) return@launch
+                if (computed != null) {
+                    cachedWallpaperColors = computed
+                    Log.d(
+                        TAG,
+                        "Computed WallpaperColors for ${item.fileName}: primary=#${Integer.toHexString(computed.primaryColor.toArgb())}"
+                    )
+                    runCatching { notifyColorsChanged() }
+                }
+            }
+        }
+
+        private fun computeWallpaperColors(item: WallpaperItem, adjustments: WallpaperAdjustments): WallpaperColors? {
+            val file = File(item.filePath)
+            if (!file.exists()) return null
+            val raw = when (item.type) {
+                WallpaperType.PHOTO -> decodeSampledBitmap(item.filePath, reqWidth = 128, reqHeight = 128)
+                WallpaperType.VIDEO -> {
+                    val retriever = MediaMetadataRetriever()
+                    try {
+                        retriever.setDataSource(item.filePath)
+                        retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                            ?: retriever.getFrameAtTime(0L)
+                    } catch (_: Throwable) {
+                        null
+                    } finally {
+                        runCatching { retriever.release() }
+                    }
+                }
+            } ?: return null
+
+            var scaled: Bitmap? = null
+            var filtered: Bitmap? = null
+            return try {
+                val maxSide = max(raw.width, raw.height).coerceAtLeast(1)
+                val targetW = if (maxSide > 128) ((raw.width * 128f) / maxSide).toInt().coerceAtLeast(16) else raw.width
+                val targetH = if (maxSide > 128) ((raw.height * 128f) / maxSide).toInt().coerceAtLeast(16) else raw.height
+                scaled = if (targetW != raw.width || targetH != raw.height) {
+                    Bitmap.createScaledBitmap(raw, targetW, targetH, true)
+                } else {
+                    raw
+                }
+                val colorFilter = WallpaperColorMath.toAndroidColorFilter(adjustments)
+                val sourceForColors = if (colorFilter != null) {
+                    val out = Bitmap.createBitmap(scaled.width, scaled.height, Bitmap.Config.ARGB_8888)
+                    val canvas = Canvas(out)
+                    val paint = Paint(Paint.FILTER_BITMAP_FLAG).apply { this.colorFilter = colorFilter }
+                    canvas.drawBitmap(scaled, 0f, 0f, paint)
+                    filtered = out
+                    out
+                } else {
+                    scaled
+                }
+                WallpaperColors.fromBitmap(sourceForColors)
+            } catch (t: Throwable) {
+                Log.w(TAG, "Failed to compute WallpaperColors for ${item.fileName}: ${t.message}")
+                null
+            } finally {
+                if (filtered != null && filtered !== scaled && filtered !== raw) filtered.recycle()
+                if (scaled != null && scaled !== raw) scaled.recycle()
+                raw.recycle()
+            }
         }
 
         @OptIn(UnstableApi::class)
@@ -258,6 +350,10 @@ class AetherWallpaperService : WallpaperService() {
             activeItem = item
             currentConfig = config
             currentAdjustments = nextAdjustments
+
+            if (itemChanged || adjustmentsChanged) {
+                refreshWallpaperColors(item, nextAdjustments)
+            }
 
             if (!surfaceReady) return
 

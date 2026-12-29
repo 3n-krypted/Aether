@@ -1,5 +1,6 @@
 package dev.aether.app.ui
 
+import android.util.Log
 import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
@@ -652,20 +653,62 @@ fun AetherRoot(
                         wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
                         filePickerBackend = filePickerBackend,
                         onFetchSystemWallpaperFile = {
-                            if (shizukuState !is ShizukuState.Connected) return@WidgetStudioScreen null
+                            if (shizukuState !is ShizukuState.Connected) {
+                                Log.d("AetherWpPalette", "Shizuku not connected; skipping privileged wallpaper copy")
+                                return@WidgetStudioScreen null
+                            }
                             val cacheRoot = appContext.externalCacheDir ?: return@WidgetStudioScreen null
                             val tmpOut = File(cacheRoot, "aether_wp_palette_tmp.img")
+                            runCatching { if (tmpOut.exists()) tmpOut.delete() }
+                            // Mirror WallpaperPaletteExtractor.XIAOMI_HOME_WALLPAPER_CANDIDATES
                             val candidates = listOf(
                                 "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
                                 "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.png",
                                 "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpeg",
-                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp"
+                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp",
+                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper",
+                                "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.jpg",
+                                "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.png",
+                                "/data/system/users/0/wallpaper_orig",
+                                "/data/system/users/0/wallpaper"
                             )
+                            val copyErrors = mutableListOf<String>()
                             for (src in candidates) {
                                 val res = container.shizuku.copyFile(src, tmpOut.absolutePath)
                                 if (res.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
+                                    Log.d("AetherWpPalette", "Shizuku copyFile succeeded: $src (${tmpOut.length()} B)")
                                     return@WidgetStudioScreen tmpOut
                                 }
+                                if (res.stderr.isNotBlank()) {
+                                    copyErrors.add("$src=${res.stderr.trim().take(80)}")
+                                }
+                            }
+                            Log.w(
+                                "AetherWpPalette",
+                                "Shizuku copyFile missed all ${candidates.size} candidates; trying shell fallback (${copyErrors.take(3).joinToString("; ")})"
+                            )
+                            val outQuoted = "'" + tmpOut.absolutePath.replace("'", "'\\''") + "'"
+                            val candidateChecks = candidates.joinToString(" ") { path ->
+                                "'" + path.replace("'", "'\\''") + "'"
+                            }
+                            val script = buildString {
+                                append("OUT=").append(outQuoted).append("; ")
+                                append("for f in ").append(candidateChecks)
+                                append(" /data/system/theme_magic/users/0/wallpaper/image/home_wallpaper*; do ")
+                                append("if [ -f \"\$f\" ] && [ -s \"\$f\" ]; then ")
+                                append("cp -f \"\$f\" \"\$OUT\" && chmod 644 \"\$OUT\" && echo \"COPIED:\$f\" && ls -l \"\$OUT\" && exit 0; ")
+                                append("fi; done; ")
+                                append("ls -la /data/system/theme_magic/users/0/wallpaper/ /data/system/theme_magic/users/0/wallpaper/image/ /data/system/users/0/wallpaper* 2>&1; ")
+                                append("exit 1")
+                            }
+                            val shellRes = container.shizuku.execShell(script)
+                            Log.d(
+                                "AetherWpPalette",
+                                "Shizuku shell fallback exit=${shellRes.exitCode} size=${tmpOut.length()} " +
+                                    "stdout=${shellRes.stdout.trim().take(400)} stderr=${shellRes.stderr.trim().take(200)}"
+                            )
+                            if (shellRes.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
+                                return@WidgetStudioScreen tmpOut
                             }
                             runCatching { tmpOut.delete() }
                             null

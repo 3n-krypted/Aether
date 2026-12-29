@@ -611,10 +611,8 @@ fun WidgetStudioScreen(
                 activeWallpaperIsVideo = activeWallpaperIsVideo
             )
         }
-        val old = wallpaperBitmap
         wallpaperBitmap = loaded
         backdropLoadDone = true
-        old?.takeUnless { it.isRecycled || it === loaded }?.recycle()
     }
 
     val colorMatrixKey = remember(activeWallpaperColorMatrix) {
@@ -632,14 +630,20 @@ fun WidgetStudioScreen(
     ) {
         if (!backdropLoadDone) return@LaunchedEffect
         val previewBmp = wallpaperBitmap
-        val nextPalette = if (previewBmp != null && !previewBmp.isRecycled) {
+        val fromPreview = if (previewBmp != null && !previewBmp.isRecycled) {
             withContext(Dispatchers.Default) {
                 WallpaperPaletteExtractor.extract(
                     context = context,
                     wallpaperBitmap = previewBmp,
-                    colorMatrixValues = activeWallpaperColorMatrix
+                    colorMatrixValues = activeWallpaperColorMatrix,
+                    allowSystemColorsFallback = false
                 )
             }
+        } else {
+            null
+        }
+        val nextPalette = if (fromPreview != null && !fromPreview.isEmpty) {
+            fromPreview
         } else {
             val sampledBmp = withContext(Dispatchers.IO) {
                 WallpaperPaletteExtractor.loadPaletteBitmap(
@@ -654,7 +658,8 @@ fun WidgetStudioScreen(
                     WallpaperPaletteExtractor.extract(
                         context = context,
                         wallpaperBitmap = sampledBmp,
-                        colorMatrixValues = activeWallpaperColorMatrix
+                        colorMatrixValues = activeWallpaperColorMatrix,
+                        allowSystemColorsFallback = true
                     )
                 }
             } finally {

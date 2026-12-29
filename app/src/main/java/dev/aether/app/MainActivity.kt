@@ -44,6 +44,7 @@ class MainActivity : ComponentActivity() {
     private var externalBannerTone by mutableStateOf(AetherBannerTone.INFO)
     private var replaceAppWidgetId by mutableStateOf<Int?>(null)
     private var replaceSlotName by mutableStateOf<String?>(null)
+    private var wallpaperColorsEpoch by mutableIntStateOf(0)
 
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
@@ -66,7 +67,8 @@ class MainActivity : ComponentActivity() {
             AetherTheme(
                 themeMode = appearance.themeMode,
                 colorSource = appearance.colorSource,
-                transparentCanvas = revealSystemWallpaper
+                transparentCanvas = revealSystemWallpaper,
+                colorRefreshKey = wallpaperColorsEpoch
             ) {
                 val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()
 
@@ -127,6 +129,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
+        wallpaperColorsEpoch++
         val container = (application as AetherApplication).container
         container.shizuku.refreshStatus()
         dev.aether.feature.widgets.media.MediaStateStore.requestRebindIfEnabled(this)

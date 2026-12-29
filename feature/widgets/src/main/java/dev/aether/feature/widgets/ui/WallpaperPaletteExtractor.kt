@@ -11,6 +11,7 @@ import android.graphics.Paint
 import android.graphics.Rect
 import android.graphics.drawable.BitmapDrawable
 import android.media.MediaMetadataRetriever
+import android.util.Log
 import androidx.compose.ui.graphics.Color
 import java.io.File
 import java.util.Locale
@@ -56,11 +57,18 @@ private data class SeedSample(
 
 internal object WallpaperPaletteExtractor {
 
+    private const val TAG = "AetherWpPalette"
+
     val XIAOMI_HOME_WALLPAPER_CANDIDATES = listOf(
         "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
         "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.png",
         "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpeg",
-        "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp"
+        "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp",
+        "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper",
+        "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.jpg",
+        "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.png",
+        "/data/system/users/0/wallpaper_orig",
+        "/data/system/users/0/wallpaper"
     )
 
     private val WARM_OBSIDIAN_SURFACES = listOf(
@@ -86,9 +94,9 @@ internal object WallpaperPaletteExtractor {
         0xFF8A8883.toInt()
     )
 
-    // Near-monochrome threshold: <3% colorful pixels = strict Warm Ivory/Obsidian neutral.
-    // 3%–14% colorful pixels with a coherent vibrant bucket = Neutral base + real accent pop.
-    private const val MIN_ACCENT_COLORFUL_RATIO = 0.03f
+    // Near-monochrome threshold: <2% colorful pixels = strict Warm Ivory/Obsidian neutral.
+    // 2%–14% colorful pixels with a coherent vibrant bucket = Neutral base + real accent pop.
+    internal const val MIN_ACCENT_COLORFUL_RATIO = 0.02f
     private const val FULL_COLOR_RATIO = 0.14f
 
     fun extract(
@@ -109,30 +117,35 @@ internal object WallpaperPaletteExtractor {
             colorfulRatio = sample.colorfulRatio
         }
 
-        if (seedColors.isEmpty()) {
-            val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }.getOrNull()
-            // HyperOS/MIUI caches stale WallpaperColors (e.g. blue #407EBF on pure B&W wallpapers)
-            // inside com.miui.miwallpaper.wallpaperservice.ImageWallpaper, so never blindly trust it.
-            val skipUntrustedFallback = !allowSystemColorsFallback || (wm != null && isHyperOsImageWallpaper(wm))
-            if (!skipUntrustedFallback) {
-                seedColors.addAll(extractSeedsFromSystemWallpaperColors(context))
-                if (seedColors.isNotEmpty()) {
-                    source = WallpaperPaletteSource.SYSTEM_FALLBACK
+        if (seedColors.isEmpty() && allowSystemColorsFallback) {
+            val fallback = extractSeedsFromSystemWallpaperColors(context)
+            if (fallback.isNotEmpty()) {
+                val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }.getOrNull()
+                if (wm != null && isHyperOsImageWallpaper(wm)) {
+                    Log.w(TAG, "Pixel sampling unavailable on HyperOS ImageWallpaper; using WallpaperColors fallback")
+                } else {
+                    Log.d(TAG, "Using WallpaperManager.getWallpaperColors fallback")
                 }
+                seedColors.addAll(fallback)
+                source = WallpaperPaletteSource.SYSTEM_FALLBACK
             }
         }
 
-        if (seedColors.isEmpty()) return WallpaperColorPalette()
+        if (seedColors.isEmpty()) {
+            Log.w(TAG, "No wallpaper seeds extracted (bitmap=${wallpaperBitmap != null}, fallbackAllowed=$allowSystemColorsFallback)")
+            return WallpaperColorPalette()
+        }
 
+        val monochromeSeeds = isMonochromePalette(seedColors)
         val tone = when {
             source == WallpaperPaletteSource.SYSTEM_FALLBACK -> {
-                if (isMonochromePalette(seedColors)) {
+                if (monochromeSeeds) {
                     WallpaperPaletteTone.MONOCHROME
                 } else {
                     WallpaperPaletteTone.COLORFUL
                 }
             }
-            colorfulRatio < MIN_ACCENT_COLORFUL_RATIO || isMonochromePalette(seedColors) -> {
+            colorfulRatio < MIN_ACCENT_COLORFUL_RATIO || monochromeSeeds -> {
                 WallpaperPaletteTone.MONOCHROME
             }
             colorfulRatio < FULL_COLOR_RATIO && vibrantSeed != null -> {
@@ -140,6 +153,13 @@ internal object WallpaperPaletteExtractor {
             }
             else -> WallpaperPaletteTone.COLORFUL
         }
+
+        Log.d(
+            TAG,
+            "Extracted palette: source=$source tone=$tone colorfulRatio=${"%.3f".format(Locale.US, colorfulRatio)} " +
+                "monochromeSeeds=$monochromeSeeds seeds=${seedColors.joinToString { toHexRgb(it) }} " +
+                "vibrant=${vibrantSeed?.let { toHexRgb(it) }}"
+        )
 
         return when (tone) {
             WallpaperPaletteTone.MONOCHROME -> {
@@ -207,20 +227,30 @@ internal object WallpaperPaletteExtractor {
         return isXiaomiPkg && className.endsWith("ImageWallpaper", ignoreCase = true)
     }
 
-    private fun isNeutralSeed(rgb: Int): Boolean {
+    private fun isHyperOsStaticCandidate(wm: WallpaperManager): Boolean {
+        if (isStaticImageWallpaper(wm)) return true
+        val info = runCatching { wm.wallpaperInfo }.getOrNull() ?: return true
+        val pkg = info.packageName.orEmpty().lowercase(Locale.US)
+        val cls = info.component?.className.orEmpty().lowercase(Locale.US)
+        val isXiaomiPkg = pkg.contains("miui") || pkg.contains("xiaomi")
+        val isDynamicClass = cls.contains("video") || cls.contains("super") || cls.contains("live") || cls.contains("aether")
+        return isXiaomiPkg && !isDynamicClass
+    }
+
+    internal fun isNeutralSeed(rgb: Int): Boolean {
         val r = AndroidColor.red(rgb)
         val g = AndroidColor.green(rgb)
         val b = AndroidColor.blue(rgb)
         val high = maxOf(r, g, b)
-        // 40/255 is roughly HSV value 0.16
-        return high - minOf(r, g, b) <= 18 || high <= 40
+        // 24/255 (~0.094) and spread <= 14 ignore near-black/gray compression tint without dropping dark moody hues
+        return high - minOf(r, g, b) <= 14 || high <= 24
     }
 
     private fun isVibrant(rgb: Int): Boolean {
         if (isNeutralSeed(rgb)) return false
         val hsv = FloatArray(3)
         AndroidColor.colorToHSV(rgb, hsv)
-        return hsv[1] >= 0.24f && hsv[2] >= 0.25f
+        return hsv[1] >= 0.20f && hsv[2] >= 0.18f
     }
 
     private fun extractSeedsFromBitmap(source: Bitmap, colorMatrixValues: FloatArray?): SeedSample {
@@ -382,7 +412,7 @@ internal object WallpaperPaletteExtractor {
         return result.take(4)
     }
 
-    private fun isMonochromePalette(seeds: List<Int>): Boolean {
+    internal fun isMonochromePalette(seeds: List<Int>): Boolean {
         if (seeds.isEmpty()) return true
         val hsv = FloatArray(3)
         var maxMeaningfulSat = 0f
@@ -393,19 +423,19 @@ internal object WallpaperPaletteExtractor {
             val b = AndroidColor.blue(seed)
             val spread = maxOf(r, g, b) - minOf(r, g, b)
             // Ignore tiny RGB channel noise in dark/gray pixels (e.g. compression blue cast)
-            if (spread <= 18) continue
-            if (hsv[2] >= 0.16f && hsv[1] > maxMeaningfulSat) {
+            if (spread <= 14) continue
+            if (hsv[2] >= 0.12f && hsv[1] > maxMeaningfulSat) {
                 maxMeaningfulSat = hsv[1]
             }
         }
-        return maxMeaningfulSat < 0.22f
+        return maxMeaningfulSat < 0.16f
     }
 
     private fun deriveSurfaceTint(seedRgb: Int, isMonochrome: Boolean): Int {
         if (isMonochrome || isNeutralSeed(seedRgb)) return 0xFF161616.toInt()
         val hsv = FloatArray(3)
         AndroidColor.colorToHSV(seedRgb, hsv)
-        val sat = if (hsv[1] < 0.14f) 0f else hsv[1].coerceAtMost(0.32f)
+        val sat = if (hsv[1] < 0.12f) 0f else hsv[1].coerceAtMost(0.32f)
         val value = (0.09f + hsv[2] * 0.08f).coerceIn(0.09f, 0.18f)
         return AndroidColor.HSVToColor(floatArrayOf(hsv[0], sat, value))
     }
@@ -414,7 +444,7 @@ internal object WallpaperPaletteExtractor {
         if (isMonochrome || isNeutralSeed(seedRgb)) return 0xFFC4C2BD.toInt()
         val hsv = FloatArray(3)
         AndroidColor.colorToHSV(seedRgb, hsv)
-        if (hsv[1] < 0.18f) return 0xFFC4C2BD.toInt()
+        if (hsv[1] < 0.14f) return 0xFFC4C2BD.toInt()
         val sat = (hsv[1] * 1.10f).coerceIn(0.32f, 0.80f)
         val value = (hsv[2] * 1.12f).coerceIn(0.72f, 0.94f)
         return AndroidColor.HSVToColor(floatArrayOf(hsv[0], sat, value))
@@ -424,7 +454,7 @@ internal object WallpaperPaletteExtractor {
         if (isMonochrome || isNeutralSeed(seedRgb)) return 0xFFE1E0DC.toInt()
         val hsv = FloatArray(3)
         AndroidColor.colorToHSV(seedRgb, hsv)
-        val sat = if (hsv[1] < 0.14f) 0f else (hsv[1] * 0.22f).coerceIn(0f, 0.12f)
+        val sat = if (hsv[1] < 0.12f) 0f else (hsv[1] * 0.22f).coerceIn(0f, 0.12f)
         val value = (0.89f + hsv[2] * 0.08f).coerceIn(0.88f, 0.97f)
         return AndroidColor.HSVToColor(floatArrayOf(hsv[0], sat, value))
     }
@@ -433,7 +463,7 @@ internal object WallpaperPaletteExtractor {
         if (isMonochrome || isNeutralSeed(seedRgb)) return 0xFFB5B3AE.toInt()
         val hsv = FloatArray(3)
         AndroidColor.colorToHSV(seedRgb, hsv)
-        val sat = if (hsv[1] < 0.14f) 0f else (hsv[1] * 0.36f).coerceIn(0f, 0.24f)
+        val sat = if (hsv[1] < 0.12f) 0f else (hsv[1] * 0.36f).coerceIn(0f, 0.24f)
         val value = (0.68f + hsv[2] * 0.22f).coerceIn(0.66f, 0.92f)
         return AndroidColor.HSVToColor(floatArrayOf(hsv[0], sat, value))
     }
@@ -500,35 +530,80 @@ internal object WallpaperPaletteExtractor {
             val file = File(activeWallpaperPath)
             if (file.exists()) {
                 val decoded = if (activeWallpaperIsVideo) decodeVideoFrame(file) else decodePhoto(file, maxDim = 512)
-                if (decoded != null) return decoded
+                if (decoded != null) {
+                    Log.d(TAG, "Loaded active wallpaper bitmap (${if (activeWallpaperIsVideo) "video" else "photo"}): ${file.name} ${decoded.width}x${decoded.height}")
+                    return decoded
+                }
+                Log.w(TAG, "Active wallpaper decode returned null: ${file.absolutePath}")
+            } else {
+                Log.w(TAG, "Active wallpaper path does not exist: ${file.absolutePath}")
             }
         }
 
-        val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }.getOrNull()
+        val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }
+            .onFailure { Log.w(TAG, "WallpaperManager unavailable: ${it.message}") }
+            .getOrNull()
             ?: return null
 
-        // Do not read static home_wallpaper.jpg when a real live/video wallpaper is running.
-        if (!isStaticImageWallpaper(wm)) return null
+        val info = runCatching { wm.wallpaperInfo }.getOrNull()
+        val staticCandidate = isHyperOsStaticCandidate(wm)
+        Log.d(
+            TAG,
+            "Resolving system wallpaper palette: component=${info?.component?.flattenToShortString() ?: "null"} " +
+                "staticImage=${isStaticImageWallpaper(wm)} hyperOsStaticCandidate=$staticCandidate"
+        )
 
-        loadSystemWallpaperDrawableBitmap(wm, maxDim = 512)?.let { return it }
-        loadSystemWallpaperFileBitmap(wm, maxDim = 512)?.let { return it }
+        loadSystemWallpaperDrawableBitmap(wm, maxDim = 512)?.let {
+            Log.d(TAG, "Loaded palette bitmap via WallpaperManager.drawable (${it.width}x${it.height})")
+            return it
+        }
+        loadSystemWallpaperFileBitmap(wm, maxDim = 512)?.let {
+            Log.d(TAG, "Loaded palette bitmap via WallpaperManager.getWallpaperFile (${it.width}x${it.height})")
+            return it
+        }
+
+        // Do not read static home_wallpaper files when a real live/video wallpaper is running.
+        if (!staticCandidate) {
+            Log.d(TAG, "Skipping static wallpaper file fallback for live/dynamic wallpaper component")
+            return null
+        }
 
         for (candidate in XIAOMI_HOME_WALLPAPER_CANDIDATES) {
             val file = File(candidate)
             if (file.exists() && file.canRead()) {
-                decodePhoto(file, maxDim = 512)?.let { return it }
+                val decoded = decodePhoto(file, maxDim = 512)
+                if (decoded != null) {
+                    Log.d(TAG, "Loaded palette bitmap via direct read: $candidate (${decoded.width}x${decoded.height})")
+                    return decoded
+                }
+                Log.w(TAG, "Direct read candidate existed and was readable, but decode returned null: $candidate")
             }
         }
+        Log.d(TAG, "No directly readable static wallpaper candidate found; invoking Shizuku fallback")
 
-        val fetchedFile = runCatching { onFetchSystemWallpaperFile?.invoke() }.getOrNull()
+        val fetchedFile = runCatching { onFetchSystemWallpaperFile?.invoke() }
+            .onFailure { Log.w(TAG, "Shizuku wallpaper fetch threw: ${it.message}") }
+            .getOrNull()
         if (fetchedFile != null) {
             return try {
-                if (fetchedFile.exists()) decodePhoto(fetchedFile, maxDim = 512) else null
+                if (fetchedFile.exists()) {
+                    val decoded = decodePhoto(fetchedFile, maxDim = 512)
+                    if (decoded != null) {
+                        Log.d(TAG, "Loaded palette bitmap via Shizuku copy (${decoded.width}x${decoded.height}, bytes=${fetchedFile.length()})")
+                    } else {
+                        Log.w(TAG, "Shizuku copied wallpaper file failed to decode (bytes=${fetchedFile.length()}): ${fetchedFile.absolutePath}")
+                    }
+                    decoded
+                } else {
+                    Log.w(TAG, "Shizuku wallpaper fetch returned non-existent file: ${fetchedFile.absolutePath}")
+                    null
+                }
             } finally {
                 runCatching { fetchedFile.delete() }
             }
         }
 
+        Log.w(TAG, "All static wallpaper bitmap loaders returned null")
         return null
     }
 
@@ -541,8 +616,12 @@ internal object WallpaperPaletteExtractor {
     }
 
     private fun loadSystemWallpaperDrawableBitmap(wm: WallpaperManager, maxDim: Int): Bitmap? {
-        val drawable = runCatching { wm.drawable }.getOrNull()
-            ?: runCatching { wm.peekDrawable() }.getOrNull()
+        val drawable = runCatching { wm.drawable }
+            .onFailure { Log.w(TAG, "wm.drawable failed: ${it.javaClass.simpleName}: ${it.message}") }
+            .getOrNull()
+            ?: runCatching { wm.peekDrawable() }
+                .onFailure { Log.w(TAG, "wm.peekDrawable failed: ${it.javaClass.simpleName}: ${it.message}") }
+                .getOrNull()
             ?: return null
         return runCatching {
             if (drawable is BitmapDrawable) {
@@ -570,6 +649,8 @@ internal object WallpaperPaletteExtractor {
                     drawable.draw(canvas)
                 }
             }
+        }.onFailure {
+            Log.w(TAG, "Failed converting wallpaper drawable to bitmap: ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull()
     }
 
@@ -588,6 +669,8 @@ internal object WallpaperPaletteExtractor {
                 val opts = BitmapFactory.Options().apply { inSampleSize = sample }
                 BitmapFactory.decodeFileDescriptor(fd, null, opts)
             }
+        }.onFailure {
+            Log.w(TAG, "wm.getWallpaperFile failed: ${it.javaClass.simpleName}: ${it.message}")
         }.getOrNull()
     }
 

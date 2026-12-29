@@ -1,6 +1,9 @@
 package dev.aether.core.designsystem.theme
 
+import android.app.WallpaperManager
 import android.os.Build
+import android.os.Handler
+import android.os.Looper
 import androidx.compose.foundation.background
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
@@ -14,8 +17,12 @@ import androidx.compose.material3.dynamicDarkColorScheme
 import androidx.compose.material3.dynamicLightColorScheme
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.ReadOnlyComposable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.platform.LocalContext
@@ -185,11 +192,38 @@ fun AetherTheme(
     themeMode: AetherThemeMode = AetherThemeMode.SYSTEM,
     colorSource: AetherColorSource = AetherColorSource.DYNAMIC,
     transparentCanvas: Boolean = false,
+    colorRefreshKey: Int = 0,
     content: @Composable () -> Unit
 ) {
     val context = LocalContext.current
     val isDark = resolveAetherIsDark(themeMode)
-    val colorScheme = remember(context, isDark, colorSource) {
+    var systemColorsTick by remember { mutableIntStateOf(0) }
+
+    DisposableEffect(context, colorSource) {
+        if (colorSource != AetherColorSource.DYNAMIC || Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+            return@DisposableEffect onDispose {}
+        }
+        val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }.getOrNull()
+        val handler = Handler(Looper.getMainLooper())
+        val bump = Runnable { systemColorsTick++ }
+        val listener = WallpaperManager.OnColorsChangedListener { _, which ->
+            if ((which and WallpaperManager.FLAG_SYSTEM) != 0) {
+                handler.removeCallbacks(bump)
+                handler.postDelayed(bump, 350L)
+            }
+        }
+        if (wm != null) {
+            runCatching { wm.addOnColorsChangedListener(listener, handler) }
+        }
+        onDispose {
+            handler.removeCallbacks(bump)
+            if (wm != null) {
+                runCatching { wm.removeOnColorsChangedListener(listener) }
+            }
+        }
+    }
+
+    val colorScheme = remember(context, isDark, colorSource, systemColorsTick, colorRefreshKey) {
         when {
             colorSource == AetherColorSource.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
                 if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
