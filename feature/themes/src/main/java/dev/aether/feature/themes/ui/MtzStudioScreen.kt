@@ -61,8 +61,11 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Add
+import androidx.compose.material.icons.rounded.AutoAwesome
+import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
+import androidx.compose.material.icons.rounded.Code
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -70,6 +73,7 @@ import androidx.compose.material.icons.rounded.Folder
 import androidx.compose.material.icons.rounded.Image
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MoreHoriz
+import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.Surface
@@ -121,6 +125,7 @@ import dev.aether.core.designsystem.components.AetherActionRow
 import dev.aether.core.designsystem.components.AetherSection
 import dev.aether.core.designsystem.components.AetherModalSheet
 import dev.aether.core.designsystem.components.AetherButton
+import dev.aether.core.designsystem.components.AetherButtonStyle
 import dev.aether.core.designsystem.components.AetherConnectedButtonGroup
 import dev.aether.core.designsystem.components.SelectionCheckBadge
 import dev.aether.core.designsystem.components.AetherSwitch
@@ -134,7 +139,13 @@ import dev.aether.feature.themes.data.ThemeRepository
 import dev.aether.feature.themes.model.ThemeEngineConfig
 import dev.aether.feature.themes.model.ThemePackage
 import dev.aether.feature.themes.studio.AttachableWidgetOption
+import dev.aether.feature.themes.studio.BuiltInIconAnimPresets
 import dev.aether.feature.themes.studio.FolderBgMode
+import dev.aether.feature.themes.studio.IconAnimEdit
+import dev.aether.feature.themes.studio.IconAnimPreset
+import dev.aether.feature.themes.studio.IconAnimPresetStore
+import dev.aether.feature.themes.studio.IconAnimState
+import dev.aether.feature.themes.studio.MamlIconGenerator
 import dev.aether.feature.themes.studio.MtzIconEntry
 import dev.aether.feature.themes.studio.MtzIconThumbCache
 import dev.aether.feature.themes.studio.MtzModuleItem
@@ -152,8 +163,16 @@ private enum class MtzStudioTab(val label: String) {
     INFO("Info")
 }
 
+private enum class IconAnimFilter(val label: String) {
+    ALL("All"),
+    ANIMATED("Animated"),
+    STATIC("Static")
+}
+
 private sealed interface PendingImageTarget {
     data class ReplaceOrAddIcon(val packageKey: String, val existingEntryPath: String?) : PendingImageTarget
+    data class AnimBaseLayer(val entryPath: String, val packageKey: String) : PendingImageTarget
+    data class AnimGlyphLayer(val entryPath: String, val packageKey: String) : PendingImageTarget
     data object IconPattern : PendingImageTarget
     data object FolderBackground : PendingImageTarget
     data object PreviewLauncher : PendingImageTarget
@@ -185,7 +204,7 @@ private class AppleG2SquircleShape(
     }
 }
 
-private val IconSquirclePreviewShape: Shape = AppleG2SquircleShape(
+internal val IconSquirclePreviewShape: Shape = AppleG2SquircleShape(
     radiusRatio = MtzStudioEngine.ICON_SQUIRCLE_RADIUS_RATIO,
     smoothing = MtzStudioEngine.ICON_SQUIRCLE_SMOOTHING
 )
@@ -240,6 +259,13 @@ fun MtzStudioScreen(
     }
 
     var iconQuery by remember { mutableStateOf("") }
+    var iconAnimFilter by remember { mutableStateOf(IconAnimFilter.ALL) }
+    val animPresetsFile = remember(context) { IconAnimPresetStore.presetsFile(context) }
+    var animPresets by remember(animPresetsFile) { mutableStateOf(IconAnimPresetStore.loadAllPresets(animPresetsFile)) }
+    var showBulkAnimSheet by remember { mutableStateOf(false) }
+    var rawXmlEditorIconKey by remember { mutableStateOf<String?>(null) }
+    var rawXmlInitial by remember { mutableStateOf("") }
+    var rawXmlReset by remember { mutableStateOf("") }
     var showUnthemedCard by remember { mutableStateOf(false) }
     var applySquircleOnPick by remember { mutableStateOf(true) }
     var applyPatternSquircleOnPick by remember { mutableStateOf(true) }
@@ -320,6 +346,16 @@ fun MtzStudioScreen(
                                     )
                                 }
                             } else {
+                                val defaultAnim = if (latestWs.sourceTheme == null) {
+                                    IconAnimEdit(
+                                        state = IconAnimState.GENERATED,
+                                        preset = BuiltInIconAnimPresets.DEFAULT,
+                                        layered = false,
+                                        canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                                    )
+                                } else {
+                                    null
+                                }
                                 (latestWs.icons + MtzIconEntry(
                                     entryPath = entryPath,
                                     packageKey = target.packageKey,
@@ -328,7 +364,8 @@ fun MtzStudioScreen(
                                     deleted = false,
                                     isNew = true,
                                     hasAnimatedConflict = target.packageKey in latestWs.animatedPackages,
-                                    removeAnimatedConflict = target.packageKey in latestWs.animatedPackages
+                                    removeAnimatedConflict = target.packageKey in latestWs.animatedPackages,
+                                    animation = defaultAnim
                                 )).sortedBy { it.packageKey.lowercase(Locale.US) }
                             }
 
@@ -482,6 +519,76 @@ fun MtzStudioScreen(
                             onBanner("Updated lock wallpaper", AetherBannerTone.SUCCESS)
                         }.onFailure { err ->
                             onBanner(err.message ?: "Failed to update lock wallpaper", AetherBannerTone.ERROR)
+                        }
+                    }
+
+                    is PendingImageTarget.AnimBaseLayer -> {
+                        val outFile = File(ws.workDir, "staged_anim_base_${target.packageKey}_$stamp.png")
+                        val res = MtzStudioEngine.prepareIconPng(
+                            context = context,
+                            sourceUri = uri,
+                            destFile = outFile,
+                            targetSizePx = 512,
+                            applySquircleMask = applySquircleOnPick
+                        )
+                        res.onSuccess { saved ->
+                            val latestWs = workspace ?: return@onSuccess
+                            workspace = latestWs.copy(
+                                icons = latestWs.icons.map { icon ->
+                                    if (icon.entryPath != target.entryPath) icon else {
+                                        val curAnim = icon.animation ?: IconAnimEdit()
+                                        icon.copy(
+                                            animation = curAnim.copy(
+                                                state = IconAnimState.GENERATED,
+                                                layered = true,
+                                                baseFilePath = saved.absolutePath
+                                            )
+                                        )
+                                    }
+                                },
+                                animModified = true
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            haptics.confirm()
+                            onBanner("Attached base layer (1.png) for ${target.packageKey}", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to prepare base layer", AetherBannerTone.ERROR)
+                        }
+                    }
+
+                    is PendingImageTarget.AnimGlyphLayer -> {
+                        val outFile = File(ws.workDir, "staged_anim_glyph_${target.packageKey}_$stamp.png")
+                        val res = MtzStudioEngine.prepareIconPng(
+                            context = context,
+                            sourceUri = uri,
+                            destFile = outFile,
+                            targetSizePx = 512,
+                            applySquircleMask = false
+                        )
+                        res.onSuccess { saved ->
+                            val latestWs = workspace ?: return@onSuccess
+                            workspace = latestWs.copy(
+                                icons = latestWs.icons.map { icon ->
+                                    if (icon.entryPath != target.entryPath) icon else {
+                                        val curAnim = icon.animation ?: IconAnimEdit()
+                                        icon.copy(
+                                            animation = curAnim.copy(
+                                                state = IconAnimState.GENERATED,
+                                                layered = true,
+                                                glyphFilePath = saved.absolutePath
+                                            )
+                                        )
+                                    }
+                                },
+                                animModified = true
+                            )
+                            hasChanges = true
+                            imageVersionTick++
+                            haptics.confirm()
+                            onBanner("Attached glyph layer (2.png) for ${target.packageKey}", AetherBannerTone.SUCCESS)
+                        }.onFailure { err ->
+                            onBanner(err.message ?: "Failed to prepare glyph layer", AetherBannerTone.ERROR)
                         }
                     }
                 }
@@ -765,6 +872,9 @@ fun MtzStudioScreen(
                                     workspace = ws,
                                     query = iconQuery,
                                     onQueryChange = { iconQuery = it },
+                                    animFilter = iconAnimFilter,
+                                    onAnimFilterChange = { iconAnimFilter = it },
+                                    onOpenBulkMotion = { showBulkAnimSheet = true },
                                     showUnthemedCard = showUnthemedCard,
                                     onToggleUnthemedCard = { showUnthemedCard = !showUnthemedCard },
                                     imageVersionTick = imageVersionTick,
@@ -928,6 +1038,7 @@ fun MtzStudioScreen(
                 visible = selectedIcon != null,
                 sourceIconsZip = ws.sourceIconsZipFile,
                 icon = displayIcon,
+                presets = animPresets,
                 applySquircle = applySquircleOnPick,
                 onApplySquircleChange = { applySquircleOnPick = it },
                 onToggleUpdateVariants = { enabled ->
@@ -945,6 +1056,52 @@ fun MtzStudioScreen(
                         }
                     )
                     hasChanges = true
+                },
+                onUpdateAnimation = { nextEdit ->
+                    workspace = ws.copy(
+                        icons = ws.icons.map {
+                            if (it.entryPath == displayIcon.entryPath) it.copy(animation = nextEdit) else it
+                        },
+                        animModified = true
+                    )
+                    hasChanges = true
+                },
+                onSaveCustomPreset = { custom ->
+                    animPresets = IconAnimPresetStore.saveCustomPreset(animPresetsFile, custom)
+                    haptics.confirm()
+                    onBanner("Saved preset \"${custom.name}\"", AetherBannerTone.SUCCESS)
+                },
+                onDeleteCustomPreset = { custom ->
+                    animPresets = IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
+                    onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
+                },
+                onPickBaseLayer = {
+                    val path = displayIcon.entryPath
+                    val pkg = displayIcon.packageKey
+                    selectedIconKey = null
+                    launchFileImagePick(PendingImageTarget.AnimBaseLayer(path, pkg))
+                },
+                onPickGlyphLayer = {
+                    val path = displayIcon.entryPath
+                    val pkg = displayIcon.packageKey
+                    selectedIconKey = null
+                    launchFileImagePick(PendingImageTarget.AnimGlyphLayer(path, pkg))
+                },
+                onOpenRawXml = {
+                    val curAnim = displayIcon.animation ?: IconAnimEdit()
+                    val generated = MamlIconGenerator.generateManifest(curAnim.preset, curAnim.layered, curAnim.canvasSize)
+                    scope.launch {
+                        val existing = if (curAnim.state == IconAnimState.RAW_XML && !curAnim.customManifestXml.isNullOrBlank()) {
+                            curAnim.customManifestXml
+                        } else if (curAnim.state == IconAnimState.EXISTING) {
+                            MtzStudioEngine.loadExistingAnimManifest(ws.sourceIconsZipFile, displayIcon.packageKey, curAnim.sourcePackageDir)
+                        } else {
+                            null
+                        }
+                        rawXmlInitial = existing ?: generated
+                        rawXmlReset = generated
+                        rawXmlEditorIconKey = displayIcon.entryPath
+                    }
                 },
                 onReplacePng = {
                     val pkg = displayIcon.packageKey
@@ -989,6 +1146,125 @@ fun MtzStudioScreen(
                     onBanner("Marked ${displayIcon.packageKey}.png for removal", AetherBannerTone.INFO)
                 },
                 onDismiss = { selectedIconKey = null }
+            )
+        }
+
+        if (ws != null) {
+            val nonDeletedIcons = ws.icons.filterNot { it.deleted }
+            val animatedCount = nonDeletedIcons.count { it.animation?.isActive == true }
+            val staticCount = nonDeletedIcons.size - animatedCount
+            val sampleIcon = nonDeletedIcons.firstOrNull()
+            var sampleThumb by remember(showBulkAnimSheet, sampleIcon?.entryPath, imageVersionTick) {
+                mutableStateOf<Bitmap?>(sampleIcon?.let { MtzStudioEngine.peekIconThumb(ws.sourceIconsZipFile, it) })
+            }
+            LaunchedEffect(showBulkAnimSheet, sampleIcon?.entryPath, imageVersionTick) {
+                if (showBulkAnimSheet && sampleIcon != null) {
+                    sampleThumb = MtzStudioEngine.loadIconThumb(ws.sourceIconsZipFile, sampleIcon, 256)
+                }
+            }
+
+            IconAnimBulkSheet(
+                visible = showBulkAnimSheet,
+                presets = animPresets,
+                sampleIconBitmap = sampleThumb,
+                animatedCount = animatedCount,
+                staticCount = staticCount,
+                onSaveCustomPreset = { custom ->
+                    animPresets = IconAnimPresetStore.saveCustomPreset(animPresetsFile, custom)
+                    haptics.confirm()
+                    onBanner("Saved preset \"${custom.name}\"", AetherBannerTone.SUCCESS)
+                },
+                onDeleteCustomPreset = { custom ->
+                    animPresets = IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
+                    onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
+                },
+                onApplyToStatic = { preset ->
+                    var count = 0
+                    workspace = ws.copy(
+                        icons = ws.icons.map { icon ->
+                            if (icon.deleted || icon.animation?.isActive == true) icon else {
+                                count++
+                                icon.copy(
+                                    animation = IconAnimEdit(
+                                        state = IconAnimState.GENERATED,
+                                        preset = preset,
+                                        layered = false,
+                                        canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                                    )
+                                )
+                            }
+                        },
+                        animModified = true
+                    )
+                    hasChanges = true
+                    haptics.confirm()
+                    onBanner("Applied \"${preset.name}\" to $count static icon(s)", AetherBannerTone.SUCCESS)
+                },
+                onApplyToAll = { preset ->
+                    var count = 0
+                    workspace = ws.copy(
+                        icons = ws.icons.map { icon ->
+                            if (icon.deleted) icon else {
+                                count++
+                                val prev = icon.animation
+                                icon.copy(
+                                    animation = IconAnimEdit(
+                                        state = IconAnimState.GENERATED,
+                                        preset = preset,
+                                        layered = prev?.layered == true,
+                                        baseFilePath = prev?.baseFilePath,
+                                        glyphFilePath = prev?.glyphFilePath,
+                                        sourcePackageDir = prev?.sourcePackageDir,
+                                        canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                                    )
+                                )
+                            }
+                        },
+                        animModified = true
+                    )
+                    hasChanges = true
+                    haptics.confirm()
+                    onBanner("Applied \"${preset.name}\" to $count icon(s)", AetherBannerTone.SUCCESS)
+                },
+                onRemoveAll = {
+                    workspace = ws.copy(
+                        icons = ws.icons.map { icon ->
+                            val cur = icon.animation
+                            if (cur == null || !cur.isActive) icon else icon.copy(animation = cur.copy(state = IconAnimState.REMOVED))
+                        },
+                        animModified = true
+                    )
+                    hasChanges = true
+                    onBanner("Removed all icon animations", AetherBannerTone.INFO)
+                },
+                onDismiss = { showBulkAnimSheet = false }
+            )
+
+            val xmlTargetIcon = ws.icons.firstOrNull { it.entryPath == rawXmlEditorIconKey }
+            MamlRawXmlEditorSheet(
+                visible = xmlTargetIcon != null,
+                title = "${xmlTargetIcon?.packageKey?.substringAfterLast('.').orEmpty()} · manifest.xml",
+                initialXml = rawXmlInitial,
+                resetXml = rawXmlReset,
+                onSaveXml = { nextXml ->
+                    val target = xmlTargetIcon ?: return@MamlRawXmlEditorSheet
+                    val prev = target.animation ?: IconAnimEdit()
+                    workspace = ws.copy(
+                        icons = ws.icons.map { icon ->
+                            if (icon.entryPath != target.entryPath) icon else icon.copy(
+                                animation = prev.copy(
+                                    state = IconAnimState.RAW_XML,
+                                    customManifestXml = nextXml
+                                )
+                            )
+                        },
+                        animModified = true
+                    )
+                    hasChanges = true
+                    haptics.confirm()
+                    onBanner("Updated manifest.xml for ${target.packageKey}", AetherBannerTone.SUCCESS)
+                },
+                onDismiss = { rawXmlEditorIconKey = null }
             )
         }
 
@@ -1504,6 +1780,9 @@ private fun MtzIconsTab(
     workspace: MtzStudioWorkspace,
     query: String,
     onQueryChange: (String) -> Unit,
+    animFilter: IconAnimFilter,
+    onAnimFilterChange: (IconAnimFilter) -> Unit,
+    onOpenBulkMotion: () -> Unit,
     showUnthemedCard: Boolean,
     onToggleUnthemedCard: () -> Unit,
     imageVersionTick: Int,
@@ -1514,13 +1793,21 @@ private fun MtzIconsTab(
     onTransformChange: (dev.aether.feature.themes.studio.MtzTransformConfig) -> Unit
 ) {
     val gridState = rememberLazyGridState()
-    val visibleIcons = remember(workspace.icons, query) {
+    val nonDeletedIcons = remember(workspace.icons) { workspace.icons.filterNot { it.deleted } }
+    val animatedCount = remember(nonDeletedIcons) { nonDeletedIcons.count { it.animation?.isActive == true } }
+    val staticCount = nonDeletedIcons.size - animatedCount
+    val visibleIcons = remember(nonDeletedIcons, query, animFilter) {
         val q = query.trim()
-        workspace.icons
-            .filterNot { it.deleted }
-            .filter {
-                q.isEmpty() || it.packageKey.contains(q, ignoreCase = true)
+        nonDeletedIcons.filter { icon ->
+            val matchesQuery = q.isEmpty() || icon.packageKey.contains(q, ignoreCase = true)
+            val isAnim = icon.animation?.isActive == true
+            val matchesAnim = when (animFilter) {
+                IconAnimFilter.ALL -> true
+                IconAnimFilter.ANIMATED -> isAnim
+                IconAnimFilter.STATIC -> !isAnim
             }
+            matchesQuery && matchesAnim
+        }
     }
 
     var patternThumb by remember(workspace.iconPatternFilePath, imageVersionTick) {
@@ -1631,6 +1918,81 @@ private fun MtzIconsTab(
                         text = "Add",
                         style = AetherTypography.Caption.copy(
                             color = AetherColors.OnAccent,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            }
+        }
+
+        item(key = "anim_filter_bar", span = { GridItemSpan(3) }) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                Row(
+                    modifier = Modifier
+                        .weight(1f)
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    IconAnimFilter.entries.forEach { mode ->
+                        val active = animFilter == mode
+                        val label = when (mode) {
+                            IconAnimFilter.ALL -> "All (${nonDeletedIcons.size})"
+                            IconAnimFilter.ANIMATED -> "Animated ($animatedCount)"
+                            IconAnimFilter.STATIC -> "Static ($staticCount)"
+                        }
+                        Box(
+                            modifier = Modifier
+                                .clip(RoundedCornerShape(14.dp))
+                                .background(if (active) AetherColors.LabelPrimary else AetherColors.SurfaceSecondary)
+                                .border(
+                                    width = 0.5.dp,
+                                    color = if (active) AetherColors.LabelPrimary else AetherColors.Hairline,
+                                    shape = RoundedCornerShape(14.dp)
+                                )
+                                .tactileClick(pressedScale = 0.95f) { onAnimFilterChange(mode) }
+                                .padding(horizontal = 11.dp, vertical = 7.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = label,
+                                maxLines = 1,
+                                style = AetherTypography.TabLabel.copy(
+                                    color = if (active) AetherColors.SurfaceLowest else AetherColors.LabelPrimary,
+                                    fontSize = 11.sp,
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
+                                    fontFeatureSettings = "tnum"
+                                )
+                            )
+                        }
+                    }
+                }
+
+                Row(
+                    modifier = Modifier
+                        .clip(RoundedCornerShape(14.dp))
+                        .background(AetherColors.SurfaceTertiary)
+                        .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(14.dp))
+                        .semantics(mergeDescendants = true) { role = Role.Button }
+                        .tactileClick(pressedScale = 0.95f, onClick = onOpenBulkMotion)
+                        .padding(horizontal = 11.dp, vertical = 7.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(5.dp)
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.AutoAwesome,
+                        tint = AetherColors.Accent,
+                        modifier = Modifier.size(14.dp)
+                    )
+                    BasicText(
+                        text = "Motion",
+                        style = AetherTypography.TabLabel.copy(
+                            color = AetherColors.LabelPrimary,
+                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     )
@@ -2101,7 +2463,26 @@ private fun MtzIconGridTile(
                         .padding(3.dp)
                 )
             }
-            if (icon.hasAnimatedConflict) {
+            if (icon.animation?.isActive == true) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(2.dp)
+                        .clip(RoundedCornerShape(6.dp))
+                        .background(AetherColors.Accent)
+                        .padding(horizontal = 4.dp, vertical = 1.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    BasicText(
+                        text = "ANIM",
+                        style = AetherTypography.TabLabel.copy(
+                            color = AetherColors.OnAccent,
+                            fontSize = 8.sp,
+                            fontWeight = FontWeight.Bold
+                        )
+                    )
+                }
+            } else if (icon.hasAnimatedConflict) {
                 Box(
                     modifier = Modifier
                         .align(Alignment.TopEnd)
@@ -2160,10 +2541,17 @@ private fun MtzIconEditorSheet(
     visible: Boolean,
     sourceIconsZip: File?,
     icon: MtzIconEntry,
+    presets: List<IconAnimPreset>,
     applySquircle: Boolean,
     onApplySquircleChange: (Boolean) -> Unit,
     onToggleUpdateVariants: (Boolean) -> Unit,
     onToggleRemoveAnimated: (Boolean) -> Unit,
+    onUpdateAnimation: (IconAnimEdit) -> Unit,
+    onSaveCustomPreset: (IconAnimPreset) -> Unit,
+    onDeleteCustomPreset: (IconAnimPreset) -> Unit,
+    onPickBaseLayer: () -> Unit,
+    onPickGlyphLayer: () -> Unit,
+    onOpenRawXml: () -> Unit,
     onReplacePng: () -> Unit,
     onReplaceFromFiles: () -> Unit,
     onDownloadPng: () -> Unit,
@@ -2171,8 +2559,39 @@ private fun MtzIconEditorSheet(
     onDismiss: () -> Unit
 ) {
     var previewBmp by remember(icon.entryPath, icon.overrideFilePath) { mutableStateOf<Bitmap?>(null) }
+    var animBaseBmp by remember(icon.entryPath, icon.animation?.baseFilePath) { mutableStateOf<Bitmap?>(null) }
+    var animGlyphBmp by remember(icon.entryPath, icon.animation?.glyphFilePath) { mutableStateOf<Bitmap?>(null) }
+    var replayTick by remember(icon.entryPath) { mutableIntStateOf(0) }
+    var showAnimTweaks by remember(icon.entryPath) { mutableStateOf(false) }
+    var savingPreset by remember(icon.entryPath) { mutableStateOf(false) }
+    var presetNameDraft by remember(icon.entryPath) { mutableStateOf("") }
+
+    val anim = icon.animation ?: IconAnimEdit()
+    val activePreset = anim.preset
+
     LaunchedEffect(icon.entryPath, icon.overrideFilePath) {
         previewBmp = MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 256)
+    }
+    LaunchedEffect(icon.entryPath, icon.animation?.baseFilePath, icon.animation?.glyphFilePath, icon.animation?.layered) {
+        if (icon.animation?.layered == true) {
+            animBaseBmp = MtzStudioEngine.loadAnimLayerThumb(
+                sourceIconsZip = sourceIconsZip,
+                packageKey = icon.packageKey,
+                layerFileName = "1.png",
+                overridePath = icon.animation.baseFilePath,
+                sourceDir = icon.animation.sourcePackageDir
+            )
+            animGlyphBmp = MtzStudioEngine.loadAnimLayerThumb(
+                sourceIconsZip = sourceIconsZip,
+                packageKey = icon.packageKey,
+                layerFileName = "2.png",
+                overridePath = icon.animation.glyphFilePath,
+                sourceDir = icon.animation.sourcePackageDir
+            )
+        } else {
+            animBaseBmp = null
+            animGlyphBmp = null
+        }
     }
 
     AetherModalSheet(
@@ -2181,7 +2600,9 @@ private fun MtzIconEditorSheet(
         onDismiss = onDismiss
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
@@ -2194,27 +2615,39 @@ private fun MtzIconEditorSheet(
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(14.dp)
             ) {
-                val isDarkGlyph = remember(previewBmp) { MtzStudioEngine.isDarkTransparentGlyph(previewBmp) }
-                Box(
-                    modifier = Modifier
-                        .size(64.dp)
-                        .clip(IconSquirclePreviewShape)
-                        .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
-                        .border(
-                            width = 0.5.dp,
-                            color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
-                            shape = IconSquirclePreviewShape
-                        ),
-                    contentAlignment = Alignment.Center
-                ) {
-                    val bmp = previewBmp
-                    if (bmp != null && !bmp.isRecycled) {
-                        Image(
-                            bitmap = bmp.asImageBitmap(),
-                            contentDescription = null,
-                            contentScale = ContentScale.Crop,
-                            modifier = Modifier.fillMaxSize()
-                        )
+                if (anim.isActive) {
+                    IconAnimPreviewBox(
+                        preset = activePreset,
+                        iconBitmap = previewBmp,
+                        baseBitmap = animBaseBmp,
+                        glyphBitmap = animGlyphBmp,
+                        layered = anim.layered,
+                        size = 64.dp,
+                        replayToken = replayTick
+                    )
+                } else {
+                    val isDarkGlyph = remember(previewBmp) { MtzStudioEngine.isDarkTransparentGlyph(previewBmp) }
+                    Box(
+                        modifier = Modifier
+                            .size(64.dp)
+                            .clip(IconSquirclePreviewShape)
+                            .background(if (isDarkGlyph) AetherColors.LightPreviewBackdrop else AetherColors.SurfaceLowest)
+                            .border(
+                                width = 0.5.dp,
+                                color = if (isDarkGlyph) AetherColors.LightPreviewBorder else AetherColors.Hairline,
+                                shape = IconSquirclePreviewShape
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        val bmp = previewBmp
+                        if (bmp != null && !bmp.isRecycled) {
+                            Image(
+                                bitmap = bmp.asImageBitmap(),
+                                contentDescription = null,
+                                contentScale = ContentScale.Crop,
+                                modifier = Modifier.fillMaxSize()
+                            )
+                        }
                     }
                 }
                 Column(modifier = Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
@@ -2225,9 +2658,232 @@ private fun MtzIconEditorSheet(
                         style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary)
                     )
                     BasicText(
-                        text = icon.entryPath.substringBeforeLast('/') + " · 512×512 RGBA",
+                        text = if (anim.isActive) {
+                            "Motion: ${activePreset.name} · ${if (anim.layered) "Layered" else "Single"}"
+                        } else {
+                            icon.entryPath.substringBeforeLast('/') + " · 512×512 RGBA"
+                        },
                         style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
                     )
+                }
+                if (anim.isActive) {
+                    ReplayAnimPill(onClick = { replayTick++ })
+                }
+            }
+
+            // Icon Animation (HyperOS fancy_icons) section
+            Surface(
+                modifier = Modifier.fillMaxWidth(),
+                shape = RoundedCornerShape(20.dp),
+                color = AetherColors.SurfaceSecondary,
+                border = BorderStroke(0.5.dp, AetherColors.Hairline)
+            ) {
+                Column(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .padding(14.dp),
+                    verticalArrangement = Arrangement.spacedBy(10.dp)
+                ) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            AetherIcon(
+                                imageVector = Icons.Rounded.AutoAwesome,
+                                tint = if (anim.isActive) AetherColors.Accent else AetherColors.LabelSecondary,
+                                modifier = Modifier.size(16.dp)
+                            )
+                            BasicText(
+                                text = "App-Close Animation",
+                                style = AetherTypography.BodyMedium.copy(
+                                    color = AetherColors.LabelPrimary,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            )
+                        }
+                        Row(
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            BasicText(
+                                text = anim.statusLabel(),
+                                style = AetherTypography.TabLabel.copy(
+                                    color = if (anim.isActive) AetherColors.Accent else AetherColors.LabelTertiary
+                                )
+                            )
+                            AetherSwitch(
+                                checked = anim.isActive,
+                                onCheckedChange = { enabled ->
+                                    if (enabled) {
+                                        onUpdateAnimation(
+                                            anim.copy(
+                                                state = IconAnimState.GENERATED,
+                                                preset = if (anim.state == IconAnimState.REMOVED || anim.state == IconAnimState.NONE) {
+                                                    activePreset
+                                                } else {
+                                                    anim.preset
+                                                },
+                                                canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                                            )
+                                        )
+                                        replayTick++
+                                    } else {
+                                        onUpdateAnimation(anim.copy(state = IconAnimState.REMOVED))
+                                    }
+                                }
+                            )
+                        }
+                    }
+
+                    IconAnimPresetStrip(
+                        presets = presets,
+                        selectedId = if (anim.isActive) activePreset.id else "",
+                        onSelect = { chosen ->
+                            onUpdateAnimation(
+                                anim.copy(
+                                    state = IconAnimState.GENERATED,
+                                    preset = chosen,
+                                    canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                                )
+                            )
+                            replayTick++
+                        },
+                        onDeleteCustom = onDeleteCustomPreset
+                    )
+
+                    if (anim.isActive) {
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AetherButton(
+                                label = if (showAnimTweaks) "Hide Tweaks" else "Tweak",
+                                style = AetherButtonStyle.TONAL,
+                                compact = true,
+                                onClick = { showAnimTweaks = !showAnimTweaks },
+                                modifier = Modifier.weight(1f)
+                            )
+                            AetherButton(
+                                label = "Advanced XML",
+                                icon = Icons.Rounded.Code,
+                                style = AetherButtonStyle.OUTLINED,
+                                compact = true,
+                                onClick = onOpenRawXml,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        if (showAnimTweaks) {
+                            IconAnimQuickTweaks(
+                                preset = activePreset,
+                                showRecoilToggle = anim.layered,
+                                onPresetChange = { tweaked ->
+                                    onUpdateAnimation(
+                                        anim.copy(
+                                            state = IconAnimState.GENERATED,
+                                            preset = tweaked
+                                        )
+                                    )
+                                    replayTick++
+                                }
+                            )
+
+                            if (savingPreset) {
+                                Row(
+                                    modifier = Modifier.fillMaxWidth(),
+                                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                                    verticalAlignment = Alignment.CenterVertically
+                                ) {
+                                    Box(
+                                        modifier = Modifier
+                                            .weight(1f)
+                                            .heightIn(min = 40.dp)
+                                            .clip(RoundedCornerShape(12.dp))
+                                            .background(AetherColors.SurfaceLowest)
+                                            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(12.dp))
+                                            .padding(horizontal = 10.dp, vertical = 8.dp),
+                                        contentAlignment = Alignment.CenterStart
+                                    ) {
+                                        if (presetNameDraft.isEmpty()) {
+                                            BasicText(
+                                                text = "Custom preset name",
+                                                style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary)
+                                            )
+                                        }
+                                        BasicTextField(
+                                            value = presetNameDraft,
+                                            onValueChange = { presetNameDraft = it },
+                                            singleLine = true,
+                                            cursorBrush = SolidColor(AetherColors.Accent),
+                                            textStyle = AetherTypography.Caption.copy(color = AetherColors.LabelPrimary),
+                                            modifier = Modifier.fillMaxWidth()
+                                        )
+                                    }
+                                    AetherButton(
+                                        label = "Save",
+                                        compact = true,
+                                        style = AetherButtonStyle.FILLED,
+                                        enabled = presetNameDraft.isNotBlank(),
+                                        onClick = {
+                                            val nm = presetNameDraft.trim()
+                                            val saved = activePreset.copy(
+                                                id = IconAnimPresetStore.slugifyName(nm),
+                                                name = nm,
+                                                isBuiltIn = false
+                                            )
+                                            onSaveCustomPreset(saved)
+                                            onUpdateAnimation(anim.copy(state = IconAnimState.GENERATED, preset = saved))
+                                            presetNameDraft = ""
+                                            savingPreset = false
+                                        }
+                                    )
+                                }
+                            } else {
+                                AetherButton(
+                                    label = "Save as Custom Preset",
+                                    icon = Icons.Rounded.BookmarkAdd,
+                                    style = AetherButtonStyle.TONAL,
+                                    compact = true,
+                                    onClick = { savingPreset = true },
+                                    modifier = Modifier.fillMaxWidth()
+                                )
+                            }
+                        }
+
+                        // Optional layered mode controls (base 1.png + transparent glyph 2.png)
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        ) {
+                            AetherButton(
+                                label = if (anim.baseFilePath != null || (anim.layered && anim.sourcePackageDir != null)) "Base ✓" else "Base 1.png",
+                                style = AetherButtonStyle.OUTLINED,
+                                compact = true,
+                                onClick = onPickBaseLayer,
+                                modifier = Modifier.weight(1f)
+                            )
+                            AetherButton(
+                                label = if (anim.glyphFilePath != null || (anim.layered && anim.sourcePackageDir != null)) "Glyph ✓" else "Glyph 2.png",
+                                style = AetherButtonStyle.OUTLINED,
+                                compact = true,
+                                onClick = onPickGlyphLayer,
+                                modifier = Modifier.weight(1f)
+                            )
+                        }
+
+                        AetherActionRow(
+                            label = "Remove Animation",
+                            labelColor = AetherColors.Red,
+                            onClick = {
+                                onUpdateAnimation(anim.copy(state = IconAnimState.REMOVED))
+                            }
+                        )
+                    }
                 }
             }
 
@@ -2245,7 +2901,7 @@ private fun MtzIconEditorSheet(
                         onCheckedChange = onToggleUpdateVariants
                     )
                 }
-                if (icon.hasAnimatedConflict) {
+                if (icon.hasAnimatedConflict && !anim.isActive) {
                     AetherDivider(startIndent = true)
                     AetherToggleRow(
                         label = "Remove Animated Icon Conflict",
@@ -2283,6 +2939,7 @@ private fun MtzIconEditorSheet(
                     onClick = onDeleteIcon
                 )
             }
+            Spacer(modifier = Modifier.height(6.dp))
         }
     }
 }

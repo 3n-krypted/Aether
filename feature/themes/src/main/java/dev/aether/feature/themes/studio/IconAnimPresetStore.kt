@@ -1,0 +1,80 @@
+package dev.aether.feature.themes.studio
+
+import android.content.Context
+import kotlinx.serialization.encodeToString
+import kotlinx.serialization.json.Json
+import java.io.File
+import java.util.Locale
+
+/**
+ * Local persistence for user-created icon animation presets in MTZ Studio.
+ * JSON format matches Aether-Engine's `theme.json` `iconAnimation.presets` entries.
+ */
+object IconAnimPresetStore {
+
+    private const val FILE_NAME = "icon_anim_presets.json"
+
+    private val json = Json {
+        ignoreUnknownKeys = true
+        prettyPrint = true
+        encodeDefaults = true
+    }
+
+    fun presetsFile(context: Context): File = File(context.applicationContext.filesDir, FILE_NAME)
+
+    fun loadCustomPresets(file: File): List<IconAnimPreset> {
+        if (!file.isFile) return emptyList()
+        return runCatching {
+            val raw = file.readText(Charsets.UTF_8)
+            decodePresetsJson(raw)
+        }.getOrDefault(emptyList())
+    }
+
+    fun loadAllPresets(file: File): List<IconAnimPreset> =
+        BuiltInIconAnimPresets.ALL + loadCustomPresets(file)
+
+    fun saveCustomPreset(file: File, preset: IconAnimPreset): List<IconAnimPreset> {
+        val cleaned = preset.sanitized().copy(isBuiltIn = false)
+        val safeId = ensureUniqueCustomId(cleaned.id)
+        val normalized = cleaned.copy(id = safeId)
+        val existing = loadCustomPresets(file).filterNot { it.id == safeId }
+        val updated = existing + normalized
+        writePresets(file, updated)
+        return BuiltInIconAnimPresets.ALL + updated
+    }
+
+    fun deleteCustomPreset(file: File, presetId: String): List<IconAnimPreset> {
+        val updated = loadCustomPresets(file).filterNot { it.id == presetId }
+        writePresets(file, updated)
+        return BuiltInIconAnimPresets.ALL + updated
+    }
+
+    fun encodePresetsJson(presets: List<IconAnimPreset>): String =
+        json.encodeToString(presets.map { it.sanitized().copy(isBuiltIn = false) })
+
+    fun decodePresetsJson(rawJson: String): List<IconAnimPreset> {
+        val cleaned = rawJson.trim()
+        if (cleaned.isEmpty()) return emptyList()
+        return json.decodeFromString<List<IconAnimPreset>>(cleaned)
+            .map { it.sanitized().copy(isBuiltIn = false) }
+            .distinctBy { it.id }
+    }
+
+    fun slugifyName(name: String): String {
+        val slug = name.trim().lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]+"), "-")
+            .trim('-')
+        return if (slug.isBlank()) "custom-${System.currentTimeMillis() % 10_000}" else slug
+    }
+
+    private fun ensureUniqueCustomId(rawId: String): String {
+        val builtInIds = BuiltInIconAnimPresets.ALL.mapTo(hashSetOf()) { it.id }
+        val base = slugifyName(rawId)
+        return if (base in builtInIds) "$base-custom" else base
+    }
+
+    private fun writePresets(file: File, presets: List<IconAnimPreset>) {
+        file.parentFile?.mkdirs()
+        file.writeText(encodePresetsJson(presets), Charsets.UTF_8)
+    }
+}

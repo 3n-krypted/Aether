@@ -82,7 +82,8 @@ data class MtzIconEntry(
     val relatedActivityPaths: List<String> = emptyList(),
     val updateRelatedActivities: Boolean = true,
     val hasAnimatedConflict: Boolean = false,
-    val removeAnimatedConflict: Boolean = false
+    val removeAnimatedConflict: Boolean = false,
+    val animation: IconAnimEdit? = null
 )
 
 data class AttachableWidgetOption(
@@ -124,7 +125,9 @@ data class MtzStudioWorkspace(
     val lockWallpaperModified: Boolean,
     val lockWallpaperCleared: Boolean,
     val animatedPackages: Set<String>,
-    val attachedWidgetArchives: List<Pair<String, String>> = emptyList()
+    val attachedWidgetArchives: List<Pair<String, String>> = emptyList(),
+    val existingAnimFolders: Map<String, String> = emptyMap(),
+    val animModified: Boolean = false
 )
 
 object MtzIconThumbCache {
@@ -363,6 +366,8 @@ object MtzStudioEngine {
             var iconPatternPath: String? = null
             var folderBgPath: String? = null
             val animatedPackages = hashSetOf<String>()
+            val existingAnimFolders = linkedMapOf<String, String>()
+            val existingAnimLayers = hashSetOf<String>()
             val appIconEntries = mutableListOf<Pair<String, Long>>()
 
             if (sourceIconsZipFile != null && sourceIconsZipFile.isFile) {
@@ -387,7 +392,15 @@ object MtzStudioEngine {
                             lower.startsWith("layer_animating_icons/") || lower.startsWith("fancy_icons/") -> {
                                 val parts = norm.split('/')
                                 if (parts.size >= 2 && parts[1].isNotBlank()) {
-                                    animatedPackages.add(parts[1])
+                                    val folder = parts[0]
+                                    val pkg = parts[1]
+                                    animatedPackages.add(pkg)
+                                    if (pkg !in existingAnimFolders || folder.equals("fancy_icons", ignoreCase = true)) {
+                                        existingAnimFolders[pkg] = folder
+                                    }
+                                    if (parts.size >= 3 && parts[2].equals("2.png", ignoreCase = true)) {
+                                        existingAnimLayers.add(pkg)
+                                    }
                                 }
                             }
                             lower.startsWith("res/drawable") && lower.endsWith(".png") -> {
@@ -434,13 +447,22 @@ object MtzStudioEngine {
                     val related = allPathsByPkg.filter { other ->
                         other != path && other.substringAfterLast('/').startsWith("$pkgKey.")
                     }
+                    val srcAnimDir = existingAnimFolders[pkgKey]
                     MtzIconEntry(
                         entryPath = path,
                         packageKey = pkgKey,
                         sizeBytes = size,
                         relatedActivityPaths = related,
                         hasAnimatedConflict = pkgKey in animatedPackages,
-                        removeAnimatedConflict = pkgKey in animatedPackages
+                        removeAnimatedConflict = pkgKey in animatedPackages,
+                        animation = if (srcAnimDir != null) {
+                            IconAnimEdit(
+                                state = IconAnimState.EXISTING,
+                                preset = BuiltInIconAnimPresets.DEFAULT,
+                                layered = pkgKey in existingAnimLayers,
+                                sourcePackageDir = srcAnimDir
+                            )
+                        } else null
                     )
                 }
                 .sortedBy { it.packageKey.lowercase(Locale.US) }
@@ -478,7 +500,9 @@ object MtzStudioEngine {
                 lockWallpaperFilePath = lockWpFilePath,
                 lockWallpaperModified = false,
                 lockWallpaperCleared = false,
-                animatedPackages = animatedPackages
+                animatedPackages = animatedPackages,
+                existingAnimFolders = existingAnimFolders,
+                animModified = false
             )
         }
     }
@@ -579,6 +603,49 @@ object MtzStudioEngine {
         val cacheKey = "disk:${file.absolutePath}:${file.lastModified()}:$maxDimPx"
         MtzIconThumbCache.get(cacheKey)?.let { return@withContext it }
         decodeFileDownsampled(file, maxDimPx)?.also { MtzIconThumbCache.put(cacheKey, it) }
+    }
+
+    suspend fun loadExistingAnimManifest(
+        sourceIconsZipFile: File?,
+        packageKey: String,
+        sourceDir: String? = null
+    ): String? = withContext(Dispatchers.IO) {
+        if (sourceIconsZipFile == null || !sourceIconsZipFile.isFile) return@withContext null
+        val dirs = listOfNotNull(sourceDir, "fancy_icons", "layer_animating_icons").distinct()
+        runCatching {
+            ZipFile(sourceIconsZipFile).use { zip ->
+                for (dir in dirs) {
+                    val entry = zip.getEntry("$dir/$packageKey/manifest.xml") ?: continue
+                    return@use readEntryLimitedUtf8(zip, entry, MAX_XML_BYTES)
+                }
+                null
+            }
+        }.getOrNull()
+    }
+
+    suspend fun loadAnimLayerThumb(
+        sourceIconsZipFile: File?,
+        packageKey: String,
+        layerFileName: String,
+        overridePath: String? = null,
+        sourceDir: String? = null,
+        maxDimPx: Int = 256
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        if (!overridePath.isNullOrBlank()) {
+            return@withContext decodeFileDownsampled(File(overridePath), maxDimPx)
+        }
+        if (sourceIconsZipFile == null || !sourceIconsZipFile.isFile) return@withContext null
+        val dirs = listOfNotNull(sourceDir, "fancy_icons", "layer_animating_icons").distinct()
+        runCatching {
+            ZipFile(sourceIconsZipFile).use { zip ->
+                for (dir in dirs) {
+                    val entry = zip.getEntry("$dir/$packageKey/$layerFileName") ?: continue
+                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                    return@use decodeBytesDownsampled(bytes, maxDimPx)
+                }
+                null
+            }
+        }.getOrNull()
     }
 
     fun copyIconEntryToStream(
@@ -711,7 +778,13 @@ object MtzStudioEngine {
             val iconsImportedExternally = includeIcons && !iconsModule?.externalSourceMtzPath.isNullOrBlank()
 
             val iconsChanged = workspace.sourceTheme == null ||
-                workspace.icons.any { it.overrideFilePath != null || it.deleted || it.isNew } ||
+                workspace.icons.any {
+                    it.overrideFilePath != null ||
+                        it.deleted ||
+                        it.isNew ||
+                        it.animation?.isModified == true
+                } ||
+                workspace.animModified ||
                 workspace.iconPatternModified ||
                 workspace.folderBgModified ||
                 workspace.transformConfig.isModified
@@ -871,12 +944,17 @@ object MtzStudioEngine {
         val deletedPaths = hashSetOf<String>()
         val replacedFiles = linkedMapOf<String, File>()
         val removedAnimatedPkgs = hashSetOf<String>()
+        val editedAnimIcons = linkedMapOf<String, Pair<MtzIconEntry, IconAnimEdit>>()
+        val rawXmlOnlyPkgs = linkedMapOf<String, Pair<MtzIconEntry, IconAnimEdit>>()
 
         for (icon in workspace.icons) {
             if (icon.deleted) {
                 deletedPaths.add(icon.entryPath)
                 if (icon.updateRelatedActivities) {
                     deletedPaths.addAll(icon.relatedActivityPaths)
+                }
+                if (icon.animation != null && icon.animation.state != IconAnimState.NONE) {
+                    removedAnimatedPkgs.add(icon.packageKey)
                 }
                 continue
             }
@@ -890,8 +968,27 @@ object MtzStudioEngine {
                         }
                     }
                 }
-                if (icon.hasAnimatedConflict && icon.removeAnimatedConflict) {
+                if (icon.hasAnimatedConflict && icon.removeAnimatedConflict && icon.animation?.isModified != true) {
                     removedAnimatedPkgs.add(icon.packageKey)
+                }
+            }
+            val anim = icon.animation
+            if (anim != null) {
+                when (anim.state) {
+                    IconAnimState.REMOVED -> removedAnimatedPkgs.add(icon.packageKey)
+                    IconAnimState.GENERATED -> {
+                        removedAnimatedPkgs.add(icon.packageKey)
+                        editedAnimIcons[icon.packageKey] = icon to anim
+                    }
+                    IconAnimState.RAW_XML -> {
+                        if (anim.sourcePackageDir != null && anim.baseFilePath == null && anim.glyphFilePath == null) {
+                            rawXmlOnlyPkgs[icon.packageKey] = icon to anim
+                        } else {
+                            removedAnimatedPkgs.add(icon.packageKey)
+                            editedAnimIcons[icon.packageKey] = icon to anim
+                        }
+                    }
+                    IconAnimState.EXISTING, IconAnimState.NONE -> Unit
                 }
             }
         }
@@ -944,8 +1041,13 @@ object MtzStudioEngine {
                         if (norm in written) continue
 
                         if (lower.startsWith("layer_animating_icons/") || lower.startsWith("fancy_icons/")) {
-                            val pkgDir = norm.split('/').getOrNull(1)
+                            val parts = norm.split('/')
+                            val pkgDir = parts.getOrNull(1)
+                            val fileName = parts.getOrNull(2)
                             if (pkgDir != null && pkgDir in removedAnimatedPkgs) {
+                                continue
+                            }
+                            if (pkgDir != null && pkgDir in rawXmlOnlyPkgs && fileName.equals("manifest.xml", ignoreCase = true)) {
                                 continue
                             }
                         }
@@ -959,7 +1061,11 @@ object MtzStudioEngine {
                         }
 
                         copyEntryToFile(srcZip, entry, tempCopyFile)
-                        zos.putStoredFile(norm, tempCopyFile)
+                        if (lower.startsWith("fancy_icons/") || lower.startsWith("layer_animating_icons/")) {
+                            zos.putDeflatedBytes(norm, tempCopyFile.readBytes())
+                        } else {
+                            zos.putStoredFile(norm, tempCopyFile)
+                        }
                         written.add(norm)
                     }
                 }
@@ -970,7 +1076,152 @@ object MtzStudioEngine {
                 zos.putStoredFile(entryPath, file)
                 written.add(entryPath)
             }
+
+            // RAW XML edits on existing multi-layer packages: keep all original PNG layers, swap manifest.xml only.
+            for ((pkg, pair) in rawXmlOnlyPkgs) {
+                val anim = pair.second
+                val targetDir = anim.sourcePackageDir ?: "fancy_icons"
+                val xml = anim.customManifestXml?.takeIf { it.isNotBlank() }
+                    ?: MamlIconGenerator.generateManifest(anim.preset, anim.layered, anim.canvasSize)
+                val arcname = "$targetDir/$pkg/manifest.xml"
+                if (arcname !in written) {
+                    zos.putDeflatedBytes(arcname, xml.toByteArray(Charsets.UTF_8))
+                    written.add(arcname)
+                }
+            }
+
+            // Generated or replaced animated icon bundles under fancy_icons/<pkg>/.
+            if (editedAnimIcons.isNotEmpty()) {
+                val srcZip = srcIcons?.takeIf { it.isFile }?.let { ZipFile(it) }
+                try {
+                    for ((pkg, pair) in editedAnimIcons) {
+                        writeFancyIconBundle(
+                            pkg = pkg,
+                            icon = pair.first,
+                            anim = pair.second,
+                            srcZip = srcZip,
+                            zos = zos,
+                            written = written
+                        )
+                    }
+                } finally {
+                    srcZip?.close()
+                }
+            }
         }
+    }
+
+    private fun writeFancyIconBundle(
+        pkg: String,
+        icon: MtzIconEntry,
+        anim: IconAnimEdit,
+        srcZip: ZipFile?,
+        zos: ZipOutputStream,
+        written: MutableSet<String>
+    ) {
+        val size = anim.canvasSize.coerceIn(128, 1024)
+        val prefix = "fancy_icons/$pkg"
+
+        val baseOverrideBytes = anim.baseFilePath?.let { File(it).takeIf(File::isFile)?.readBytes() }
+        val glyphOverrideBytes = anim.glyphFilePath?.let { File(it).takeIf(File::isFile)?.readBytes() }
+
+        val srcDir = anim.sourcePackageDir
+        val existingBaseBytes = if (baseOverrideBytes == null && anim.layered && srcZip != null && srcDir != null) {
+            srcZip.getEntry("$srcDir/$pkg/1.png")?.let { e -> srcZip.getInputStream(e).use { it.readBytes() } }
+        } else null
+        val existingGlyphBytes = if (glyphOverrideBytes == null && anim.layered && srcZip != null && srcDir != null) {
+            srcZip.getEntry("$srcDir/$pkg/2.png")?.let { e -> srcZip.getInputStream(e).use { it.readBytes() } }
+        } else null
+
+        val finalBaseBytes = baseOverrideBytes ?: existingBaseBytes
+        val finalGlyphBytes = glyphOverrideBytes ?: existingGlyphBytes
+        val useLayered = anim.layered && finalBaseBytes != null && finalGlyphBytes != null
+
+        val manifestXml = if (anim.state == IconAnimState.RAW_XML && !anim.customManifestXml.isNullOrBlank()) {
+            anim.customManifestXml
+        } else {
+            MamlIconGenerator.generateManifest(anim.preset, layered = useLayered, canvasSize = size)
+        }
+
+        val manifestArc = "$prefix/manifest.xml"
+        if (manifestArc !in written) {
+            zos.putDeflatedBytes(manifestArc, manifestXml.toByteArray(Charsets.UTF_8))
+            written.add(manifestArc)
+        }
+
+        if (useLayered && finalBaseBytes != null && finalGlyphBytes != null) {
+            val base512 = ensureSquarePngBytes(finalBaseBytes, size)
+            val glyph512 = ensureSquarePngBytes(finalGlyphBytes, size)
+            val quiet512 = compositeLayeredPngBytes(base512, glyph512, size)
+            zos.putDeflatedBytes("$prefix/1.png", base512)
+            zos.putDeflatedBytes("$prefix/2.png", glyph512)
+            zos.putDeflatedBytes("$prefix/quietImage.png", quiet512)
+            written.add("$prefix/1.png")
+            written.add("$prefix/2.png")
+            written.add("$prefix/quietImage.png")
+        } else {
+            val staticBytes = when {
+                !icon.overrideFilePath.isNullOrBlank() -> File(icon.overrideFilePath).takeIf(File::isFile)?.readBytes()
+                srcZip != null -> srcZip.getEntry(icon.entryPath)?.let { e ->
+                    srcZip.getInputStream(e).use { it.readBytes() }
+                }
+                else -> null
+            } ?: return
+            val scaled512 = ensureSquarePngBytes(staticBytes, size)
+            zos.putDeflatedBytes("$prefix/1.png", scaled512)
+            zos.putDeflatedBytes("$prefix/quietImage.png", scaled512)
+            written.add("$prefix/1.png")
+            written.add("$prefix/quietImage.png")
+        }
+    }
+
+    private fun ensureSquarePngBytes(rawBytes: ByteArray, size: Int): ByteArray {
+        val opts = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(rawBytes, 0, rawBytes.size, opts)
+        if (opts.outWidth == size && opts.outHeight == size) return rawBytes
+        val decoded = BitmapFactory.decodeByteArray(
+            rawBytes, 0, rawBytes.size,
+            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        ) ?: return rawBytes
+        val square = centerCropSquare(decoded, size)
+        return try {
+            ByteArrayOutputStream().use { out ->
+                square.compress(Bitmap.CompressFormat.PNG, 100, out)
+                out.toByteArray()
+            }
+        } finally {
+            if (square !== decoded) square.recycle()
+            decoded.recycle()
+        }
+    }
+
+    private fun compositeLayeredPngBytes(baseBytes: ByteArray, glyphBytes: ByteArray, size: Int): ByteArray {
+        val base = BitmapFactory.decodeByteArray(baseBytes, 0, baseBytes.size) ?: return baseBytes
+        val glyph = BitmapFactory.decodeByteArray(glyphBytes, 0, glyphBytes.size) ?: run {
+            base.recycle()
+            return baseBytes
+        }
+        val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+        return try {
+            val canvas = Canvas(out)
+            val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+            canvas.drawBitmap(base, null, Rect(0, 0, size, size), paint)
+            canvas.drawBitmap(glyph, null, Rect(0, 0, size, size), paint)
+            ByteArrayOutputStream().use { baos ->
+                out.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                baos.toByteArray()
+            }
+        } finally {
+            out.recycle()
+            glyph.recycle()
+            base.recycle()
+        }
+    }
+
+    private fun ZipOutputStream.putDeflatedBytes(entryName: String, bytes: ByteArray) {
+        putNextEntry(ZipEntry(entryName).apply { method = ZipEntry.DEFLATED })
+        write(bytes)
+        closeEntry()
     }
 
     private fun copyModuleFromMtz(
