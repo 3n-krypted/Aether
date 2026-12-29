@@ -123,6 +123,7 @@ fun ThemesScreen(
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     onThemeImported: suspend (ThemePackage) -> Pair<String, AetherBannerTone>? = { null },
     onRestoreThemeWidgets: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
+    onRestoreThemeLiveWallpapers: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
     importEvents: SharedFlow<Unit>? = null,
     filePickerBackend: AetherFilePickerBackend? = null,
     onSelectionModeChange: (Boolean) -> Unit = {}
@@ -596,6 +597,20 @@ fun ThemesScreen(
                             onBanner(banner.first, banner.second)
                         } else {
                             onBanner("Failed to restore bundled widgets", AetherBannerTone.ERROR)
+                        }
+                    }
+                }
+            },
+            onRestoreLiveWallpapers = onRestoreThemeLiveWallpapers?.let { restoreFn ->
+                {
+                    val target = selectedTheme ?: return@let
+                    selectedTheme = null
+                    scope.launch {
+                        val banner = runCatching { restoreFn(target) }.getOrNull()
+                        if (banner != null) {
+                            onBanner(banner.first, banner.second)
+                        } else {
+                            onBanner("Failed to restore live wallpapers", AetherBannerTone.ERROR)
                         }
                     }
                 }

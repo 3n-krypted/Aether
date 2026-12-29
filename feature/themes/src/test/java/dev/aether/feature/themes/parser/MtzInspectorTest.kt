@@ -27,6 +27,7 @@ class MtzInspectorTest {
                 "boots/bootanimation.zip" to byteArrayOf(1, 2, 3),
                 "com.android.systemui/res/a.png" to byteArrayOf(1),
                 "aether_widgets/clock.aether" to byteArrayOf(1),
+                "aether_wallpapers/wallpaper_live.mp4" to byteArrayOf(1),
                 "lockscreen/advance/manifest.xml" to byteArrayOf(1),
                 "wallpaper/default_wallpaper.jpg" to byteArrayOf(1),
                 "icons/res/drawable-xxhdpi/icon_pattern.png" to byteArrayOf(1),
@@ -38,7 +39,7 @@ class MtzInspectorTest {
         try {
             val result = MtzInspector.inspect(tempFile, fallbackName = "FallbackPack.mtz")
             assertEquals(
-                listOf("Icons", "Wallpaper", "Lockscreen", "Widgets", "Clock", "SystemUI", "Launcher", "Fonts", "Boot"),
+                listOf("Icons", "Wallpaper", "Lockscreen", "Live", "Widgets", "Clock", "SystemUI", "Launcher", "Fonts", "Boot"),
                 result.modules
             )
             // On pure JVM without an XmlPullParser implementation, MtzInspector gracefully falls back.

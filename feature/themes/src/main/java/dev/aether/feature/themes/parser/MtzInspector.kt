@@ -37,6 +37,7 @@ object MtzInspector {
         "Icons",
         "Wallpaper",
         "Lockscreen",
+        "Live",
         "Widgets",
         "Clock",
         "SystemUI",
@@ -245,6 +246,7 @@ object MtzInspector {
         topLevel == "com.android.contacts" -> "Dialer"
         topLevel == "com.android.mms" -> "Messages"
         topLevel == "aether_widgets" -> "Widgets"
+        topLevel == "aether_wallpapers" -> "Live"
         else -> null
     }
 

@@ -26,8 +26,18 @@ import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
+import java.io.FileInputStream
 import java.io.FileOutputStream
+import java.security.MessageDigest
+import java.util.Locale
 import java.util.UUID
+import java.util.zip.ZipFile
+
+data class BundledLiveWallpapersImportResult(
+    val importedCount: Int = 0,
+    val duplicateCount: Int = 0,
+    val skippedCount: Int = 0
+)
 
 class WallpaperRepository(
     context: Context,
@@ -108,6 +118,174 @@ class WallpaperRepository(
 
             updateItems { listOf(item) + it }
             item
+        }
+    }
+
+    /**
+     * Scans an imported `.mtz` archive strictly inside `aether_wallpapers/` without
+     * touching HyperOS `wallpaper/` assets. Streams entries to temp files while
+     * checking container headers, size limits, and SHA-256 duplicates.
+     */
+    suspend fun importBundledLiveWallpapersFromMtz(
+        mtzFile: File,
+        themeTitle: String
+    ): Result<BundledLiveWallpapersImportResult> = withContext(Dispatchers.IO) {
+        if (!mtzFile.isFile) {
+            return@withContext Result.success(BundledLiveWallpapersImportResult())
+        }
+        runCatching {
+            val existingHashes = loadExistingVideoHashes()
+            val newItems = mutableListOf<WallpaperItem>()
+            val usedNamesLower = mutableSetOf<String>()
+            var duplicateCount = 0
+            var skippedCount = 0
+            var totalBytes = 0L
+
+            ZipFile(mtzFile).use { zip ->
+                val matchingEntries = zip.entries().asSequence()
+                    .filter { entry ->
+                        if (entry.isDirectory) return@filter false
+                        val norm = normalizeArchiveEntryPath(entry.name) ?: return@filter false
+                        isMtzBundledLiveWallpaperEntry(norm)
+                    }
+                    .sortedBy { it.name.lowercase(Locale.US) }
+                    .toList()
+
+                if (matchingEntries.isEmpty()) {
+                    return@use
+                }
+
+                val buffer = ByteArray(32 * 1024)
+                val now = System.currentTimeMillis()
+                val validCount = matchingEntries.size
+
+                for ((index, entry) in matchingEntries.withIndex()) {
+                    val norm = normalizeArchiveEntryPath(entry.name) ?: continue
+                    val fileNameInZip = norm.substringAfterLast('/')
+                    val ext = fileNameInZip.substringAfterLast('.', "").lowercase(Locale.US)
+                    if (ext !in VIDEO_EXTENSIONS) {
+                        skippedCount++
+                        continue
+                    }
+
+                    val id = UUID.randomUUID().toString()
+                    val tempFile = File(directories.wallpapers, "$id.live.tmp")
+                    val destFile = File(directories.wallpapers, "$id.$ext")
+                    var entryBytes = 0L
+                    var exceeded = false
+                    val digest = MessageDigest.getInstance("SHA-256")
+                    val header = ByteArray(16)
+                    var headerLen = 0
+
+                    try {
+                        directories.wallpapers.mkdirs()
+                        zip.getInputStream(entry).use { input ->
+                            FileOutputStream(tempFile).use { output ->
+                                while (true) {
+                                    val read = input.read(buffer)
+                                    if (read == -1) break
+                                    if (headerLen < header.size) {
+                                        val copyLen = minOf(read, header.size - headerLen)
+                                        System.arraycopy(buffer, 0, header, headerLen, copyLen)
+                                        headerLen += copyLen
+                                    }
+                                    entryBytes += read
+                                    totalBytes += read
+                                    if (entryBytes > MAX_SINGLE_LIVE_BYTES || totalBytes > MAX_TOTAL_LIVE_BYTES) {
+                                        exceeded = true
+                                        break
+                                    }
+                                    digest.update(buffer, 0, read)
+                                    output.write(buffer, 0, read)
+                                }
+                                output.flush()
+                            }
+                        }
+
+                        if (exceeded || entryBytes <= 0L || !hasValidLiveVideoMagic(header.copyOf(headerLen), ext)) {
+                            runCatching { tempFile.delete() }
+                            if (exceeded) totalBytes = (totalBytes - entryBytes).coerceAtLeast(0L)
+                            skippedCount++
+                            continue
+                        }
+
+                        val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                        if (!existingHashes.add(sha256)) {
+                            runCatching { tempFile.delete() }
+                            duplicateCount++
+                            continue
+                        }
+
+                        if (!tempFile.renameTo(destFile)) {
+                            tempFile.copyTo(destFile, overwrite = true)
+                            tempFile.delete()
+                        }
+
+                        val desiredName = formatBundledLiveWallpaperName(themeTitle, fileNameInZip, validCount)
+                        val displayName = uniqueDisplayName(desiredName, usedNamesLower)
+                        newItems.add(
+                            WallpaperItem(
+                                id = id,
+                                fileName = displayName,
+                                filePath = destFile.absolutePath,
+                                type = WallpaperType.VIDEO,
+                                badge = ext.uppercase(Locale.US),
+                                addedAtEpochMs = now - index
+                            )
+                        )
+                    } catch (_: Throwable) {
+                        runCatching { tempFile.delete() }
+                        runCatching { destFile.delete() }
+                        skippedCount++
+                    }
+                }
+            }
+
+            if (newItems.isNotEmpty()) {
+                updateItems { newItems + it }
+            }
+
+            BundledLiveWallpapersImportResult(
+                importedCount = newItems.size,
+                duplicateCount = duplicateCount,
+                skippedCount = skippedCount
+            )
+        }
+    }
+
+    private suspend fun loadExistingVideoHashes(): MutableSet<String> {
+        val current = items.first()
+        val hashes = mutableSetOf<String>()
+        val buf = ByteArray(32 * 1024)
+        for (item in current) {
+            if (item.type != WallpaperType.VIDEO) continue
+            val file = File(item.filePath)
+            if (!file.isFile) continue
+            val sha = runCatching {
+                val digest = MessageDigest.getInstance("SHA-256")
+                FileInputStream(file).use { input ->
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        digest.update(buf, 0, read)
+                    }
+                }
+                digest.digest().joinToString("") { "%02x".format(it) }
+            }.getOrNull()
+            if (sha != null) hashes.add(sha)
+        }
+        return hashes
+    }
+
+    private fun uniqueDisplayName(desired: String, usedLower: MutableSet<String>): String {
+        if (usedLower.add(desired.lowercase(Locale.US))) return desired
+        val stem = desired.substringBeforeLast('.')
+        val ext = desired.substringAfterLast('.', "")
+        var idx = 2
+        while (true) {
+            val candidate = if (ext.isNotEmpty()) "$stem $idx.$ext" else "$stem $idx"
+            if (usedLower.add(candidate.lowercase(Locale.US))) return candidate
+            idx++
         }
     }
 
@@ -271,8 +449,75 @@ class WallpaperRepository(
     }
 
     companion object {
+        const val AETHER_WALLPAPERS_PREFIX = "aether_wallpapers/"
+        const val MAX_SINGLE_LIVE_BYTES = 50L * 1024L * 1024L
+        const val MAX_TOTAL_LIVE_BYTES = 100L * 1024L * 1024L
         private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "mkv")
+        private val JUNK_ENTRY_NAMES = setOf(".ds_store", "__macosx", "thumbs.db", "desktop.ini")
+        private val AUTO_HOME_STEMS = setOf("wallpaper_live", "live_wallpaper", "home_live")
         private val KEY_ITEMS = stringPreferencesKey("wallpapers_items_v1")
         private val KEY_CONFIG = stringPreferencesKey("wallpapers_config_v1")
+
+        internal fun normalizeArchiveEntryPath(raw: String): String? {
+            if (raw.isBlank() || raw.contains('\\')) return null
+            if (raw.startsWith("/") || Regex("^[A-Za-z]:").containsMatchIn(raw)) return null
+            val parts = mutableListOf<String>()
+            for (part in raw.split('/')) {
+                if (part.isEmpty() || part == ".") continue
+                if (part == "..") return null
+                parts.add(part)
+            }
+            return if (parts.isEmpty()) null else parts.joinToString("/")
+        }
+
+        internal fun isMtzBundledLiveWallpaperEntry(normalizedPath: String): Boolean {
+            val lower = normalizedPath.lowercase(Locale.US)
+            if (!lower.startsWith(AETHER_WALLPAPERS_PREFIX)) return false
+            val rel = normalizedPath.substring(AETHER_WALLPAPERS_PREFIX.length).trimStart('/')
+            if (rel.isEmpty()) return false
+            val parts = rel.split('/')
+            if (parts.any { p -> p.lowercase(Locale.US).let { it.startsWith("._") || it in JUNK_ENTRY_NAMES } }) {
+                return false
+            }
+            val ext = rel.substringAfterLast('.', "").lowercase(Locale.US)
+            return ext in VIDEO_EXTENSIONS
+        }
+
+        internal fun hasValidLiveVideoMagic(header: ByteArray, ext: String): Boolean {
+            return when (ext.lowercase(Locale.US)) {
+                "mp4", "mov" -> header.size >= 8 &&
+                    header[4] == 'f'.code.toByte() &&
+                    header[5] == 't'.code.toByte() &&
+                    header[6] == 'y'.code.toByte() &&
+                    header[7] == 'p'.code.toByte()
+                "webm", "mkv" -> header.size >= 4 &&
+                    header[0] == 0x1A.toByte() &&
+                    header[1] == 0x45.toByte() &&
+                    header[2] == 0xDF.toByte() &&
+                    header[3] == 0xA3.toByte()
+                else -> false
+            }
+        }
+
+        internal fun formatBundledLiveWallpaperName(
+            themeTitle: String,
+            entryFileName: String,
+            totalCount: Int
+        ): String {
+            val safeTitle = themeTitle.trim().ifBlank { "Theme" }
+            val ext = entryFileName.substringAfterLast('.', "mp4").lowercase(Locale.US)
+            val stem = entryFileName.substringBeforeLast('.').trim()
+            val stemLower = stem.lowercase(Locale.US)
+            val suffix = when {
+                stemLower.contains("lock") -> "(Lock)"
+                stemLower.contains("home") || stemLower in AUTO_HOME_STEMS ->
+                    if (totalCount > 1) "(Home)" else "(Live)"
+                else -> {
+                    val pretty = stem.replace(Regex("[_-]+"), " ").trim().ifBlank { "Live" }
+                    "($pretty)"
+                }
+            }
+            return "$safeTitle $suffix.$ext"
+        }
     }
 }

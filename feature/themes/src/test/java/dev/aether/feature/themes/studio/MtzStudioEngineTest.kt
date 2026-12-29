@@ -102,6 +102,7 @@ class MtzStudioEngineTest {
 
         assertEquals("Icons", MtzStudioEngine.displayNameForModule("icons"))
         assertEquals("Aether Widgets", MtzStudioEngine.displayNameForModule("aether_widgets"))
+        assertEquals("Aether Live Wallpapers", MtzStudioEngine.displayNameForModule("aether_wallpapers"))
         assertEquals("custom_mod", MtzStudioEngine.displayNameForModule("custom_mod"))
     }
 }

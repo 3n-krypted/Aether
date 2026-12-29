@@ -24,7 +24,7 @@ import androidx.core.content.IntentCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.lifecycle.lifecycleScope
 import dev.aether.app.ui.AetherRoot
-import dev.aether.app.ui.importBundledThemeWidgetsBanner
+import dev.aether.app.ui.importBundledThemeExtrasBanner
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.theme.AetherAppearanceConfig
 import dev.aether.core.designsystem.theme.AetherTheme
@@ -221,7 +221,7 @@ class MainActivity : ComponentActivity() {
             }
             val result = container.themes.importMtz(uri)
             result.onSuccess { pkg ->
-                val (msg, tone) = importBundledThemeWidgetsBanner(
+                val (msg, tone) = importBundledThemeExtrasBanner(
                     container = container,
                     themeTitle = pkg.title,
                     mtzFile = java.io.File(pkg.filePath)

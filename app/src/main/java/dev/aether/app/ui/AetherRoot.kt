@@ -479,10 +479,18 @@ fun AetherRoot(
                             },
                             onBanner = showBanner,
                             onThemeImported = { theme ->
-                                importBundledThemeWidgetsBanner(container, theme.title, File(theme.filePath))
+                                importBundledThemeExtrasBanner(container, theme.title, File(theme.filePath))
                             },
                             onRestoreThemeWidgets = { theme ->
                                 importBundledThemeWidgetsBanner(
+                                    container = container,
+                                    themeTitle = theme.title,
+                                    mtzFile = File(theme.filePath),
+                                    isRestore = true
+                                )
+                            },
+                            onRestoreThemeLiveWallpapers = { theme ->
+                                importBundledThemeLiveWallpapersBanner(
                                     container = container,
                                     themeTitle = theme.title,
                                     mtzFile = File(theme.filePath),
@@ -962,5 +970,124 @@ internal suspend fun importBundledThemeWidgetsBanner(
         "Imported '$themeTitle' · ${parts.joinToString(" · ")}"
     }
     val tone = if (summary.importedCount > 0) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
+    return message to tone
+}
+
+internal suspend fun importBundledThemeLiveWallpapersBanner(
+    container: AppContainer,
+    themeTitle: String,
+    mtzFile: File,
+    isRestore: Boolean = false
+): Pair<String, AetherBannerTone> {
+    val result = container.wallpapers.importBundledLiveWallpapersFromMtz(mtzFile, themeTitle = themeTitle)
+    val summary = result.getOrElse { err ->
+        val detail = err.message?.take(60)?.takeIf { it.isNotBlank() }
+            ?: if (isRestore) "restore failed" else "live wallpaper import failed"
+        return (if (isRestore) detail else "Imported '$themeTitle' · $detail") to AetherBannerTone.ERROR
+    }
+
+    if (isRestore) {
+        val parts = mutableListOf<String>()
+        if (summary.importedCount > 0) {
+            val label = if (summary.importedCount == 1) "1 live wallpaper" else "${summary.importedCount} live wallpapers"
+            parts.add("Restored $label from '$themeTitle'")
+        }
+        if (summary.duplicateCount > 0) {
+            if (summary.importedCount == 0) {
+                val label = if (summary.duplicateCount == 1) "1 live wallpaper" else "${summary.duplicateCount} live wallpapers"
+                parts.add("All $label from '$themeTitle' already in library")
+            } else {
+                parts.add("${summary.duplicateCount} already in library")
+            }
+        }
+        if (summary.skippedCount > 0) {
+            parts.add("${summary.skippedCount} skipped")
+        }
+        if (parts.isEmpty()) {
+            return "No live wallpapers found in '$themeTitle'" to AetherBannerTone.INFO
+        }
+        val tone = if (summary.importedCount > 0) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
+        return parts.joinToString(" · ") to tone
+    }
+
+    val parts = mutableListOf<String>()
+    if (summary.importedCount > 0) {
+        val label = if (summary.importedCount == 1) "1 live wallpaper" else "${summary.importedCount} live wallpapers"
+        parts.add("+ $label")
+    }
+    if (summary.duplicateCount > 0) {
+        parts.add("${summary.duplicateCount} already in library")
+    }
+    if (summary.skippedCount > 0) {
+        parts.add("${summary.skippedCount} skipped")
+    }
+
+    if (parts.isEmpty()) {
+        return "Imported '$themeTitle'" to AetherBannerTone.SUCCESS
+    }
+    val message = if (summary.importedCount > 0 && parts.size == 1) {
+        "Imported '$themeTitle' ${parts.first()}"
+    } else if (summary.importedCount > 0) {
+        "Imported '$themeTitle' ${parts.first()} · ${parts.drop(1).joinToString(" · ")}"
+    } else {
+        "Imported '$themeTitle' · ${parts.joinToString(" · ")}"
+    }
+    val tone = if (summary.importedCount > 0) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
+    return message to tone
+}
+
+internal suspend fun importBundledThemeExtrasBanner(
+    container: AppContainer,
+    themeTitle: String,
+    mtzFile: File
+): Pair<String, AetherBannerTone> {
+    val widgetRes = container.widgets.importBundledWidgetsFromMtz(mtzFile, groupName = themeTitle)
+    val liveRes = container.wallpapers.importBundledLiveWallpapersFromMtz(mtzFile, themeTitle = themeTitle)
+
+    val addedParts = mutableListOf<String>()
+    val noteParts = mutableListOf<String>()
+    var hasError = false
+    var importedAny = false
+
+    widgetRes.onSuccess { s ->
+        if (s.importedCount > 0) {
+            importedAny = true
+            addedParts.add(if (s.importedCount == 1) "+ 1 widget" else "+ ${s.importedCount} widgets")
+        }
+        if (s.duplicateCount > 0) noteParts.add("${s.duplicateCount} widget(s) in library")
+        if (s.skippedCount > 0) noteParts.add("${s.skippedCount} widget(s) skipped")
+    }.onFailure { err ->
+        hasError = true
+        noteParts.add(err.message?.take(48)?.takeIf { it.isNotBlank() } ?: "widget import failed")
+    }
+
+    liveRes.onSuccess { s ->
+        if (s.importedCount > 0) {
+            importedAny = true
+            addedParts.add(if (s.importedCount == 1) "+ 1 live wallpaper" else "+ ${s.importedCount} live wallpapers")
+        }
+        if (s.duplicateCount > 0) noteParts.add("${s.duplicateCount} live wallpaper(s) in library")
+        if (s.skippedCount > 0) noteParts.add("${s.skippedCount} live wallpaper(s) skipped")
+    }.onFailure { err ->
+        hasError = true
+        noteParts.add(err.message?.take(48)?.takeIf { it.isNotBlank() } ?: "live wallpaper import failed")
+    }
+
+    val allParts = addedParts + noteParts
+    if (allParts.isEmpty()) {
+        return "Imported '$themeTitle'" to AetherBannerTone.SUCCESS
+    }
+    val message = if (addedParts.isNotEmpty() && noteParts.isEmpty()) {
+        "Imported '$themeTitle' ${addedParts.joinToString(" · ")}"
+    } else if (addedParts.isNotEmpty()) {
+        "Imported '$themeTitle' ${addedParts.joinToString(" · ")} · ${noteParts.joinToString(" · ")}"
+    } else {
+        "Imported '$themeTitle' · ${noteParts.joinToString(" · ")}"
+    }
+    val tone = when {
+        hasError && !importedAny -> AetherBannerTone.ERROR
+        importedAny -> AetherBannerTone.SUCCESS
+        else -> AetherBannerTone.INFO
+    }
     return message to tone
 }

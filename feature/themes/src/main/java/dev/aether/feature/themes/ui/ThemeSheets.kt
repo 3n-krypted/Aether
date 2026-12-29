@@ -252,6 +252,7 @@ fun ThemeDetailSheet(
     onStage: () -> Unit,
     onEditInStudio: () -> Unit,
     onRestoreWidgets: (() -> Unit)? = null,
+    onRestoreLiveWallpapers: (() -> Unit)? = null,
     onDownloadMtz: () -> Unit,
     onDelete: () -> Unit,
     onDismiss: () -> Unit
@@ -267,13 +268,20 @@ fun ThemeDetailSheet(
             displayTheme?.modules?.any { it.equals("Widgets", ignoreCase = true) } == true
         )
     }
+    var hasBundledLiveWallpapers by remember(displayTheme?.id, displayTheme?.filePath) {
+        mutableStateOf(
+            displayTheme?.modules?.any { it.equals("Live", ignoreCase = true) } == true
+        )
+    }
     LaunchedEffect(displayTheme?.filePath, theme != null) {
         val path = displayTheme?.filePath ?: return@LaunchedEffect
         if (theme == null) return@LaunchedEffect
-        val detected = withContext(Dispatchers.IO) {
-            mtzContainsAetherWidgets(File(path))
+        val (widgetsFound, liveFound) = withContext(Dispatchers.IO) {
+            val file = File(path)
+            mtzContainsAetherPrefix(file, "aether_widgets/") to mtzContainsAetherPrefix(file, "aether_wallpapers/")
         }
-        hasBundledWidgets = detected
+        hasBundledWidgets = widgetsFound
+        hasBundledLiveWallpapers = liveFound
     }
 
     AetherModalSheet(
@@ -327,6 +335,16 @@ fun ThemeDetailSheet(
                         onClick = onRestoreWidgets
                     )
                 }
+                if (hasBundledLiveWallpapers && onRestoreLiveWallpapers != null) {
+                    AetherDivider(startIndent = true)
+                    AetherActionRow(
+                        label = "Restore live wallpapers",
+                        labelColor = AetherColors.Accent,
+                        trailingText = "Missing only",
+                        enabled = !isBusy,
+                        onClick = onRestoreLiveWallpapers
+                    )
+                }
                 AetherDivider(startIndent = true)
                 AetherActionRow(
                     label = "Download .mtz",
@@ -350,8 +368,9 @@ fun ThemeDetailSheet(
     }
 }
 
-private fun mtzContainsAetherWidgets(mtzFile: File): Boolean {
+private fun mtzContainsAetherPrefix(mtzFile: File, prefix: String): Boolean {
     if (!mtzFile.isFile) return false
+    val lowerPrefix = prefix.lowercase(Locale.US)
     return runCatching {
         ZipFile(mtzFile).use { zip ->
             val entries = zip.entries()
@@ -359,8 +378,8 @@ private fun mtzContainsAetherWidgets(mtzFile: File): Boolean {
                 val entry = entries.nextElement()
                 if (entry.isDirectory) continue
                 val norm = entry.name.replace('\\', '/').trimStart('/').lowercase(Locale.US)
-                if (norm.startsWith("aether_widgets/")) {
-                    val rel = norm.substring("aether_widgets/".length).trimStart('/')
+                if (norm.startsWith(lowerPrefix)) {
+                    val rel = norm.substring(lowerPrefix.length).trimStart('/')
                     if (rel.isNotEmpty() && !rel.startsWith("._") && rel != ".ds_store") {
                         return@use true
                     }
