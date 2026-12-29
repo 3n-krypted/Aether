@@ -48,6 +48,26 @@ import dev.aether.feature.themes.studio.MtzStudioEngine
 import kotlin.math.abs
 import kotlin.math.pow
 
+private data class ResolvedPreviewTrack(
+    val prop: String,
+    val frames: List<IconAnimKeyframe>,
+    val easings: List<Easing>
+)
+
+private val EASE_BACK_OUT: Easing = run {
+    val s = 1.70158f
+    Easing { t ->
+        val u = t - 1f
+        1f + u * u * ((s + 1f) * u + s)
+    }
+}
+private val EASE_QUART_OUT: Easing = Easing { t -> 1f - (1f - t).pow(4) }
+private val EASE_QUINT_OUT: Easing = Easing { t -> 1f - (1f - t).pow(5) }
+private val EASE_CUBIC_OUT: Easing = Easing { t -> 1f - (1f - t).pow(3) }
+private val EASE_CUBIC_IN_OUT: Easing = Easing { t ->
+    if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).pow(3) / 2f
+}
+
 /**
  * Interactive Compose preview simulating HyperOS `back_home_finish` icon animation
  * using an exact elapsed-ms clock over decoupled multi-keyframe MAML tracks.
@@ -67,16 +87,25 @@ fun IconAnimPreviewBox(
     var localReplay by remember { mutableIntStateOf(0) }
     val density = LocalDensity.current
     val coordScale = with(density) { size.toPx() } / 512f
+    val cameraDistPx = 12f * density.density
 
     val effectiveLayered = layered && baseBitmap != null && glyphBitmap != null &&
         !baseBitmap.isRecycled && !glyphBitmap.isRecycled
 
     val tracks = remember(preset, coordScale, effectiveLayered) {
         val all = MamlIconGenerator.resolveTracks(preset, coordScale)
-        if (effectiveLayered && preset.baseRecoil) all else all.filterNot { it.prop.startsWith("base") }
+        val filtered = if (effectiveLayered && preset.baseRecoil) all else all.filterNot { it.prop.startsWith("base") }
+        filtered.map { t ->
+            val frames = t.effectiveFrames()
+            ResolvedPreviewTrack(
+                prop = t.prop,
+                frames = frames,
+                easings = frames.map { mamlToComposeEasing(it.easing) }
+            )
+        }
     }
     val totalMs = remember(tracks) {
-        (tracks.maxOfOrNull { it.effectiveFrames().lastOrNull()?.timeMs ?: 0 } ?: 960).coerceAtLeast(150)
+        (tracks.maxOfOrNull { it.frames.lastOrNull()?.timeMs ?: 0 } ?: 700).coerceAtLeast(150)
     }
 
     val elapsedAnim = remember { Animatable(totalMs.toFloat()) }
@@ -89,34 +118,11 @@ fun IconAnimPreviewBox(
         )
     }
 
-    val elapsed = elapsedAnim.value
-    var animScale = 1f
-    var animRotZ = 0f
-    var animRotX = 0f
-    var animTx = 0f
-    var animTy = 0f
-    var animAlpha = 1f
-    var baseTx = 0f
-    var baseTy = 0f
-    var baseScale = 1f
-
-    for (t in tracks) {
-        val value = evalFrames(t.effectiveFrames(), elapsed)
-        when (t.prop) {
-            "x" -> animTx = value
-            "y" -> animTy = value
-            "scale" -> animScale = value
-            "rotationZ" -> animRotZ = value
-            "rotationX" -> animRotX = value
-            "alpha" -> animAlpha = (value / 255f).coerceIn(0f, 1f)
-            "baseX" -> baseTx = value
-            "baseY" -> baseTy = value
-            "baseScale" -> baseScale = value
-        }
-    }
-
     val backdropBmp = if (effectiveLayered) baseBitmap else iconBitmap
     val isDarkGlyph = remember(backdropBmp) { MtzStudioEngine.isDarkTransparentGlyph(backdropBmp) }
+    val baseImageBitmap = remember(baseBitmap) { baseBitmap?.takeUnless { it.isRecycled }?.asImageBitmap() }
+    val glyphImageBitmap = remember(glyphBitmap) { glyphBitmap?.takeUnless { it.isRecycled }?.asImageBitmap() }
+    val iconImageBitmap = remember(iconBitmap) { iconBitmap?.takeUnless { it.isRecycled }?.asImageBitmap() }
 
     Box(
         modifier = modifier
@@ -137,14 +143,25 @@ fun IconAnimPreviewBox(
             },
         contentAlignment = Alignment.Center
     ) {
-        if (effectiveLayered && baseBitmap != null && glyphBitmap != null) {
+        if (effectiveLayered && baseImageBitmap != null && glyphImageBitmap != null) {
             Image(
-                bitmap = baseBitmap.asImageBitmap(),
+                bitmap = baseImageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val elapsed = elapsedAnim.value
+                        var baseTx = 0f
+                        var baseTy = 0f
+                        var baseScale = 1f
+                        for (t in tracks) {
+                            when (t.prop) {
+                                "baseX" -> baseTx = evalFrames(t.frames, t.easings, elapsed)
+                                "baseY" -> baseTy = evalFrames(t.frames, t.easings, elapsed)
+                                "baseScale" -> baseScale = evalFrames(t.frames, t.easings, elapsed)
+                            }
+                        }
                         translationX = baseTx
                         translationY = baseTy
                         scaleX = baseScale
@@ -152,12 +169,29 @@ fun IconAnimPreviewBox(
                     }
             )
             Image(
-                bitmap = glyphBitmap.asImageBitmap(),
+                bitmap = glyphImageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val elapsed = elapsedAnim.value
+                        var animScale = 1f
+                        var animRotZ = 0f
+                        var animRotX = 0f
+                        var animTx = 0f
+                        var animTy = 0f
+                        var animAlpha = 1f
+                        for (t in tracks) {
+                            when (t.prop) {
+                                "x" -> animTx = evalFrames(t.frames, t.easings, elapsed)
+                                "y" -> animTy = evalFrames(t.frames, t.easings, elapsed)
+                                "scale" -> animScale = evalFrames(t.frames, t.easings, elapsed)
+                                "rotationZ" -> animRotZ = evalFrames(t.frames, t.easings, elapsed)
+                                "rotationX" -> animRotX = evalFrames(t.frames, t.easings, elapsed)
+                                "alpha" -> animAlpha = (evalFrames(t.frames, t.easings, elapsed) / 255f).coerceIn(0f, 1f)
+                            }
+                        }
                         scaleX = animScale
                         scaleY = animScale
                         rotationZ = animRotZ
@@ -165,17 +199,34 @@ fun IconAnimPreviewBox(
                         translationX = animTx
                         translationY = animTy
                         alpha = animAlpha
-                        cameraDistance = 12f * density.density
+                        cameraDistance = cameraDistPx
                     }
             )
-        } else if (iconBitmap != null && !iconBitmap.isRecycled) {
+        } else if (iconImageBitmap != null) {
             Image(
-                bitmap = iconBitmap.asImageBitmap(),
+                bitmap = iconImageBitmap,
                 contentDescription = null,
                 contentScale = ContentScale.Crop,
                 modifier = Modifier
                     .fillMaxSize()
                     .graphicsLayer {
+                        val elapsed = elapsedAnim.value
+                        var animScale = 1f
+                        var animRotZ = 0f
+                        var animRotX = 0f
+                        var animTx = 0f
+                        var animTy = 0f
+                        var animAlpha = 1f
+                        for (t in tracks) {
+                            when (t.prop) {
+                                "x" -> animTx = evalFrames(t.frames, t.easings, elapsed)
+                                "y" -> animTy = evalFrames(t.frames, t.easings, elapsed)
+                                "scale" -> animScale = evalFrames(t.frames, t.easings, elapsed)
+                                "rotationZ" -> animRotZ = evalFrames(t.frames, t.easings, elapsed)
+                                "rotationX" -> animRotX = evalFrames(t.frames, t.easings, elapsed)
+                                "alpha" -> animAlpha = (evalFrames(t.frames, t.easings, elapsed) / 255f).coerceIn(0f, 1f)
+                            }
+                        }
                         scaleX = animScale
                         scaleY = animScale
                         rotationZ = animRotZ
@@ -183,14 +234,14 @@ fun IconAnimPreviewBox(
                         translationX = animTx
                         translationY = animTy
                         alpha = animAlpha
-                        cameraDistance = 12f * density.density
+                        cameraDistance = cameraDistPx
                     }
             )
         }
     }
 }
 
-private fun evalFrames(frames: List<IconAnimKeyframe>, elapsed: Float): Float {
+private fun evalFrames(frames: List<IconAnimKeyframe>, easings: List<Easing>, elapsed: Float): Float {
     if (frames.isEmpty()) return 0f
     if (elapsed <= frames.first().timeMs) return frames.first().value
     val last = frames.last()
@@ -202,7 +253,7 @@ private fun evalFrames(frames: List<IconAnimKeyframe>, elapsed: Float): Float {
             if (abs(f1.value - f0.value) <= 1e-4f) return f0.value
             val span = (f1.timeMs - f0.timeMs).coerceAtLeast(1)
             val frac = ((elapsed - f0.timeMs) / span).coerceIn(0f, 1f)
-            val eased = mamlToComposeEasing(f0.easing).transform(frac)
+            val eased = easings[i].transform(frac)
             return f0.value + (f1.value - f0.value) * eased
         }
     }
@@ -241,18 +292,10 @@ fun ReplayAnimPill(
 }
 
 private fun mamlToComposeEasing(rawEasing: String): Easing = when (IconAnimEasing.fromXmlValue(rawEasing)) {
-    IconAnimEasing.BACK_EASE_OUT -> {
-        val s = 1.70158f
-        Easing { t ->
-            val u = t - 1f
-            1f + u * u * ((s + 1f) * u + s)
-        }
-    }
-    IconAnimEasing.QUART_EASE_OUT -> Easing { t -> 1f - (1f - t).pow(4) }
-    IconAnimEasing.QUINT_EASE_OUT -> Easing { t -> 1f - (1f - t).pow(5) }
-    IconAnimEasing.CUBIC_EASE_OUT -> Easing { t -> 1f - (1f - t).pow(3) }
-    IconAnimEasing.CUBIC_EASE_IN_OUT -> Easing { t ->
-        if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).pow(3) / 2f
-    }
+    IconAnimEasing.BACK_EASE_OUT -> EASE_BACK_OUT
+    IconAnimEasing.QUART_EASE_OUT -> EASE_QUART_OUT
+    IconAnimEasing.QUINT_EASE_OUT -> EASE_QUINT_OUT
+    IconAnimEasing.CUBIC_EASE_OUT -> EASE_CUBIC_OUT
+    IconAnimEasing.CUBIC_EASE_IN_OUT -> EASE_CUBIC_IN_OUT
     IconAnimEasing.LINEAR -> LinearEasing
 }

@@ -246,32 +246,32 @@ class AetherApplication : Application() {
                     else if (v.contains("mstate=off")) nfc = false
                 }
                 line.startsWith("__CPU=") -> {
-                    val m = Regex("([0-9]+(?:\\.[0-9]+)?)%\\s*TOTAL").find(line)
+                    val m = CPU_TOTAL_RE.find(line)
                     m?.groupValues?.getOrNull(1)?.toFloatOrNull()?.let {
                         cpuPct = (it / 100f).coerceIn(0f, 1f)
                     }
                 }
                 line.startsWith("__WIFI=") -> {
-                    Regex("SSID:\\s*\"?([^\",]+)\"?").find(line)?.groupValues?.getOrNull(1)?.let {
+                    WIFI_SSID_RE.find(line)?.groupValues?.getOrNull(1)?.let {
                         if (it != "<unknown ssid>") wifiSsid = it.trim()
                     }
-                    Regex("RSSI:\\s*(-?\\d+)").find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
+                    WIFI_RSSI_RE.find(line)?.groupValues?.getOrNull(1)?.toIntOrNull()?.let {
                         wifiRssi = it
                     }
                 }
                 line.startsWith("__BT=") -> {
                     val body = line.removePrefix("__BT=")
-                    Regex("(?:mBatteryLevel|BatteryLevel)[=:\\s]+(\\d{1,3})").find(body)
+                    BT_BATTERY_RE.find(body)
                         ?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }?.let {
                             if (btBattery == null) btBattery = it
                         }
-                    Regex("Active device:\\s*([^,(]+)").find(body)
+                    BT_ACTIVE_DEVICE_RE.find(body)
                         ?.groupValues?.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }?.let {
                             if (btName.isEmpty()) btName = it
                         }
                 }
                 btBattery == null && (line.contains("BatteryLevel", ignoreCase = true) || line.contains("mBatteryLevel", ignoreCase = true)) -> {
-                    Regex("(?:mBatteryLevel|BatteryLevel)[=:\\s]+(\\d{1,3})").find(line)
+                    BT_BATTERY_RE.find(line)
                         ?.groupValues?.getOrNull(1)?.toIntOrNull()?.takeIf { it in 0..100 }?.let {
                             btBattery = it
                         }
@@ -293,5 +293,13 @@ class AetherApplication : Application() {
             refreshRateHz = refreshRate,
             updatedAtMs = System.currentTimeMillis()
         )
+    }
+
+    private companion object {
+        val CPU_TOTAL_RE = Regex("([0-9]+(?:\\.[0-9]+)?)%\\s*TOTAL")
+        val WIFI_SSID_RE = Regex("SSID:\\s*\"?([^\",]+)\"?")
+        val WIFI_RSSI_RE = Regex("RSSI:\\s*(-?\\d+)")
+        val BT_BATTERY_RE = Regex("(?:mBatteryLevel|BatteryLevel)[=:\\s]+(\\d{1,3})")
+        val BT_ACTIVE_DEVICE_RE = Regex("Active device:\\s*([^,(]+)")
     }
 }

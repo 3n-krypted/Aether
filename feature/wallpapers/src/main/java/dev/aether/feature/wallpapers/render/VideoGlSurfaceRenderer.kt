@@ -315,8 +315,8 @@ class VideoGlSurfaceRenderer(
 
             GLES20.glUseProgram(programId)
 
-            val (sx, sy) = computeScaleFactors(actualW, actualH, videoW, videoH, scaleMode)
-            GLES20.glUniform2f(uScaleLoc, sx, sy)
+            updateScaleFactors(actualW, actualH, videoW, videoH, scaleMode)
+            GLES20.glUniform2f(uScaleLoc, cachedScaleX, cachedScaleY)
             GLES20.glUniformMatrix4fv(uTexMatrixLoc, 1, false, texMatrix, 0)
 
             val uniforms = colorUniforms
@@ -353,31 +353,55 @@ class VideoGlSurfaceRenderer(
         }
     }
 
-    private fun computeScaleFactors(
+    private var cachedViewW = -1
+    private var cachedViewH = -1
+    private var cachedVidW = -1
+    private var cachedVidH = -1
+    private var cachedScaleMode: ScaleMode? = null
+    private var cachedScaleX = 1f
+    private var cachedScaleY = 1f
+
+    private fun updateScaleFactors(
         viewW: Int,
         viewH: Int,
         vidW: Int,
         vidH: Int,
         mode: ScaleMode
-    ): Pair<Float, Float> {
+    ) {
+        if (viewW == cachedViewW && viewH == cachedViewH &&
+            vidW == cachedVidW && vidH == cachedVidH && mode == cachedScaleMode
+        ) {
+            return
+        }
+        cachedViewW = viewW
+        cachedViewH = viewH
+        cachedVidW = vidW
+        cachedVidH = vidH
+        cachedScaleMode = mode
         if (viewW <= 0 || viewH <= 0 || vidW <= 0 || vidH <= 0) {
-            return 1f to 1f
+            cachedScaleX = 1f
+            cachedScaleY = 1f
+            return
         }
         val videoRatio = vidW.toFloat() / vidH.toFloat()
         val viewRatio = viewW.toFloat() / viewH.toFloat()
-        return when (mode) {
+        when (mode) {
             ScaleMode.CROP -> {
                 if (videoRatio > viewRatio) {
-                    (videoRatio / viewRatio) to 1f
+                    cachedScaleX = videoRatio / viewRatio
+                    cachedScaleY = 1f
                 } else {
-                    1f to (viewRatio / videoRatio)
+                    cachedScaleX = 1f
+                    cachedScaleY = viewRatio / videoRatio
                 }
             }
             ScaleMode.FIT -> {
                 if (videoRatio > viewRatio) {
-                    1f to (viewRatio / videoRatio)
+                    cachedScaleX = 1f
+                    cachedScaleY = viewRatio / videoRatio
                 } else {
-                    (videoRatio / viewRatio) to 1f
+                    cachedScaleX = videoRatio / viewRatio
+                    cachedScaleY = 1f
                 }
             }
         }

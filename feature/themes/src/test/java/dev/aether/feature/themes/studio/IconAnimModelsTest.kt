@@ -33,6 +33,7 @@ class IconAnimModelsTest {
             assertFalse(preset.id.contains("filldark", ignoreCase = true))
             assertFalse(preset.name.startsWith("FD ", ignoreCase = true))
             assertFalse("Expected locked base for ${preset.id}", preset.baseRecoil)
+            assertEquals("Expected 700ms default duration for ${preset.id}", 700, preset.durationMs)
         }
     }
 
@@ -69,15 +70,15 @@ class IconAnimModelsTest {
         val bf = BuiltInIconAnimPresets.byId("buoyant-float")!!
         val bfXml = MamlIconGenerator.generateManifest(bf, layered = true, canvasSize = 512)
         assertTrue(bfXml.contains("<AniFrame value=\"320\" time=\"0\" easeType=\"QuartEaseOut\" />"))
-        assertTrue(bfXml.contains("<AniFrame value=\"-36\" time=\"560\" easeType=\"CubicEaseInOut\" />"))
-        assertTrue(bfXml.contains("<AniFrame value=\"1\" time=\"1140\" />")) // 1060 + 80
-        assertTrue(bfXml.contains("<ControlPoint time=\"1220\" frameRate=\"120\" />")) // 1060 + 160
+        assertTrue(bfXml.contains("<AniFrame value=\"-36\" time=\"370\" easeType=\"CubicEaseInOut\" />"))
+        assertTrue(bfXml.contains("<AniFrame value=\"1\" time=\"780\" />")) // 700 + 80
+        assertTrue(bfXml.contains("<ControlPoint time=\"860\" frameRate=\"120\" />")) // 700 + 160
         assertFalse(bfXml.contains("amBase"))
 
         val cw = BuiltInIconAnimPresets.byId("clockwork-step")!!
         val cwXml = MamlIconGenerator.generateManifest(cw, layered = true, canvasSize = 512)
-        assertTrue(cwXml.contains("<AniFrame value=\"-45\" time=\"440\" />"))
-        assertTrue(cwXml.contains("<AniFrame value=\"-45\" time=\"540\" easeType=\"BackEaseOut\" />"))
+        assertTrue(cwXml.contains("<AniFrame value=\"-45\" time=\"296\" />"))
+        assertTrue(cwXml.contains("<AniFrame value=\"-45\" time=\"363\" easeType=\"BackEaseOut\" />"))
         assertFalse(cwXml.contains("amBase"))
     }
 
@@ -89,8 +90,8 @@ class IconAnimModelsTest {
         assertFalse(xml.contains("BackEaseOut("))
         assertFalse(xml.contains("amBaseScale"))
         assertTrue(xml.contains("<AniFrame value=\"0.35\" time=\"0\" />"))
-        assertTrue(xml.contains("<AniFrame value=\"0.35\" time=\"20\" easeType=\"BackEaseOut\" />"))
-        assertTrue(xml.contains("<AniFrame value=\"1\" time=\"1040\" />")) // 960 + 80
+        assertTrue(xml.contains("<AniFrame value=\"0.35\" time=\"15\" easeType=\"BackEaseOut\" />"))
+        assertTrue(xml.contains("<AniFrame value=\"1\" time=\"780\" />")) // 700 + 80
 
         val legacy = bloom.copy(easing = "BackEaseOut(1.35)", baseRecoil = true, tracks = emptyList())
         val legacyXml = MamlIconGenerator.generateManifest(legacy, layered = true, canvasSize = 512)

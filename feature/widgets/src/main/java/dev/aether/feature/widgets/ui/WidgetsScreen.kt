@@ -1094,6 +1094,8 @@ private fun WidgetLivePreviewCard(
     val cacheKey = "${bundle.id}|$presetStamp|${recommendedSlot.name}|$ratio|${styleOverride.hashCode()}|${toggleStates.hashCode()}"
     val initialCached = remember(cacheKey) { WidgetCardPreviewCache.get(cacheKey) }
     var renderedPreview by remember(bundle.id) { mutableStateOf(initialCached) }
+    var lastRenderedKey by remember(bundle.id) { mutableStateOf(if (initialCached != null) "$cacheKey|$renderTick" else null) }
+    val renderKey = "$cacheKey|$renderTick"
     LaunchedEffect(cacheKey) {
         if (initialCached != null) {
             renderedPreview = initialCached
@@ -1106,6 +1108,10 @@ private fun WidgetLivePreviewCard(
     )
 
     LaunchedEffect(bundle.id, cacheKey, toggleStates, styleOverride, renderTick, ratio) {
+        if (initialCached != null && lastRenderedKey == renderKey && !initialCached.bitmap.isRecycled) {
+            renderedPreview = initialCached
+            return@LaunchedEffect
+        }
         val next = withContext(Dispatchers.Default) {
             val preset = repository.loadPreset(bundle) ?: return@withContext null
             val targetW = 720
@@ -1125,21 +1131,27 @@ private fun WidgetLivePreviewCard(
         if (next != null) {
             WidgetCardPreviewCache.put(cacheKey, next)
             renderedPreview = next
+            lastRenderedKey = renderKey
         }
     }
 
     val shape = RoundedCornerShape(20.dp)
     val reducedMotion = rememberReducedMotion()
-    val pulseTransition = rememberInfiniteTransition(label = "widgetCardPlaceholder")
-    val placeholderAlpha by pulseTransition.animateFloat(
-        initialValue = 0.35f,
-        targetValue = 0.72f,
-        animationSpec = infiniteRepeatable(
-            animation = tween(durationMillis = 850),
-            repeatMode = RepeatMode.Reverse
-        ),
-        label = "widgetCardPlaceholderAlpha"
-    )
+    val placeholderAlpha = if (renderedPreview == null && !reducedMotion) {
+        val pulseTransition = rememberInfiniteTransition(label = "widgetCardPlaceholder")
+        val animated by pulseTransition.animateFloat(
+            initialValue = 0.35f,
+            targetValue = 0.72f,
+            animationSpec = infiniteRepeatable(
+                animation = tween(durationMillis = 850),
+                repeatMode = RepeatMode.Reverse
+            ),
+            label = "widgetCardPlaceholderAlpha"
+        )
+        animated
+    } else {
+        0.45f
+    }
     val isPinned = pinnedCount > 0
     val subtitle = when {
         pinnedCount > 1 -> "${recommendedSlot.label} · Pinned ×$pinnedCount"

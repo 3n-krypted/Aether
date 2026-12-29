@@ -1060,10 +1060,13 @@ object MtzStudioEngine {
                             continue
                         }
 
-                        copyEntryToFile(srcZip, entry, tempCopyFile)
                         if (lower.startsWith("fancy_icons/") || lower.startsWith("layer_animating_icons/")) {
-                            zos.putDeflatedBytes(norm, tempCopyFile.readBytes())
+                            val outEntry = ZipEntry(norm).apply { method = ZipEntry.DEFLATED }
+                            zos.putNextEntry(outEntry)
+                            srcZip.getInputStream(entry).use { it.copyTo(zos, 64 * 1024) }
+                            zos.closeEntry()
                         } else {
+                            copyEntryToFile(srcZip, entry, tempCopyFile)
                             zos.putStoredFile(norm, tempCopyFile)
                         }
                         written.add(norm)
@@ -1150,15 +1153,46 @@ object MtzStudioEngine {
         }
 
         if (useLayered && finalBaseBytes != null && finalGlyphBytes != null) {
-            val base512 = ensureSquarePngBytes(finalBaseBytes, size)
-            val glyph512 = ensureSquarePngBytes(finalGlyphBytes, size)
-            val quiet512 = compositeLayeredPngBytes(base512, glyph512, size)
-            zos.putDeflatedBytes("$prefix/1.png", base512)
-            zos.putDeflatedBytes("$prefix/2.png", glyph512)
-            zos.putDeflatedBytes("$prefix/quietImage.png", quiet512)
-            written.add("$prefix/1.png")
-            written.add("$prefix/2.png")
-            written.add("$prefix/quietImage.png")
+            val baseDecoded = decodeSquareLayer(finalBaseBytes, size)
+            val glyphDecoded = decodeSquareLayer(finalGlyphBytes, size)
+            if (baseDecoded != null && glyphDecoded != null) {
+                try {
+                    val out = Bitmap.createBitmap(size, size, Bitmap.Config.ARGB_8888)
+                    val quiet512 = try {
+                        val canvas = Canvas(out)
+                        val paint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+                        canvas.drawBitmap(baseDecoded.bitmap, null, Rect(0, 0, size, size), paint)
+                        canvas.drawBitmap(glyphDecoded.bitmap, null, Rect(0, 0, size, size), paint)
+                        ByteArrayOutputStream().use { baos ->
+                            out.compress(Bitmap.CompressFormat.PNG, 100, baos)
+                            baos.toByteArray()
+                        }
+                    } finally {
+                        out.recycle()
+                    }
+                    zos.putDeflatedBytes("$prefix/1.png", baseDecoded.pngBytes)
+                    zos.putDeflatedBytes("$prefix/2.png", glyphDecoded.pngBytes)
+                    zos.putDeflatedBytes("$prefix/quietImage.png", quiet512)
+                    written.add("$prefix/1.png")
+                    written.add("$prefix/2.png")
+                    written.add("$prefix/quietImage.png")
+                } finally {
+                    baseDecoded.bitmap.recycle()
+                    glyphDecoded.bitmap.recycle()
+                }
+            } else {
+                baseDecoded?.bitmap?.recycle()
+                glyphDecoded?.bitmap?.recycle()
+                val base512 = ensureSquarePngBytes(finalBaseBytes, size)
+                val glyph512 = ensureSquarePngBytes(finalGlyphBytes, size)
+                val quiet512 = compositeLayeredPngBytes(base512, glyph512, size)
+                zos.putDeflatedBytes("$prefix/1.png", base512)
+                zos.putDeflatedBytes("$prefix/2.png", glyph512)
+                zos.putDeflatedBytes("$prefix/quietImage.png", quiet512)
+                written.add("$prefix/1.png")
+                written.add("$prefix/2.png")
+                written.add("$prefix/quietImage.png")
+            }
         } else {
             val staticBytes = when {
                 !icon.overrideFilePath.isNullOrBlank() -> File(icon.overrideFilePath).takeIf(File::isFile)?.readBytes()
@@ -1173,6 +1207,25 @@ object MtzStudioEngine {
             written.add("$prefix/1.png")
             written.add("$prefix/quietImage.png")
         }
+    }
+
+    private class DecodedLayer(val bitmap: Bitmap, val pngBytes: ByteArray)
+
+    private fun decodeSquareLayer(rawBytes: ByteArray, size: Int): DecodedLayer? {
+        val decoded = BitmapFactory.decodeByteArray(
+            rawBytes, 0, rawBytes.size,
+            BitmapFactory.Options().apply { inPreferredConfig = Bitmap.Config.ARGB_8888 }
+        ) ?: return null
+        if (decoded.width == size && decoded.height == size) {
+            return DecodedLayer(decoded, rawBytes)
+        }
+        val square = centerCropSquare(decoded, size)
+        if (square !== decoded) decoded.recycle()
+        val pngBytes = ByteArrayOutputStream().use { out ->
+            square.compress(Bitmap.CompressFormat.PNG, 100, out)
+            out.toByteArray()
+        }
+        return DecodedLayer(square, pngBytes)
     }
 
     private fun ensureSquarePngBytes(rawBytes: ByteArray, size: Int): ByteArray {
@@ -1884,8 +1937,11 @@ object MtzStudioEngine {
         }.getOrDefault(false)
     }
 
+    private val darkGlyphCache = java.util.Collections.synchronizedMap(java.util.WeakHashMap<Bitmap, Boolean>())
+
     fun isDarkTransparentGlyph(bitmap: Bitmap?): Boolean {
         if (bitmap == null || bitmap.isRecycled || bitmap.width <= 0 || bitmap.height <= 0) return false
+        darkGlyphCache[bitmap]?.let { return it }
         val cols = min(16, bitmap.width)
         val rows = min(16, bitmap.height)
         val totalSamples = cols * rows
@@ -1911,7 +1967,9 @@ object MtzStudioEngine {
             }
         }
         val hasTransparency = transparentSamples >= totalSamples * 0.08f
-        return visibleCount > 0 && hasTransparency && (lumSum / visibleCount) < 0.42f
+        val result = visibleCount > 0 && hasTransparency && (lumSum / visibleCount) < 0.42f
+        darkGlyphCache[bitmap] = result
+        return result
     }
 
     fun normalizeArgbHex(input: String): String {

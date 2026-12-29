@@ -197,10 +197,19 @@ private class AppleG2SquircleShape(
     private val radiusRatio: Float,
     private val smoothing: Float
 ) : Shape {
+    private var lastSide: Float = -1f
+    private var lastOutline: Outline.Generic? = null
+
     override fun createOutline(size: Size, layoutDirection: LayoutDirection, density: Density): Outline {
         val side = minOf(size.width, size.height).coerceAtLeast(1f)
-        val path = MtzStudioEngine.buildAppleG2SquirclePath(side, radiusRatio, smoothing).asComposePath()
-        return Outline.Generic(path)
+        val cached = lastOutline
+        if (cached != null && lastSide == side) return cached
+        val built = Outline.Generic(
+            MtzStudioEngine.buildAppleG2SquirclePath(side, radiusRatio, smoothing).asComposePath()
+        )
+        lastSide = side
+        lastOutline = built
+        return built
     }
 }
 
@@ -1150,11 +1159,15 @@ fun MtzStudioScreen(
         }
 
         if (ws != null) {
-            val nonDeletedIcons = ws.icons.filterNot { it.deleted }
-            val animatedCount = nonDeletedIcons.count { it.animation?.isActive == true }
-            val staticCount = nonDeletedIcons.size - animatedCount
-            val sampleIcon = nonDeletedIcons.firstOrNull { it.animation?.layered == true }
-                ?: nonDeletedIcons.firstOrNull()
+            val iconSummary = remember(ws.icons) {
+                val active = ws.icons.filterNot { it.deleted }
+                val animCount = active.count { it.animation?.isActive == true }
+                val sample = active.firstOrNull { it.animation?.layered == true } ?: active.firstOrNull()
+                Triple(active.size, animCount, sample)
+            }
+            val animatedCount = iconSummary.second
+            val staticCount = iconSummary.first - animatedCount
+            val sampleIcon = iconSummary.third
             val sampleLayered = sampleIcon?.animation?.layered == true
             var sampleThumb by remember(showBulkAnimSheet, sampleIcon?.entryPath, imageVersionTick) {
                 mutableStateOf<Bitmap?>(sampleIcon?.let { MtzStudioEngine.peekIconThumb(ws.sourceIconsZipFile, it) })
@@ -1890,7 +1903,7 @@ private fun MtzIconsTab(
                     Box(modifier = Modifier.weight(1f)) {
                         if (query.isEmpty()) {
                             BasicText(
-                                text = "Search ${workspace.icons.count { !it.deleted }} icons…",
+                                text = "Search ${nonDeletedIcons.size} icons…",
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = AetherTypography.Caption.copy(

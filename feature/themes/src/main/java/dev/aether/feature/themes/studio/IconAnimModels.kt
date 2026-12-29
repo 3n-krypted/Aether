@@ -94,7 +94,7 @@ data class IconAnimTrack(
     val from: Float = 0f,
     val to: Float = 0f,
     val delayMs: Int = 0,
-    val durationMs: Int = 900,
+    val durationMs: Int = 700,
     val easing: String = IconAnimEasing.QUINT_EASE_OUT.xmlValue,
     val frames: List<IconAnimKeyframe> = emptyList()
 ) {
@@ -131,7 +131,7 @@ data class IconAnimPreset(
     val id: String,
     val name: String,
     val motion: String = IconAnimMotion.FADE_RISE.wireKey,
-    val durationMs: Int = 960,
+    val durationMs: Int = 700,
     val delayMs: Int = 20,
     val easing: String = IconAnimEasing.QUART_EASE_OUT.xmlValue,
     val intensity: Float = 1.0f,
@@ -250,7 +250,7 @@ data class IconAnimPreset(
 }
 
 /**
- * 12 relaxed-pacing presets (940-1110ms), synced 1:1 with Aether-Engine `generate_icon_animations.py`.
+ * 12 presets (all 700ms default), synced 1:1 with Aether-Engine `generate_icon_animations.py`.
  */
 object BuiltInIconAnimPresets {
     const val DEFAULT_PRESET_ID = "horizon-rise"
@@ -262,8 +262,8 @@ object BuiltInIconAnimPresets {
             id = "horizon-rise",
             name = "Horizon Rise",
             motion = IconAnimMotion.FADE_RISE.wireKey,
-            durationMs = 960,
-            delayMs = 20,
+            durationMs = 700,
+            delayMs = 15,
             easing = "QuartEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
@@ -272,8 +272,8 @@ object BuiltInIconAnimPresets {
             rotationDeg = 0f,
             offsetPx = 380f,
             tracks = listOf(
-                IconAnimTrack("y", 380f, 0f, 20, 940, "QuartEaseOut"),
-                IconAnimTrack("alpha", 60f, 255f, 20, 320, "CubicEaseOut")
+                IconAnimTrack("y", 380f, 0f, 15, 685, "QuartEaseOut"),
+                IconAnimTrack("alpha", 60f, 255f, 15, 233, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -281,7 +281,7 @@ object BuiltInIconAnimPresets {
             id = "buoyant-float",
             name = "Buoyant Float",
             motion = IconAnimMotion.FADE_RISE.wireKey,
-            durationMs = 1060,
+            durationMs = 700,
             delayMs = 0,
             easing = "QuartEaseOut",
             intensity = 1.0f,
@@ -296,12 +296,12 @@ object BuiltInIconAnimPresets {
                     from = 320f,
                     to = 0f,
                     delayMs = 0,
-                    durationMs = 1060,
+                    durationMs = 700,
                     easing = "QuartEaseOut",
                     frames = listOf(
                         IconAnimKeyframe(0, 320f, "QuartEaseOut"),
-                        IconAnimKeyframe(560, -36f, "CubicEaseInOut"),
-                        IconAnimKeyframe(1060, 0f, "")
+                        IconAnimKeyframe(370, -36f, "CubicEaseInOut"),
+                        IconAnimKeyframe(700, 0f, "")
                     )
                 ),
                 IconAnimTrack(
@@ -309,15 +309,15 @@ object BuiltInIconAnimPresets {
                     from = 0.82f,
                     to = 1.0f,
                     delayMs = 0,
-                    durationMs = 1060,
+                    durationMs = 700,
                     easing = "QuartEaseOut",
                     frames = listOf(
                         IconAnimKeyframe(0, 0.82f, "QuartEaseOut"),
-                        IconAnimKeyframe(560, 1.07f, "CubicEaseInOut"),
-                        IconAnimKeyframe(1060, 1.0f, "")
+                        IconAnimKeyframe(370, 1.07f, "CubicEaseInOut"),
+                        IconAnimKeyframe(700, 1.0f, "")
                     )
                 ),
-                IconAnimTrack("alpha", 40f, 255f, 0, 360, "CubicEaseOut")
+                IconAnimTrack("alpha", 40f, 255f, 0, 238, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -325,8 +325,8 @@ object BuiltInIconAnimPresets {
             id = "flip-up",
             name = "Flip Up",
             motion = IconAnimMotion.FLIP_3D.wireKey,
-            durationMs = 980,
-            delayMs = 20,
+            durationMs = 700,
+            delayMs = 14,
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
@@ -335,10 +335,10 @@ object BuiltInIconAnimPresets {
             rotationDeg = 85f,
             offsetPx = 340f,
             tracks = listOf(
-                IconAnimTrack("y", 340f, 0f, 20, 880, "QuartEaseOut"),
-                IconAnimTrack("rotationX", 85f, 0f, 20, 960, "QuintEaseOut"),
-                IconAnimTrack("scale", 1.28f, 1.0f, 20, 920, "BackEaseOut"),
-                IconAnimTrack("alpha", 50f, 255f, 20, 280, "CubicEaseOut")
+                IconAnimTrack("y", 340f, 0f, 14, 629, "QuartEaseOut"),
+                IconAnimTrack("rotationX", 85f, 0f, 14, 686, "QuintEaseOut"),
+                IconAnimTrack("scale", 1.28f, 1.0f, 14, 657, "BackEaseOut"),
+                IconAnimTrack("alpha", 50f, 255f, 14, 200, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -347,8 +347,8 @@ object BuiltInIconAnimPresets {
             id = "deep-bloom",
             name = "Deep Bloom",
             motion = IconAnimMotion.GENTLE_PULSE.wireKey,
-            durationMs = 960,
-            delayMs = 20,
+            durationMs = 700,
+            delayMs = 15,
             easing = "BackEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
@@ -357,8 +357,8 @@ object BuiltInIconAnimPresets {
             rotationDeg = 0f,
             offsetPx = 0f,
             tracks = listOf(
-                IconAnimTrack("scale", 0.35f, 1.0f, 20, 940, "BackEaseOut"),
-                IconAnimTrack("alpha", 40f, 255f, 20, 300, "CubicEaseOut")
+                IconAnimTrack("scale", 0.35f, 1.0f, 15, 685, "BackEaseOut"),
+                IconAnimTrack("alpha", 40f, 255f, 15, 219, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -366,8 +366,8 @@ object BuiltInIconAnimPresets {
             id = "slide-swipe",
             name = "Slide Swipe",
             motion = IconAnimMotion.SLIDE_IN.wireKey,
-            durationMs = 940,
-            delayMs = 20,
+            durationMs = 700,
+            delayMs = 15,
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.LEFT.wireKey,
@@ -376,8 +376,8 @@ object BuiltInIconAnimPresets {
             rotationDeg = 0f,
             offsetPx = 380f,
             tracks = listOf(
-                IconAnimTrack("x", 380f, 0f, 20, 920, "QuintEaseOut"),
-                IconAnimTrack("alpha", 90f, 255f, 20, 280, "CubicEaseOut")
+                IconAnimTrack("x", 380f, 0f, 15, 685, "QuintEaseOut"),
+                IconAnimTrack("alpha", 90f, 255f, 15, 209, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -385,8 +385,8 @@ object BuiltInIconAnimPresets {
             id = "clockwork-step",
             name = "Clockwork Step",
             motion = IconAnimMotion.SPIN_SETTLE.wireKey,
-            durationMs = 1040,
-            delayMs = 20,
+            durationMs = 700,
+            delayMs = 13,
             easing = "QuartEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
@@ -399,28 +399,28 @@ object BuiltInIconAnimPresets {
                     prop = "rotationZ",
                     from = -180f,
                     to = 0f,
-                    delayMs = 20,
-                    durationMs = 1020,
+                    delayMs = 13,
+                    durationMs = 700,
                     easing = "QuartEaseOut",
                     frames = listOf(
                         IconAnimKeyframe(0, -180f, "Linear"),
-                        IconAnimKeyframe(20, -180f, "QuartEaseOut"),
-                        IconAnimKeyframe(440, -45f, "Linear"),
-                        IconAnimKeyframe(540, -45f, "BackEaseOut"),
-                        IconAnimKeyframe(1040, 0f, "")
+                        IconAnimKeyframe(13, -180f, "QuartEaseOut"),
+                        IconAnimKeyframe(296, -45f, "Linear"),
+                        IconAnimKeyframe(363, -45f, "BackEaseOut"),
+                        IconAnimKeyframe(700, 0f, "")
                     )
                 ),
-                IconAnimTrack("scale", 1.32f, 1.0f, 20, 860, "QuintEaseOut")
+                IconAnimTrack("scale", 1.32f, 1.0f, 13, 579, "QuintEaseOut")
             ),
             isBuiltIn = true
         ),
-        // --- 6 Classics (renamed cleanly, relaxed 960-1110ms pacing) ---
+        // --- 6 Classics (renamed cleanly, all 700ms default pacing) ---
         IconAnimPreset(
             id = "camera-zoom",
             name = "Camera Zoom",
             motion = IconAnimMotion.ZOOM_SETTLE.wireKey,
-            durationMs = 1100,
-            delayMs = 80,
+            durationMs = 700,
+            delayMs = 51,
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
@@ -429,7 +429,7 @@ object BuiltInIconAnimPresets {
             rotationDeg = 0f,
             offsetPx = 0f,
             tracks = listOf(
-                IconAnimTrack("scale", 3.0f, 1.0f, 80, 1020, "QuintEaseOut")
+                IconAnimTrack("scale", 3.0f, 1.0f, 51, 649, "QuintEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -437,8 +437,8 @@ object BuiltInIconAnimPresets {
             id = "spin-360",
             name = "Spin 360",
             motion = IconAnimMotion.SPIN_SETTLE.wireKey,
-            durationMs = 1110,
-            delayMs = 30,
+            durationMs = 700,
+            delayMs = 19,
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
@@ -447,9 +447,9 @@ object BuiltInIconAnimPresets {
             rotationDeg = 360f,
             offsetPx = 110f,
             tracks = listOf(
-                IconAnimTrack("rotationZ", 360f, 0f, 30, 1080, "QuintEaseOut"),
-                IconAnimTrack("scale", 1.4f, 1.0f, 30, 860, "BackEaseOut"),
-                IconAnimTrack("y", -110f, 0f, 30, 780, "BackEaseOut")
+                IconAnimTrack("rotationZ", 360f, 0f, 19, 681, "QuintEaseOut"),
+                IconAnimTrack("scale", 1.4f, 1.0f, 19, 542, "BackEaseOut"),
+                IconAnimTrack("y", -110f, 0f, 19, 492, "BackEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -457,8 +457,8 @@ object BuiltInIconAnimPresets {
             id = "swing-drop",
             name = "Swing Drop",
             motion = IconAnimMotion.TILT_DROP.wireKey,
-            durationMs = 960,
-            delayMs = 20,
+            durationMs = 700,
+            delayMs = 15,
             easing = "BackEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.DOWN.wireKey,
@@ -467,9 +467,9 @@ object BuiltInIconAnimPresets {
             rotationDeg = 90f,
             offsetPx = 380f,
             tracks = listOf(
-                IconAnimTrack("y", -380f, 0f, 20, 900, "BackEaseOut"),
-                IconAnimTrack("rotationZ", 90f, 0f, 20, 940, "BackEaseOut"),
-                IconAnimTrack("alpha", 0f, 255f, 20, 420, "QuartEaseOut")
+                IconAnimTrack("y", -380f, 0f, 15, 656, "BackEaseOut"),
+                IconAnimTrack("rotationZ", 90f, 0f, 15, 685, "BackEaseOut"),
+                IconAnimTrack("alpha", 0f, 255f, 15, 306, "QuartEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -477,8 +477,8 @@ object BuiltInIconAnimPresets {
             id = "corner-sweep",
             name = "Corner Sweep",
             motion = IconAnimMotion.SLIDE_IN.wireKey,
-            durationMs = 980,
-            delayMs = 20,
+            durationMs = 700,
+            delayMs = 14,
             easing = "QuartEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.BOTTOM_RIGHT.wireKey,
@@ -487,8 +487,8 @@ object BuiltInIconAnimPresets {
             rotationDeg = 0f,
             offsetPx = 256f,
             tracks = listOf(
-                IconAnimTrack("x", -256f, 0f, 20, 960, "QuartEaseOut"),
-                IconAnimTrack("y", 256f, 0f, 20, 960, "QuartEaseOut")
+                IconAnimTrack("x", -256f, 0f, 14, 686, "QuartEaseOut"),
+                IconAnimTrack("y", 256f, 0f, 14, 686, "QuartEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -496,8 +496,8 @@ object BuiltInIconAnimPresets {
             id = "toss-spin",
             name = "Toss Spin",
             motion = IconAnimMotion.TILT_DROP.wireKey,
-            durationMs = 1100,
-            delayMs = 30,
+            durationMs = 700,
+            delayMs = 19,
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.DOWN.wireKey,
@@ -506,10 +506,10 @@ object BuiltInIconAnimPresets {
             rotationDeg = 45f,
             offsetPx = 420f,
             tracks = listOf(
-                IconAnimTrack("y", -420f, 0f, 30, 720, "QuintEaseOut"),
-                IconAnimTrack("scale", 1.95f, 1.0f, 30, 720, "QuintEaseOut"),
-                IconAnimTrack("x", 210f, 0f, 360, 680, "BackEaseOut"),
-                IconAnimTrack("rotationZ", 45f, 0f, 440, 660, "QuintEaseOut")
+                IconAnimTrack("y", -420f, 0f, 19, 458, "QuintEaseOut"),
+                IconAnimTrack("scale", 1.95f, 1.0f, 19, 458, "QuintEaseOut"),
+                IconAnimTrack("x", 210f, 0f, 229, 433, "BackEaseOut"),
+                IconAnimTrack("rotationZ", 45f, 0f, 280, 420, "QuintEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -517,8 +517,8 @@ object BuiltInIconAnimPresets {
             id = "unfold-3d",
             name = "3D Unfold",
             motion = IconAnimMotion.FLIP_3D.wireKey,
-            durationMs = 970,
-            delayMs = 30,
+            durationMs = 700,
+            delayMs = 22,
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.DOWN.wireKey,
@@ -527,9 +527,9 @@ object BuiltInIconAnimPresets {
             rotationDeg = -90f,
             offsetPx = 256f,
             tracks = listOf(
-                IconAnimTrack("scale", 1.6f, 1.0f, 30, 920, "BackEaseOut"),
-                IconAnimTrack("rotationX", -90f, 0f, 30, 940, "QuintEaseOut"),
-                IconAnimTrack("y", -256f, 0f, 30, 880, "QuintEaseOut")
+                IconAnimTrack("scale", 1.6f, 1.0f, 22, 664, "BackEaseOut"),
+                IconAnimTrack("rotationX", -90f, 0f, 22, 678, "QuintEaseOut"),
+                IconAnimTrack("y", -256f, 0f, 22, 635, "QuintEaseOut")
             ),
             isBuiltIn = true
         )
@@ -863,17 +863,22 @@ object MamlIconGenerator {
         }
     }
 
-    fun validateManifestXml(rawXml: String): Result<Int> = runCatching {
-        val cleaned = rawXml.removePrefix("\uFEFF").trim()
-        require(cleaned.isNotEmpty()) { "Manifest XML is empty" }
-
-        val factory = DocumentBuilderFactory.newInstance().apply {
+    private val xmlFactory: DocumentBuilderFactory by lazy {
+        DocumentBuilderFactory.newInstance().apply {
             isNamespaceAware = false
             runCatching { setFeature("http://apache.org/xml/features/disallow-doctype-decl", true) }
             runCatching { setFeature("http://xml.org/sax/features/external-general-entities", false) }
             runCatching { setFeature("http://xml.org/sax/features/external-parameter-entities", false) }
         }
-        val doc = factory.newDocumentBuilder().parse(InputSource(StringReader(cleaned)))
+    }
+
+    fun validateManifestXml(rawXml: String): Result<Int> = runCatching {
+        val cleaned = rawXml.removePrefix("\uFEFF").trim()
+        require(cleaned.isNotEmpty()) { "Manifest XML is empty" }
+
+        val doc = synchronized(xmlFactory) {
+            xmlFactory.newDocumentBuilder().parse(InputSource(StringReader(cleaned)))
+        }
         val root = doc.documentElement ?: error("Missing root XML element")
         require(root.tagName == "Icon") { "Root tag must be <Icon>, got <${root.tagName}>" }
         val width = root.getAttribute("width").toIntOrNull()

@@ -137,13 +137,22 @@ internal fun ThemePreviewStrip(
         if (previewPaths.size > 1) {
             uniquePaths = withContext(Dispatchers.IO) {
                 val seen = hashSetOf<String>()
+                val buf = ByteArray(8 * 1024)
                 previewPaths.filter { path ->
                     val file = File(path)
                     if (!file.isFile) return@filter false
                     val fp = runCatching {
-                        val bytes = file.readBytes()
-                        val crc = CRC32().apply { update(bytes) }.value
-                        "${bytes.size}:$crc"
+                        val crc = CRC32()
+                        var total = 0L
+                        file.inputStream().use { input ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read <= 0) break
+                                crc.update(buf, 0, read)
+                                total += read
+                            }
+                        }
+                        "$total:${crc.value}"
                     }.getOrDefault(path)
                     seen.add(fp)
                 }

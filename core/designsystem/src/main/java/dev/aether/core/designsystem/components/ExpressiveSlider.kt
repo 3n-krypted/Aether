@@ -233,6 +233,7 @@ fun ExpressiveSlider(
         contentAlignment = Alignment.Center
     ) {
         val palette = LocalAetherPalette.current
+        val trackPath = remember { Path() }
         Canvas(
             modifier = Modifier
                 .fillMaxWidth()
@@ -272,21 +273,20 @@ fun ExpressiveSlider(
                 if (w <= 0.75f) return
                 val lR = leftR.coerceAtMost(w * 0.5f)
                 val rR = rightR.coerceAtMost(w * 0.5f)
-                val path = Path().apply {
-                    addRoundRect(
-                        RoundRect(
-                            rect = Rect(left, trackTop, right, trackBottom),
-                            topLeft = CornerRadius(lR, lR),
-                            bottomLeft = CornerRadius(lR, lR),
-                            topRight = CornerRadius(rR, rR),
-                            bottomRight = CornerRadius(rR, rR)
-                        )
+                trackPath.reset()
+                trackPath.addRoundRect(
+                    RoundRect(
+                        rect = Rect(left, trackTop, right, trackBottom),
+                        topLeft = CornerRadius(lR, lR),
+                        bottomLeft = CornerRadius(lR, lR),
+                        topRight = CornerRadius(rR, rR),
+                        bottomRight = CornerRadius(rR, rR)
                     )
-                }
+                )
                 if (brush != null) {
-                    drawPath(path = path, brush = brush, alpha = alpha)
+                    drawPath(path = trackPath, brush = brush, alpha = alpha)
                 } else if (color != null) {
-                    drawPath(path = path, color = color, alpha = alpha)
+                    drawPath(path = trackPath, color = color, alpha = alpha)
                 }
             }
 
