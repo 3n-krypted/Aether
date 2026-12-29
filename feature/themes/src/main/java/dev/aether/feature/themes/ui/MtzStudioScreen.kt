@@ -1153,13 +1153,40 @@ fun MtzStudioScreen(
             val nonDeletedIcons = ws.icons.filterNot { it.deleted }
             val animatedCount = nonDeletedIcons.count { it.animation?.isActive == true }
             val staticCount = nonDeletedIcons.size - animatedCount
-            val sampleIcon = nonDeletedIcons.firstOrNull()
+            val sampleIcon = nonDeletedIcons.firstOrNull { it.animation?.layered == true }
+                ?: nonDeletedIcons.firstOrNull()
+            val sampleLayered = sampleIcon?.animation?.layered == true
             var sampleThumb by remember(showBulkAnimSheet, sampleIcon?.entryPath, imageVersionTick) {
                 mutableStateOf<Bitmap?>(sampleIcon?.let { MtzStudioEngine.peekIconThumb(ws.sourceIconsZipFile, it) })
             }
-            LaunchedEffect(showBulkAnimSheet, sampleIcon?.entryPath, imageVersionTick) {
+            var sampleBaseBmp by remember(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.animation?.baseFilePath, imageVersionTick) {
+                mutableStateOf<Bitmap?>(null)
+            }
+            var sampleGlyphBmp by remember(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.animation?.glyphFilePath, imageVersionTick) {
+                mutableStateOf<Bitmap?>(null)
+            }
+            LaunchedEffect(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.animation?.baseFilePath, sampleIcon?.animation?.glyphFilePath, sampleLayered, imageVersionTick) {
                 if (showBulkAnimSheet && sampleIcon != null) {
                     sampleThumb = MtzStudioEngine.loadIconThumb(ws.sourceIconsZipFile, sampleIcon, 256)
+                    if (sampleLayered) {
+                        sampleBaseBmp = MtzStudioEngine.loadAnimLayerThumb(
+                            sourceIconsZipFile = ws.sourceIconsZipFile,
+                            packageKey = sampleIcon.packageKey,
+                            layerFileName = "1.png",
+                            overridePath = sampleIcon.animation?.baseFilePath,
+                            sourceDir = sampleIcon.animation?.sourcePackageDir
+                        )
+                        sampleGlyphBmp = MtzStudioEngine.loadAnimLayerThumb(
+                            sourceIconsZipFile = ws.sourceIconsZipFile,
+                            packageKey = sampleIcon.packageKey,
+                            layerFileName = "2.png",
+                            overridePath = sampleIcon.animation?.glyphFilePath,
+                            sourceDir = sampleIcon.animation?.sourcePackageDir
+                        )
+                    } else {
+                        sampleBaseBmp = null
+                        sampleGlyphBmp = null
+                    }
                 }
             }
 
@@ -1167,6 +1194,9 @@ fun MtzStudioScreen(
                 visible = showBulkAnimSheet,
                 presets = animPresets,
                 sampleIconBitmap = sampleThumb,
+                baseBitmap = sampleBaseBmp,
+                glyphBitmap = sampleGlyphBmp,
+                layered = sampleLayered,
                 animatedCount = animatedCount,
                 staticCount = staticCount,
                 onSaveCustomPreset = { custom ->

@@ -32,6 +32,7 @@ class IconAnimModelsTest {
         for (preset in BuiltInIconAnimPresets.ALL) {
             assertFalse(preset.id.contains("filldark", ignoreCase = true))
             assertFalse(preset.name.startsWith("FD ", ignoreCase = true))
+            assertFalse("Expected locked base for ${preset.id}", preset.baseRecoil)
         }
     }
 
@@ -44,6 +45,8 @@ class IconAnimModelsTest {
                 assertTrue("Expected valid XML for ${preset.id} (layered=$layered): ${parsedSize.exceptionOrNull()}", parsedSize.isSuccess)
                 assertEquals(512, parsedSize.getOrThrow())
 
+                assertFalse("Unexpected BackEaseOut(p) in ${preset.id}", xml.contains("BackEaseOut("))
+                assertFalse("Unexpected amBase var in default ${preset.id}", xml.contains("amBase"))
                 assertTrue(xml.contains("extra=\"icon_am_style2\""))
                 assertTrue(xml.contains("visibility=\"#icon_am_style{2\""))
                 assertTrue(xml.contains("visibility=\"#icon_am_style==2\""))
@@ -56,34 +59,54 @@ class IconAnimModelsTest {
                     assertTrue(xml.contains("src=\"2.png\""))
                 } else {
                     assertFalse(xml.contains("src=\"2.png\""))
-                    assertFalse(xml.contains("amBase"))
                 }
             }
         }
     }
 
     @Test
-    fun multiKeyframeTracksAndReturnToRestBaseRecoilAreEmitted() {
+    fun multiKeyframeTracksSmoothEasingAndSettleBuffer() {
         val bf = BuiltInIconAnimPresets.byId("buoyant-float")!!
         val bfXml = MamlIconGenerator.generateManifest(bf, layered = true, canvasSize = 512)
         assertTrue(bfXml.contains("<AniFrame value=\"320\" time=\"0\" easeType=\"QuartEaseOut\" />"))
-        assertTrue(bfXml.contains("<AniFrame value=\"-36\" time=\"560\" easeType=\"CubicEaseOut\" />"))
-        assertTrue(bfXml.contains("<AniFrame value=\"-14\" time=\"460\" easeType=\"BackEaseOut(1.1)\" />"))
+        assertTrue(bfXml.contains("<AniFrame value=\"-36\" time=\"560\" easeType=\"CubicEaseInOut\" />"))
+        assertTrue(bfXml.contains("<AniFrame value=\"1\" time=\"1140\" />")) // 1060 + 80
+        assertTrue(bfXml.contains("<ControlPoint time=\"1220\" frameRate=\"120\" />")) // 1060 + 160
+        assertFalse(bfXml.contains("amBase"))
 
         val cw = BuiltInIconAnimPresets.byId("clockwork-step")!!
         val cwXml = MamlIconGenerator.generateManifest(cw, layered = true, canvasSize = 512)
         assertTrue(cwXml.contains("<AniFrame value=\"-45\" time=\"440\" />"))
-        assertTrue(cwXml.contains("<AniFrame value=\"-45\" time=\"560\" easeType=\"BackEaseOut(1.3)\" />"))
-        assertTrue(cwXml.contains("scale=\"#amBaseScale\""))
+        assertTrue(cwXml.contains("<AniFrame value=\"-45\" time=\"540\" easeType=\"BackEaseOut\" />"))
+        assertFalse(cwXml.contains("amBase"))
     }
 
     @Test
-    fun parameterizedBackEaseOutAndBaseScaleAreEmitted() {
+    fun officialBackEaseOutOptInRecoilAndQuickTweaksWork() {
         val bloom = BuiltInIconAnimPresets.byId("deep-bloom")!!
         val xml = MamlIconGenerator.generateManifest(bloom, layered = true, canvasSize = 512)
-        assertTrue(xml.contains("easeType=\"BackEaseOut(1.35)\""))
-        assertTrue(xml.contains("easeType=\"BackEaseOut(1.15)\""))
-        assertTrue(xml.contains("scale=\"#amBaseScale\""))
+        assertTrue(xml.contains("easeType=\"BackEaseOut\""))
+        assertFalse(xml.contains("BackEaseOut("))
+        assertFalse(xml.contains("amBaseScale"))
+        assertTrue(xml.contains("<AniFrame value=\"0.35\" time=\"0\" />"))
+        assertTrue(xml.contains("<AniFrame value=\"0.35\" time=\"20\" easeType=\"BackEaseOut\" />"))
+        assertTrue(xml.contains("<AniFrame value=\"1\" time=\"1040\" />")) // 960 + 80
+
+        val legacy = bloom.copy(easing = "BackEaseOut(1.35)", baseRecoil = true, tracks = emptyList())
+        val legacyXml = MamlIconGenerator.generateManifest(legacy, layered = true, canvasSize = 512)
+        assertTrue(legacyXml.contains("easeType=\"BackEaseOut\""))
+        assertFalse(legacyXml.contains("BackEaseOut("))
+        assertTrue(legacyXml.contains("scale=\"#amBaseScale\""))
+
+        val eased = bloom.withPrimaryEasing("QuintEaseOut")
+        assertEquals("QuintEaseOut", eased.easing)
+        assertEquals("QuintEaseOut", eased.tracks.first { it.prop == "scale" }.easing)
+
+        val rise = BuiltInIconAnimPresets.byId("horizon-rise")!!
+        val left = rise.withDirection(IconAnimDirection.LEFT)
+        assertEquals(IconAnimDirection.LEFT, left.directionEnum)
+        assertTrue(left.tracks.any { it.prop == "x" && it.from > 0f })
+        assertFalse(left.tracks.any { it.prop == "y" })
     }
 
     @Test

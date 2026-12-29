@@ -5,6 +5,7 @@ import org.xml.sax.InputSource
 import java.io.StringReader
 import javax.xml.parsers.DocumentBuilderFactory
 import kotlin.math.abs
+import kotlin.math.hypot
 import kotlin.math.max
 import kotlin.math.min
 import kotlin.math.roundToInt
@@ -35,6 +36,7 @@ enum class IconAnimEasing(val xmlValue: String, val label: String) {
     QUART_EASE_OUT("QuartEaseOut", "Quart"),
     QUINT_EASE_OUT("QuintEaseOut", "Quint"),
     CUBIC_EASE_OUT("CubicEaseOut", "Cubic"),
+    CUBIC_EASE_IN_OUT("CubicEaseInOut", "InOut"),
     LINEAR("Linear", "Linear");
 
     companion object {
@@ -50,23 +52,12 @@ enum class IconAnimEasing(val xmlValue: String, val label: String) {
         fun normalizeXmlValue(raw: String): String {
             val cleaned = raw.trim()
             if (cleaned.isEmpty()) return ""
-            val m = BACK_PARAM_RE.matchEntire(cleaned)
-            if (m != null) {
-                val p = m.groupValues[1].toFloatOrNull()?.coerceIn(0.5f, 3.5f) ?: 1.2f
-                val pStr = if (abs(p - p.roundToInt()) < 1e-4f) {
-                    p.roundToInt().toString()
-                } else {
-                    String.format(java.util.Locale.US, "%.2f", p).trimEnd('0').trimEnd('.')
-                }
-                return "BackEaseOut($pStr)"
-            }
+            // Normalize legacy parameterized BackEaseOut(p) to official Xiaomi MAML BackEaseOut.
+            if (BACK_PARAM_RE.matches(cleaned)) return BACK_EASE_OUT.xmlValue
             return fromXmlValue(cleaned).xmlValue
         }
 
-        fun extractBackOvershoot(raw: String): Float {
-            val m = BACK_PARAM_RE.matchEntire(raw.trim())
-            return m?.groupValues?.get(1)?.toFloatOrNull()?.coerceIn(0.5f, 3.5f) ?: 1.70158f
-        }
+        fun extractBackOvershoot(raw: String): Float = 1.70158f
     }
 }
 
@@ -145,7 +136,7 @@ data class IconAnimPreset(
     val easing: String = IconAnimEasing.QUART_EASE_OUT.xmlValue,
     val intensity: Float = 1.0f,
     val direction: String = IconAnimDirection.UP.wireKey,
-    val baseRecoil: Boolean = true,
+    val baseRecoil: Boolean = false,
     val scaleFactor: Float = 1.0f,
     val rotationDeg: Float = 0f,
     val offsetPx: Float = 380f,
@@ -160,6 +151,87 @@ data class IconAnimPreset(
 
     val directionEnum: IconAnimDirection
         get() = IconAnimDirection.fromWireKey(direction)
+
+    val hasTranslation: Boolean
+        get() = tracks.any { it.prop == "x" || it.prop == "y" } || motionEnum in setOf(
+            IconAnimMotion.POP_BOUNCE,
+            IconAnimMotion.SLIDE_IN,
+            IconAnimMotion.TILT_DROP,
+            IconAnimMotion.FADE_RISE
+        )
+
+    fun withPrimaryEasing(newEasingXml: String): IconAnimPreset {
+        val clean = IconAnimEasing.normalizeXmlValue(newEasingXml)
+            .ifBlank { IconAnimEasing.QUART_EASE_OUT.xmlValue }
+        if (tracks.isEmpty()) return copy(easing = clean)
+        val updatedTracks = tracks.map { t ->
+            if (t.prop == "alpha" || t.prop.startsWith("base")) {
+                t
+            } else if (t.frames.isNotEmpty()) {
+                val lastIdx = t.frames.lastIndex
+                val newFrames = t.frames.mapIndexed { idx, kf ->
+                    val isFlatHold = idx < lastIdx && abs(kf.value - t.frames[idx + 1].value) <= 1e-4f
+                    if (idx == lastIdx || isFlatHold) kf else kf.copy(easing = clean)
+                }
+                t.copy(easing = clean, frames = newFrames)
+            } else {
+                t.copy(easing = clean)
+            }
+        }
+        return copy(easing = clean, tracks = updatedTracks)
+    }
+
+    fun withDirection(newDirection: IconAnimDirection): IconAnimPreset {
+        if (tracks.isEmpty()) return copy(direction = newDirection.wireKey)
+        val (rawSx, rawSy) = MamlIconGenerator.directionVector(newDirection)
+        val len = hypot(rawSx, rawSy).coerceAtLeast(1e-4f)
+        val ux = rawSx / len
+        val uy = rawSy / len
+
+        val xTrack = tracks.firstOrNull { it.prop == "x" }
+        val yTrack = tracks.firstOrNull { it.prop == "y" }
+        val template = yTrack ?: xTrack
+        val mag = when {
+            xTrack != null && yTrack != null -> hypot(xTrack.from, yTrack.from)
+            yTrack != null -> abs(yTrack.from)
+            xTrack != null -> abs(xTrack.from)
+            else -> offsetPx
+        }.takeIf { it > 1e-4f } ?: 340f
+
+        val kept = tracks.filterNot { it.prop == "x" || it.prop == "y" }
+        val newTrans = mutableListOf<IconAnimTrack>()
+
+        fun buildAxisTrack(prop: String, axisUnit: Float): IconAnimTrack {
+            val axisAmp = mag * axisUnit
+            if (template == null) {
+                return IconAnimTrack(
+                    prop = prop,
+                    from = axisAmp,
+                    to = 0f,
+                    delayMs = delayMs,
+                    durationMs = durationMs,
+                    easing = easing
+                )
+            }
+            if (template.frames.isNotEmpty()) {
+                val baseRef = template.frames.firstOrNull { abs(it.value) > 1e-4f }?.value ?: 1f
+                val newFrames = template.frames.map { kf ->
+                    kf.copy(value = axisAmp * (kf.value / baseRef))
+                }
+                return template.copy(
+                    prop = prop,
+                    from = newFrames.first().value,
+                    to = newFrames.last().value,
+                    frames = newFrames
+                )
+            }
+            return template.copy(prop = prop, from = axisAmp, to = 0f)
+        }
+
+        if (abs(ux) > 1e-4f) newTrans.add(buildAxisTrack("x", ux))
+        if (abs(uy) > 1e-4f) newTrans.add(buildAxisTrack("y", uy))
+        return copy(direction = newDirection.wireKey, offsetPx = mag, tracks = newTrans + kept)
+    }
 
     fun sanitized(): IconAnimPreset = copy(
         id = id.trim().ifBlank { "custom" },
@@ -195,14 +267,13 @@ object BuiltInIconAnimPresets {
             easing = "QuartEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.0f,
             rotationDeg = 0f,
             offsetPx = 380f,
             tracks = listOf(
-                IconAnimTrack("y", 380f, 0f, 20, 900, "QuartEaseOut"),
-                IconAnimTrack("alpha", 60f, 255f, 20, 320, "CubicEaseOut"),
-                IconAnimTrack("baseY", -16f, 0f, 60, 900, "BackEaseOut(1.15)")
+                IconAnimTrack("y", 380f, 0f, 20, 940, "QuartEaseOut"),
+                IconAnimTrack("alpha", 60f, 255f, 20, 320, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -215,7 +286,7 @@ object BuiltInIconAnimPresets {
             easing = "QuartEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 0.82f,
             rotationDeg = 0f,
             offsetPx = 320f,
@@ -229,7 +300,7 @@ object BuiltInIconAnimPresets {
                     easing = "QuartEaseOut",
                     frames = listOf(
                         IconAnimKeyframe(0, 320f, "QuartEaseOut"),
-                        IconAnimKeyframe(560, -36f, "CubicEaseOut"),
+                        IconAnimKeyframe(560, -36f, "CubicEaseInOut"),
                         IconAnimKeyframe(1060, 0f, "")
                     )
                 ),
@@ -242,25 +313,11 @@ object BuiltInIconAnimPresets {
                     easing = "QuartEaseOut",
                     frames = listOf(
                         IconAnimKeyframe(0, 0.82f, "QuartEaseOut"),
-                        IconAnimKeyframe(560, 1.07f, "CubicEaseOut"),
+                        IconAnimKeyframe(560, 1.07f, "CubicEaseInOut"),
                         IconAnimKeyframe(1060, 1.0f, "")
                     )
                 ),
-                IconAnimTrack("alpha", 40f, 255f, 0, 360, "CubicEaseOut"),
-                IconAnimTrack(
-                    prop = "baseY",
-                    from = 0f,
-                    to = 0f,
-                    delayMs = 40,
-                    durationMs = 980,
-                    easing = "QuartEaseOut",
-                    frames = listOf(
-                        IconAnimKeyframe(0, 0f, "Linear"),
-                        IconAnimKeyframe(40, 0f, "QuartEaseOut"),
-                        IconAnimKeyframe(460, -14f, "BackEaseOut(1.1)"),
-                        IconAnimKeyframe(1020, 0f, "")
-                    )
-                )
+                IconAnimTrack("alpha", 40f, 255f, 0, 360, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -273,16 +330,15 @@ object BuiltInIconAnimPresets {
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.28f,
             rotationDeg = 85f,
             offsetPx = 340f,
             tracks = listOf(
                 IconAnimTrack("y", 340f, 0f, 20, 880, "QuartEaseOut"),
                 IconAnimTrack("rotationX", 85f, 0f, 20, 960, "QuintEaseOut"),
-                IconAnimTrack("scale", 1.28f, 1.0f, 20, 920, "BackEaseOut(1.15)"),
-                IconAnimTrack("alpha", 50f, 255f, 20, 280, "CubicEaseOut"),
-                IconAnimTrack("baseY", -18f, 0f, 80, 880, "BackEaseOut(1.15)")
+                IconAnimTrack("scale", 1.28f, 1.0f, 20, 920, "BackEaseOut"),
+                IconAnimTrack("alpha", 50f, 255f, 20, 280, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -293,17 +349,16 @@ object BuiltInIconAnimPresets {
             motion = IconAnimMotion.GENTLE_PULSE.wireKey,
             durationMs = 960,
             delayMs = 20,
-            easing = "BackEaseOut(1.35)",
+            easing = "BackEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 0.35f,
             rotationDeg = 0f,
             offsetPx = 0f,
             tracks = listOf(
-                IconAnimTrack("scale", 0.35f, 1.0f, 20, 940, "BackEaseOut(1.35)"),
-                IconAnimTrack("alpha", 40f, 255f, 20, 300, "CubicEaseOut"),
-                IconAnimTrack("baseScale", 0.94f, 1.0f, 20, 880, "BackEaseOut(1.15)")
+                IconAnimTrack("scale", 0.35f, 1.0f, 20, 940, "BackEaseOut"),
+                IconAnimTrack("alpha", 40f, 255f, 20, 300, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -316,14 +371,13 @@ object BuiltInIconAnimPresets {
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.LEFT.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.0f,
             rotationDeg = 0f,
             offsetPx = 380f,
             tracks = listOf(
                 IconAnimTrack("x", 380f, 0f, 20, 920, "QuintEaseOut"),
-                IconAnimTrack("alpha", 90f, 255f, 20, 280, "CubicEaseOut"),
-                IconAnimTrack("baseX", 16f, 0f, 60, 860, "BackEaseOut(1.15)")
+                IconAnimTrack("alpha", 90f, 255f, 20, 280, "CubicEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -336,7 +390,7 @@ object BuiltInIconAnimPresets {
             easing = "QuartEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.32f,
             rotationDeg = -180f,
             offsetPx = 0f,
@@ -352,25 +406,11 @@ object BuiltInIconAnimPresets {
                         IconAnimKeyframe(0, -180f, "Linear"),
                         IconAnimKeyframe(20, -180f, "QuartEaseOut"),
                         IconAnimKeyframe(440, -45f, "Linear"),
-                        IconAnimKeyframe(560, -45f, "BackEaseOut(1.3)"),
+                        IconAnimKeyframe(540, -45f, "BackEaseOut"),
                         IconAnimKeyframe(1040, 0f, "")
                     )
                 ),
-                IconAnimTrack("scale", 1.32f, 1.0f, 20, 860, "QuintEaseOut"),
-                IconAnimTrack(
-                    prop = "baseScale",
-                    from = 1.0f,
-                    to = 1.0f,
-                    delayMs = 440,
-                    durationMs = 560,
-                    easing = "QuartEaseOut",
-                    frames = listOf(
-                        IconAnimKeyframe(0, 1.0f, "Linear"),
-                        IconAnimKeyframe(440, 1.0f, "QuartEaseOut"),
-                        IconAnimKeyframe(580, 0.96f, "BackEaseOut(1.2)"),
-                        IconAnimKeyframe(1000, 1.0f, "")
-                    )
-                )
+                IconAnimTrack("scale", 1.32f, 1.0f, 20, 860, "QuintEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -402,15 +442,14 @@ object BuiltInIconAnimPresets {
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.UP.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.4f,
             rotationDeg = 360f,
             offsetPx = 110f,
             tracks = listOf(
                 IconAnimTrack("rotationZ", 360f, 0f, 30, 1080, "QuintEaseOut"),
-                IconAnimTrack("scale", 1.4f, 1.0f, 30, 860, "BackEaseOut(1.3)"),
-                IconAnimTrack("y", -110f, 0f, 30, 780, "BackEaseOut(1.2)"),
-                IconAnimTrack("baseY", -24f, 0f, 30, 820, "BackEaseOut(1.2)")
+                IconAnimTrack("scale", 1.4f, 1.0f, 30, 860, "BackEaseOut"),
+                IconAnimTrack("y", -110f, 0f, 30, 780, "BackEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -420,7 +459,7 @@ object BuiltInIconAnimPresets {
             motion = IconAnimMotion.TILT_DROP.wireKey,
             durationMs = 960,
             delayMs = 20,
-            easing = "BackEaseOut(1.55)",
+            easing = "BackEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.DOWN.wireKey,
             baseRecoil = false,
@@ -428,8 +467,8 @@ object BuiltInIconAnimPresets {
             rotationDeg = 90f,
             offsetPx = 380f,
             tracks = listOf(
-                IconAnimTrack("y", -380f, 0f, 20, 900, "BackEaseOut(1.55)"),
-                IconAnimTrack("rotationZ", 90f, 0f, 20, 940, "BackEaseOut(1.55)"),
+                IconAnimTrack("y", -380f, 0f, 20, 900, "BackEaseOut"),
+                IconAnimTrack("rotationZ", 90f, 0f, 20, 940, "BackEaseOut"),
                 IconAnimTrack("alpha", 0f, 255f, 20, 420, "QuartEaseOut")
             ),
             isBuiltIn = true
@@ -443,14 +482,13 @@ object BuiltInIconAnimPresets {
             easing = "QuartEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.BOTTOM_RIGHT.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.0f,
             rotationDeg = 0f,
             offsetPx = 256f,
             tracks = listOf(
                 IconAnimTrack("x", -256f, 0f, 20, 960, "QuartEaseOut"),
-                IconAnimTrack("y", 256f, 0f, 20, 960, "QuartEaseOut"),
-                IconAnimTrack("baseY", -24f, 0f, 120, 840, "BackEaseOut(1.2)")
+                IconAnimTrack("y", 256f, 0f, 20, 960, "QuartEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -463,16 +501,15 @@ object BuiltInIconAnimPresets {
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.DOWN.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.95f,
             rotationDeg = 45f,
             offsetPx = 420f,
             tracks = listOf(
                 IconAnimTrack("y", -420f, 0f, 30, 720, "QuintEaseOut"),
                 IconAnimTrack("scale", 1.95f, 1.0f, 30, 720, "QuintEaseOut"),
-                IconAnimTrack("x", 210f, 0f, 360, 680, "BackEaseOut(1.25)"),
-                IconAnimTrack("rotationZ", 45f, 0f, 440, 660, "QuintEaseOut"),
-                IconAnimTrack("baseY", -20f, 0f, 30, 760, "BackEaseOut(1.2)")
+                IconAnimTrack("x", 210f, 0f, 360, 680, "BackEaseOut"),
+                IconAnimTrack("rotationZ", 45f, 0f, 440, 660, "QuintEaseOut")
             ),
             isBuiltIn = true
         ),
@@ -485,15 +522,14 @@ object BuiltInIconAnimPresets {
             easing = "QuintEaseOut",
             intensity = 1.0f,
             direction = IconAnimDirection.DOWN.wireKey,
-            baseRecoil = true,
+            baseRecoil = false,
             scaleFactor = 1.6f,
             rotationDeg = -90f,
             offsetPx = 256f,
             tracks = listOf(
-                IconAnimTrack("scale", 1.6f, 1.0f, 30, 920, "BackEaseOut(1.25)"),
+                IconAnimTrack("scale", 1.6f, 1.0f, 30, 920, "BackEaseOut"),
                 IconAnimTrack("rotationX", -90f, 0f, 30, 940, "QuintEaseOut"),
-                IconAnimTrack("y", -256f, 0f, 30, 880, "QuintEaseOut"),
-                IconAnimTrack("baseY", -24f, 0f, 110, 860, "BackEaseOut(1.2)")
+                IconAnimTrack("y", -256f, 0f, 30, 880, "QuintEaseOut")
             ),
             isBuiltIn = true
         )
@@ -574,13 +610,48 @@ object MamlIconGenerator {
         return out
     }
 
+    private fun appendOptionalBaseRecoil(
+        tracks: List<IconAnimTrack>,
+        preset: IconAnimPreset,
+        coordScale: Float
+    ): List<IconAnimTrack> {
+        if (!preset.baseRecoil || tracks.any { it.prop.startsWith("base") }) return tracks
+        val inten = preset.intensity
+        val delay = tracks.filterNot { it.prop.startsWith("alpha") }.minOfOrNull { it.delayMs } ?: preset.delayMs
+        val maxEnd = tracks.maxOfOrNull { it.endMs() } ?: preset.durationMs
+        val dur = max(200, maxEnd - delay)
+
+        val yTrack = tracks.firstOrNull { it.prop == "y" }
+        val xTrack = tracks.firstOrNull { it.prop == "x" }
+        val scaleTrack = tracks.firstOrNull { it.prop == "scale" }
+
+        val out = tracks.toMutableList()
+        when {
+            yTrack != null -> {
+                val mag = min(18f * coordScale, max(6f * coordScale, abs(yTrack.from) * 0.05f))
+                val sign = if (yTrack.from >= 0f) -1f else 1f
+                out.add(IconAnimTrack("baseY", sign * mag, 0f, delay, dur, IconAnimEasing.BACK_EASE_OUT.xmlValue))
+            }
+            xTrack != null -> {
+                val mag = min(18f * coordScale, max(6f * coordScale, abs(xTrack.from) * 0.05f))
+                val sign = if (xTrack.from < 0f) -1f else 1f
+                out.add(IconAnimTrack("baseX", sign * mag, 0f, delay, dur, IconAnimEasing.BACK_EASE_OUT.xmlValue))
+            }
+            scaleTrack != null -> {
+                val baseScale = max(0.85f, 1f - 0.05f * inten)
+                out.add(IconAnimTrack("baseScale", baseScale, 1f, delay, dur, IconAnimEasing.BACK_EASE_OUT.xmlValue))
+            }
+        }
+        return out
+    }
+
     fun resolveTracks(rawPreset: IconAnimPreset, coordScale: Float = 1f): List<IconAnimTrack> {
         val preset = rawPreset.sanitized()
         val inten = preset.intensity
         if (preset.tracks.isNotEmpty()) {
             val nominalEnd = preset.tracks.maxOfOrNull { it.endMs() } ?: 0
             val durRatio = if (nominalEnd > 0) preset.durationMs.toFloat() / nominalEnd else 1f
-            return preset.tracks.map { t ->
+            val scaled = preset.tracks.map { t ->
                 if (t.frames.isNotEmpty()) {
                     var prevT = -1
                     val newFrames = t.frames.map { kf ->
@@ -590,7 +661,7 @@ object MamlIconGenerator {
                         IconAnimKeyframe(
                             timeMs = st,
                             value = scaleKeyframeVal(t.prop, kf.value, inten, coordScale),
-                            easing = kf.easing
+                            easing = IconAnimEasing.normalizeXmlValue(kf.easing)
                         )
                     }
                     t.copy(
@@ -598,16 +669,19 @@ object MamlIconGenerator {
                         to = newFrames.last().value,
                         delayMs = (t.delayMs * durRatio).roundToInt().coerceAtLeast(0),
                         durationMs = max(50, newFrames.last().timeMs - newFrames.first().timeMs),
+                        easing = IconAnimEasing.normalizeXmlValue(t.easing),
                         frames = newFrames
                     )
                 } else {
                     t.copy(
                         from = scaleKeyframeVal(t.prop, t.from, inten, coordScale),
                         delayMs = (t.delayMs * durRatio).roundToInt().coerceAtLeast(0),
-                        durationMs = (t.durationMs * durRatio).roundToInt().coerceAtLeast(50)
+                        durationMs = (t.durationMs * durRatio).roundToInt().coerceAtLeast(50),
+                        easing = IconAnimEasing.normalizeXmlValue(t.easing)
                     )
                 }
             }
+            return appendOptionalBaseRecoil(scaled, preset, coordScale)
         }
 
         val (sxDir, syDir) = directionVector(preset.directionEnum)
@@ -616,7 +690,7 @@ object MamlIconGenerator {
         val effOff = preset.offsetPx * inten * coordScale
         val d = preset.delayMs
         val dur = preset.durationMs
-        val ease = preset.easing
+        val ease = IconAnimEasing.normalizeXmlValue(preset.easing)
 
         val out = mutableListOf<IconAnimTrack>()
         when (preset.motionEnum) {
@@ -645,11 +719,7 @@ object MamlIconGenerator {
                 out.add(IconAnimTrack("alpha", 40f, 255f, d, max(160, dur / 3), "CubicEaseOut"))
             }
         }
-        if (preset.baseRecoil && abs(effOff) > 0f) {
-            val recoil = min(18f * coordScale, max(6f * coordScale, abs(effOff) * 0.08f)) * inten
-            out.add(IconAnimTrack("baseY", -recoil, 0f, d, dur, "BackEaseOut(1.15)"))
-        }
-        return out
+        return appendOptionalBaseRecoil(out, preset, coordScale)
     }
 
     fun generateManifest(
@@ -690,7 +760,9 @@ object MamlIconGenerator {
         }
 
         if (minDelay == 9999) minDelay = preset.delayMs
-        val fcEnd = maxEnd + 120
+        // +80ms settle buffer prevents useQuietImage=1 flipping on the final active frame.
+        val iconAniEnd = maxEnd + 80
+        val fcEnd = maxEnd + 160
 
         val imgAttrs = mutableListOf<String>()
         if ("scale" in activeProps) imgAttrs.add("scale=\"#amScale\"")
@@ -719,12 +791,12 @@ object MamlIconGenerator {
         val varsXml = varBlocks.joinToString("\n")
 
         val iconAniFrames = if (minDelay > 0) {
-            """      <AniFrame value="0" time="0" easeType="QuartEaseOut" />
+            """      <AniFrame value="0" time="0" />
       <AniFrame value="0" time="$minDelay" easeType="QuartEaseOut" />
-      <AniFrame value="1" time="$maxEnd" />"""
+      <AniFrame value="1" time="$iconAniEnd" />"""
         } else {
             """      <AniFrame value="0" time="0" easeType="QuartEaseOut" />
-      <AniFrame value="1" time="$maxEnd" />"""
+      <AniFrame value="1" time="$iconAniEnd" />"""
         }
 
         val groupBody = if (layered) {
@@ -818,10 +890,12 @@ object MamlIconGenerator {
     ): String {
         val lastIdx = frames.lastIndex
         val lines = frames.mapIndexed { idx, kf ->
-            val ea = if (idx == lastIdx || kf.easing.isBlank() || kf.easing == "Linear") {
+            val norm = IconAnimEasing.normalizeXmlValue(kf.easing)
+            val isFlatHold = idx < lastIdx && abs(kf.value - frames[idx + 1].value) <= 1e-4f
+            val ea = if (idx == lastIdx || isFlatHold || norm.isBlank() || norm == "Linear") {
                 ""
             } else {
-                " easeType=\"${kf.easing}\""
+                " easeType=\"$norm\""
             }
             """      <AniFrame value="${fmt(kf.value)}" time="${kf.timeMs}"$ea />"""
         }.joinToString("\n")
@@ -832,7 +906,7 @@ $lines
   </Var>"""
     }
 
-    private fun directionVector(direction: IconAnimDirection): Pair<Float, Float> = when (direction) {
+    internal fun directionVector(direction: IconAnimDirection): Pair<Float, Float> = when (direction) {
         IconAnimDirection.UP -> 0f to 1f
         IconAnimDirection.DOWN -> 0f to -1f
         IconAnimDirection.LEFT -> 1f to 0f

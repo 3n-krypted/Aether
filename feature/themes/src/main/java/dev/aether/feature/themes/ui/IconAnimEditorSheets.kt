@@ -201,20 +201,14 @@ fun IconAnimQuickTweaks(
                     CompactFilterChip(
                         label = easing.label,
                         selected = active,
-                        onClick = { onPresetChange(preset.copy(easing = easing.xmlValue)) }
+                        onClick = { onPresetChange(preset.withPrimaryEasing(easing.xmlValue)) }
                     )
                 }
             }
         }
 
-        // Direction chips (meaningful for translational motions)
-        if (preset.motionEnum in setOf(
-                IconAnimMotion.POP_BOUNCE,
-                IconAnimMotion.SLIDE_IN,
-                IconAnimMotion.TILT_DROP,
-                IconAnimMotion.FADE_RISE
-            )
-        ) {
+        // Direction chips (meaningful for translational motions/tracks)
+        if (preset.hasTranslation) {
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 BasicText(
                     text = "Direction",
@@ -230,7 +224,7 @@ fun IconAnimQuickTweaks(
                         CompactFilterChip(
                             label = dir.label,
                             selected = preset.directionEnum == dir,
-                            onClick = { onPresetChange(preset.copy(direction = dir.wireKey)) }
+                            onClick = { onPresetChange(preset.withDirection(dir)) }
                         )
                     }
                 }
@@ -278,6 +272,9 @@ fun IconAnimBulkSheet(
     visible: Boolean,
     presets: List<IconAnimPreset>,
     sampleIconBitmap: Bitmap?,
+    baseBitmap: Bitmap? = null,
+    glyphBitmap: Bitmap? = null,
+    layered: Boolean = false,
     animatedCount: Int,
     staticCount: Int,
     onSaveCustomPreset: (IconAnimPreset) -> Unit,
@@ -316,6 +313,9 @@ fun IconAnimBulkSheet(
                 IconAnimPreviewBox(
                     preset = draftPreset,
                     iconBitmap = sampleIconBitmap,
+                    baseBitmap = baseBitmap,
+                    glyphBitmap = glyphBitmap,
+                    layered = layered,
                     size = 64.dp,
                     replayToken = replayTick
                 )
@@ -328,7 +328,7 @@ fun IconAnimBulkSheet(
                         )
                     )
                     BasicText(
-                        text = "$animatedCount animated · $staticCount static · 512×512 MAML",
+                        text = "$animatedCount animated · $staticCount static · ${if (layered) "Layered" else "Single"} · 512×512",
                         style = AetherTypography.TabLabel.copy(color = AetherColors.LabelSecondary)
                     )
                 }

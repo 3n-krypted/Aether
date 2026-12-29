@@ -2,7 +2,6 @@ package dev.aether.feature.themes.ui
 
 import android.graphics.Bitmap
 import androidx.compose.animation.core.Animatable
-import androidx.compose.animation.core.CubicBezierEasing
 import androidx.compose.animation.core.Easing
 import androidx.compose.animation.core.LinearEasing
 import androidx.compose.animation.core.tween
@@ -46,6 +45,8 @@ import dev.aether.feature.themes.studio.IconAnimKeyframe
 import dev.aether.feature.themes.studio.IconAnimPreset
 import dev.aether.feature.themes.studio.MamlIconGenerator
 import dev.aether.feature.themes.studio.MtzStudioEngine
+import kotlin.math.abs
+import kotlin.math.pow
 
 /**
  * Interactive Compose preview simulating HyperOS `back_home_finish` icon animation
@@ -198,6 +199,7 @@ private fun evalFrames(frames: List<IconAnimKeyframe>, elapsed: Float): Float {
         val f0 = frames[i]
         val f1 = frames[i + 1]
         if (elapsed <= f1.timeMs) {
+            if (abs(f1.value - f0.value) <= 1e-4f) return f0.value
             val span = (f1.timeMs - f0.timeMs).coerceAtLeast(1)
             val frac = ((elapsed - f0.timeMs) / span).coerceIn(0f, 1f)
             val eased = mamlToComposeEasing(f0.easing).transform(frac)
@@ -240,14 +242,17 @@ fun ReplayAnimPill(
 
 private fun mamlToComposeEasing(rawEasing: String): Easing = when (IconAnimEasing.fromXmlValue(rawEasing)) {
     IconAnimEasing.BACK_EASE_OUT -> {
-        val s = IconAnimEasing.extractBackOvershoot(rawEasing)
+        val s = 1.70158f
         Easing { t ->
             val u = t - 1f
             1f + u * u * ((s + 1f) * u + s)
         }
     }
-    IconAnimEasing.QUART_EASE_OUT -> CubicBezierEasing(0.25f, 1f, 0.5f, 1f)
-    IconAnimEasing.QUINT_EASE_OUT -> CubicBezierEasing(0.22f, 1f, 0.36f, 1f)
-    IconAnimEasing.CUBIC_EASE_OUT -> CubicBezierEasing(0.33f, 1f, 0.68f, 1f)
+    IconAnimEasing.QUART_EASE_OUT -> Easing { t -> 1f - (1f - t).pow(4) }
+    IconAnimEasing.QUINT_EASE_OUT -> Easing { t -> 1f - (1f - t).pow(5) }
+    IconAnimEasing.CUBIC_EASE_OUT -> Easing { t -> 1f - (1f - t).pow(3) }
+    IconAnimEasing.CUBIC_EASE_IN_OUT -> Easing { t ->
+        if (t < 0.5f) 4f * t * t * t else 1f - (-2f * t + 2f).pow(3) / 2f
+    }
     IconAnimEasing.LINEAR -> LinearEasing
 }
