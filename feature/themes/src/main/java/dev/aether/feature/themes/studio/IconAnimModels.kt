@@ -250,11 +250,16 @@ data class IconAnimPreset(
 }
 
 /**
- * 12 presets (all 700ms default), synced 1:1 with Aether-Engine `generate_icon_animations.py`.
+ * 12 presets (all 650ms default to fit HyperOS 4.0's ~722–750ms hero_flight close window),
+ * synced 1:1 with Aether-Engine `generate_icon_animations.py`.
  */
 object BuiltInIconAnimPresets {
     const val DEFAULT_PRESET_ID = "horizon-rise"
     const val DEFAULT_CANVAS_SIZE = 512
+    const val HYPEROS_CLOSE_WINDOW_MS = 720
+    const val SETTLE_BUFFER_MS = 40
+    const val FC_TAIL_MS = 80
+    const val SAFE_FIT_END_MS = HYPEROS_CLOSE_WINDOW_MS - SETTLE_BUFFER_MS
 
     val ALL: List<IconAnimPreset> = listOf(
         // --- 3 Upward Variations ---
@@ -262,7 +267,7 @@ object BuiltInIconAnimPresets {
             id = "horizon-rise",
             name = "Horizon Rise",
             motion = IconAnimMotion.FADE_RISE.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 15,
             easing = "QuartEaseOut",
             intensity = 1.0f,
@@ -281,7 +286,7 @@ object BuiltInIconAnimPresets {
             id = "buoyant-float",
             name = "Buoyant Float",
             motion = IconAnimMotion.FADE_RISE.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 0,
             easing = "QuartEaseOut",
             intensity = 1.0f,
@@ -325,7 +330,7 @@ object BuiltInIconAnimPresets {
             id = "flip-up",
             name = "Flip Up",
             motion = IconAnimMotion.FLIP_3D.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 14,
             easing = "QuintEaseOut",
             intensity = 1.0f,
@@ -347,7 +352,7 @@ object BuiltInIconAnimPresets {
             id = "deep-bloom",
             name = "Deep Bloom",
             motion = IconAnimMotion.GENTLE_PULSE.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 15,
             easing = "BackEaseOut",
             intensity = 1.0f,
@@ -366,7 +371,7 @@ object BuiltInIconAnimPresets {
             id = "slide-swipe",
             name = "Slide Swipe",
             motion = IconAnimMotion.SLIDE_IN.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 15,
             easing = "QuintEaseOut",
             intensity = 1.0f,
@@ -385,7 +390,7 @@ object BuiltInIconAnimPresets {
             id = "clockwork-step",
             name = "Clockwork Step",
             motion = IconAnimMotion.SPIN_SETTLE.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 13,
             easing = "QuartEaseOut",
             intensity = 1.0f,
@@ -414,12 +419,12 @@ object BuiltInIconAnimPresets {
             ),
             isBuiltIn = true
         ),
-        // --- 6 Classics (renamed cleanly, all 700ms default pacing) ---
+        // --- 6 Classics (renamed cleanly, all 650ms default pacing) ---
         IconAnimPreset(
             id = "camera-zoom",
             name = "Camera Zoom",
             motion = IconAnimMotion.ZOOM_SETTLE.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 51,
             easing = "QuintEaseOut",
             intensity = 1.0f,
@@ -437,7 +442,7 @@ object BuiltInIconAnimPresets {
             id = "spin-360",
             name = "Spin 360",
             motion = IconAnimMotion.SPIN_SETTLE.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 19,
             easing = "QuintEaseOut",
             intensity = 1.0f,
@@ -457,7 +462,7 @@ object BuiltInIconAnimPresets {
             id = "swing-drop",
             name = "Swing Drop",
             motion = IconAnimMotion.TILT_DROP.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 15,
             easing = "BackEaseOut",
             intensity = 1.0f,
@@ -477,7 +482,7 @@ object BuiltInIconAnimPresets {
             id = "corner-sweep",
             name = "Corner Sweep",
             motion = IconAnimMotion.SLIDE_IN.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 14,
             easing = "QuartEaseOut",
             intensity = 1.0f,
@@ -496,7 +501,7 @@ object BuiltInIconAnimPresets {
             id = "toss-spin",
             name = "Toss Spin",
             motion = IconAnimMotion.TILT_DROP.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 19,
             easing = "QuintEaseOut",
             intensity = 1.0f,
@@ -517,7 +522,7 @@ object BuiltInIconAnimPresets {
             id = "unfold-3d",
             name = "3D Unfold",
             motion = IconAnimMotion.FLIP_3D.wireKey,
-            durationMs = 700,
+            durationMs = 650,
             delayMs = 22,
             easing = "QuintEaseOut",
             intensity = 1.0f,
@@ -645,18 +650,44 @@ object MamlIconGenerator {
         return out
     }
 
+    private fun trackMotionStartMs(frames: List<IconAnimKeyframe>): Int {
+        if (frames.isEmpty()) return 0
+        for (i in 0 until frames.lastIndex) {
+            if (abs(frames[i].value - frames[i + 1].value) > 1e-4f) {
+                return frames[i].timeMs
+            }
+        }
+        return frames.first().timeMs
+    }
+
+    private fun trackMotionStartMs(track: IconAnimTrack): Int =
+        if (track.frames.isNotEmpty()) trackMotionStartMs(track.frames) else track.delayMs
+
     fun resolveTracks(rawPreset: IconAnimPreset, coordScale: Float = 1f): List<IconAnimTrack> {
         val preset = rawPreset.sanitized()
         val inten = preset.intensity
+        val targetDelay = preset.delayMs
         if (preset.tracks.isNotEmpty()) {
+            val nominalStart = preset.tracks.minOf { trackMotionStartMs(it) }
             val nominalEnd = preset.tracks.maxOfOrNull { it.endMs() } ?: 0
             val durRatio = if (nominalEnd > 0) preset.durationMs.toFloat() / nominalEnd else 1f
             val scaled = preset.tracks.map { t ->
                 if (t.frames.isNotEmpty()) {
+                    var skip = 0
+                    val lastIdx = t.frames.lastIndex
+                    while (
+                        skip < lastIdx &&
+                        t.frames[skip].timeMs < nominalStart &&
+                        abs(t.frames[skip].value - t.frames[skip + 1].value) <= 1e-4f
+                    ) {
+                        skip++
+                    }
+                    val sourceFrames = t.frames.drop(skip).ifEmpty { t.frames }
                     var prevT = -1
-                    val newFrames = t.frames.map { kf ->
+                    val shifted = sourceFrames.map { kf ->
                         val minT = if (prevT >= 0) prevT + 1 else 0
-                        val st = max(minT, (kf.timeMs * durRatio).roundToInt())
+                        val rawT = targetDelay + ((kf.timeMs - nominalStart) * durRatio).roundToInt()
+                        val st = max(minT, rawT)
                         prevT = st
                         IconAnimKeyframe(
                             timeMs = st,
@@ -664,18 +695,25 @@ object MamlIconGenerator {
                             easing = IconAnimEasing.normalizeXmlValue(kf.easing)
                         )
                     }
+                    val newFrames = if (shifted.first().timeMs > 0) {
+                        listOf(IconAnimKeyframe(0, shifted.first().value, "")) + shifted
+                    } else {
+                        shifted
+                    }
+                    val firstMotionT = trackMotionStartMs(newFrames)
                     t.copy(
                         from = newFrames.first().value,
                         to = newFrames.last().value,
-                        delayMs = (t.delayMs * durRatio).roundToInt().coerceAtLeast(0),
-                        durationMs = max(50, newFrames.last().timeMs - newFrames.first().timeMs),
+                        delayMs = firstMotionT.coerceAtLeast(0),
+                        durationMs = max(50, newFrames.last().timeMs - firstMotionT),
                         easing = IconAnimEasing.normalizeXmlValue(t.easing),
                         frames = newFrames
                     )
                 } else {
+                    val newDelay = max(0, targetDelay + ((t.delayMs - nominalStart) * durRatio).roundToInt())
                     t.copy(
                         from = scaleKeyframeVal(t.prop, t.from, inten, coordScale),
-                        delayMs = (t.delayMs * durRatio).roundToInt().coerceAtLeast(0),
+                        delayMs = newDelay,
                         durationMs = (t.durationMs * durRatio).roundToInt().coerceAtLeast(50),
                         easing = IconAnimEasing.normalizeXmlValue(t.easing)
                     )
@@ -722,6 +760,57 @@ object MamlIconGenerator {
         return appendOptionalBaseRecoil(out, preset, coordScale)
     }
 
+    fun estimatedEndMs(rawPreset: IconAnimPreset): Int {
+        val preset = rawPreset.sanitized()
+        val tracks = resolveTracks(preset, coordScale = 1f)
+        return tracks.maxOfOrNull { it.effectiveFrames().last().timeMs }
+            ?: (preset.delayMs + preset.durationMs)
+    }
+
+    fun fitToHyperOsWindow(
+        rawPreset: IconAnimPreset,
+        maxEndMs: Int = BuiltInIconAnimPresets.SAFE_FIT_END_MS
+    ): IconAnimPreset {
+        val preset = rawPreset.sanitized()
+        if (estimatedEndMs(preset) <= maxEndMs) return preset
+        val availSpan = (maxEndMs - preset.delayMs).coerceAtLeast(50)
+        val rawMaxDur = if (preset.tracks.isNotEmpty()) {
+            val nominalStart = preset.tracks.minOf { trackMotionStartMs(it) }
+            val nominalEnd = preset.tracks.maxOfOrNull { it.endMs() } ?: 700
+            val activeSpan = (nominalEnd - nominalStart).coerceAtLeast(1)
+            (availSpan.toFloat() * nominalEnd / activeSpan).toInt()
+        } else {
+            availSpan
+        }
+        var fittedDur = ((rawMaxDur / 10) * 10).coerceIn(150, 2500)
+        var candidate = preset.copy(durationMs = fittedDur)
+        while (fittedDur > 150 && estimatedEndMs(candidate) > maxEndMs) {
+            fittedDur = (fittedDur - 10).coerceAtLeast(150)
+            candidate = preset.copy(durationMs = fittedDur)
+        }
+        return candidate
+    }
+
+    /**
+     * Symmetric companion to [fitToHyperOsWindow]: when increasing duration would exceed
+     * [maxEndMs], push [IconAnimPreset.delayMs] down toward 0 ms first, then cap duration.
+     */
+    fun fitDelayToHyperOsWindow(
+        rawPreset: IconAnimPreset,
+        maxEndMs: Int = BuiltInIconAnimPresets.SAFE_FIT_END_MS
+    ): IconAnimPreset {
+        val preset = rawPreset.sanitized()
+        if (estimatedEndMs(preset) <= maxEndMs) return preset
+        val overflow = estimatedEndMs(preset) - maxEndMs
+        var newDelay = (((preset.delayMs - overflow).coerceIn(0, 500)) / 5) * 5
+        var candidate = preset.copy(delayMs = newDelay)
+        while (newDelay > 0 && estimatedEndMs(candidate) > maxEndMs) {
+            newDelay = (newDelay - 5).coerceAtLeast(0)
+            candidate = preset.copy(delayMs = newDelay)
+        }
+        return fitToHyperOsWindow(candidate, maxEndMs)
+    }
+
     fun generateManifest(
         rawPreset: IconAnimPreset,
         layered: Boolean = false,
@@ -753,16 +842,16 @@ object MamlIconGenerator {
             val vn = VAR_NAME_BY_PROP[t.prop] ?: continue
             val endMs = effFrames.last().timeMs
             maxEnd = max(maxEnd, endMs)
-            minDelay = min(minDelay, effFrames.first().timeMs)
+            minDelay = min(minDelay, trackMotionStartMs(effFrames))
             varBlocks.add(varAnimFramesXml(vn, effFrames))
             varsToPlay.add(vn)
             activeProps.add(t.prop)
         }
 
         if (minDelay == 9999) minDelay = preset.delayMs
-        // +80ms settle buffer prevents useQuietImage=1 flipping on the final active frame.
-        val iconAniEnd = maxEnd + 80
-        val fcEnd = maxEnd + 160
+        // +40ms settle buffer (~5 frames @ 120Hz) fits inside HyperOS 4.0's ~722–750ms close overlay.
+        val iconAniEnd = maxEnd + BuiltInIconAnimPresets.SETTLE_BUFFER_MS
+        val fcEnd = maxEnd + BuiltInIconAnimPresets.FC_TAIL_MS
 
         val imgAttrs = mutableListOf<String>()
         if ("scale" in activeProps) imgAttrs.add("scale=\"#amScale\"")

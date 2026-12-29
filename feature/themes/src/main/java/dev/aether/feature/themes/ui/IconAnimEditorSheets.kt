@@ -52,6 +52,7 @@ import dev.aether.core.designsystem.components.ExpressiveSlider
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherTypography
 import dev.aether.core.designsystem.theme.tactileClick
+import dev.aether.feature.themes.studio.BuiltInIconAnimPresets
 import dev.aether.feature.themes.studio.IconAnimDirection
 import dev.aether.feature.themes.studio.IconAnimEasing
 import dev.aether.feature.themes.studio.IconAnimMotion
@@ -130,10 +131,51 @@ fun IconAnimQuickTweaks(
     onPresetChange: (IconAnimPreset) -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val totalEndMs = remember(preset) { MamlIconGenerator.estimatedEndMs(preset) }
+    val budgetMs = BuiltInIconAnimPresets.HYPEROS_CLOSE_WINDOW_MS
+    val safeEndMs = BuiltInIconAnimPresets.SAFE_FIT_END_MS
+    val windowStatusColor = when {
+        totalEndMs > budgetMs -> AetherColors.Red
+        totalEndMs > safeEndMs -> AetherColors.Orange
+        else -> AetherColors.Green
+    }
+    val windowStatusText = when {
+        totalEndMs > budgetMs -> "$totalEndMs / $budgetMs ms · May snap"
+        totalEndMs > safeEndMs -> "$totalEndMs / $budgetMs ms · Tight"
+        else -> "$totalEndMs / $budgetMs ms"
+    }
+
     Column(
         modifier = modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(10.dp)
     ) {
+        // HyperOS 4.0 hero_flight close window readout
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.SpaceBetween,
+            verticalAlignment = Alignment.CenterVertically
+        ) {
+            BasicText(
+                text = "HyperOS Close Window",
+                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+            )
+            Box(
+                modifier = Modifier
+                    .clip(RoundedCornerShape(10.dp))
+                    .background(windowStatusColor.copy(alpha = 0.14f))
+                    .padding(horizontal = 8.dp, vertical = 3.dp)
+            ) {
+                BasicText(
+                    text = windowStatusText,
+                    style = AetherTypography.Mono.copy(
+                        color = windowStatusColor,
+                        fontSize = 11.sp,
+                        fontWeight = FontWeight.SemiBold
+                    )
+                )
+            }
+        }
+
         // Duration
         Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
             Row(
@@ -151,10 +193,37 @@ fun IconAnimQuickTweaks(
                 )
             }
             ExpressiveSlider(
-                value = preset.durationMs.toFloat(),
-                valueRange = 200f..1200f,
+                value = preset.durationMs.toFloat().coerceIn(150f, 750f),
+                valueRange = 150f..750f,
                 onValueChange = { v ->
-                    onPresetChange(preset.copy(durationMs = ((v / 10f).roundToInt() * 10).coerceIn(150, 2000)))
+                    val raw = preset.copy(durationMs = ((v / 10f).roundToInt() * 10).coerceIn(150, 750))
+                    onPresetChange(MamlIconGenerator.fitDelayToHyperOsWindow(raw))
+                }
+            )
+        }
+
+        // Start Delay
+        Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                BasicText(
+                    text = "Start Delay",
+                    style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary)
+                )
+                BasicText(
+                    text = "${preset.delayMs} ms",
+                    style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 12.sp)
+                )
+            }
+            ExpressiveSlider(
+                value = preset.delayMs.toFloat(),
+                valueRange = 0f..500f,
+                onValueChange = { v ->
+                    val raw = preset.copy(delayMs = ((v / 5f).roundToInt() * 5).coerceIn(0, 500))
+                    onPresetChange(MamlIconGenerator.fitToHyperOsWindow(raw))
                 }
             )
         }
@@ -277,6 +346,9 @@ fun IconAnimBulkSheet(
     layered: Boolean = false,
     animatedCount: Int,
     staticCount: Int,
+    initialDraftPreset: IconAnimPreset? = null,
+    onEditorStateChange: ((IconAnimPreset) -> Unit)? = null,
+    onCommitEditorState: ((IconAnimPreset) -> Unit)? = null,
     onSaveCustomPreset: (IconAnimPreset) -> Unit,
     onDeleteCustomPreset: (IconAnimPreset) -> Unit,
     onApplyToStatic: (IconAnimPreset) -> Unit,
@@ -284,7 +356,15 @@ fun IconAnimBulkSheet(
     onRemoveAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var draftPreset by remember(visible) { mutableStateOf(presets.firstOrNull() ?: dev.aether.feature.themes.studio.BuiltInIconAnimPresets.DEFAULT) }
+    var draftPreset by remember(visible) {
+        mutableStateOf(
+            initialDraftPreset
+                ?.takeIf { saved -> presets.any { it.id == saved.id } }
+                ?.let { MamlIconGenerator.fitDelayToHyperOsWindow(it) }
+                ?: presets.firstOrNull()
+                ?: BuiltInIconAnimPresets.DEFAULT
+        )
+    }
     var replayTick by remember(visible) { mutableIntStateOf(0) }
     var savingName by remember(visible) { mutableStateOf(false) }
     var nameDraft by remember(visible) { mutableStateOf("") }
@@ -292,7 +372,10 @@ fun IconAnimBulkSheet(
     AetherModalSheet(
         visible = visible,
         title = "Icon Motion Presets",
-        onDismiss = onDismiss
+        onDismiss = {
+            onCommitEditorState?.invoke(draftPreset)
+            onDismiss()
+        }
     ) {
         Column(
             modifier = Modifier
@@ -354,9 +437,17 @@ fun IconAnimBulkSheet(
                 selectedId = draftPreset.id,
                 onSelect = {
                     draftPreset = it
+                    onCommitEditorState?.invoke(it)
                     replayTick++
                 },
-                onDeleteCustom = onDeleteCustomPreset
+                onDeleteCustom = { custom ->
+                    onDeleteCustomPreset(custom)
+                    if (draftPreset.id == custom.id) {
+                        val fallback = presets.firstOrNull { it.id != custom.id } ?: BuiltInIconAnimPresets.DEFAULT
+                        draftPreset = fallback
+                        onCommitEditorState?.invoke(fallback)
+                    }
+                }
             )
 
             Surface(
@@ -370,6 +461,7 @@ fun IconAnimBulkSheet(
                     showRecoilToggle = true,
                     onPresetChange = {
                         draftPreset = it
+                        onEditorStateChange?.invoke(it)
                         replayTick++
                     },
                     modifier = Modifier.padding(14.dp)
@@ -421,6 +513,7 @@ fun IconAnimBulkSheet(
                             )
                             onSaveCustomPreset(saved)
                             draftPreset = saved
+                            onCommitEditorState?.invoke(saved)
                             nameDraft = ""
                             savingName = false
                         }
@@ -443,6 +536,7 @@ fun IconAnimBulkSheet(
                     labelColor = AetherColors.Accent,
                     showChevron = true,
                     onClick = {
+                        onCommitEditorState?.invoke(draftPreset)
                         onApplyToStatic(draftPreset)
                         onDismiss()
                     }
@@ -453,6 +547,7 @@ fun IconAnimBulkSheet(
                     labelColor = AetherColors.LabelPrimary,
                     showChevron = true,
                     onClick = {
+                        onCommitEditorState?.invoke(draftPreset)
                         onApplyToAll(draftPreset)
                         onDismiss()
                     }

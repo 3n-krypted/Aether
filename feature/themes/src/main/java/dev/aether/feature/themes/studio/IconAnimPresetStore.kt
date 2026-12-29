@@ -1,18 +1,25 @@
 package dev.aether.feature.themes.studio
 
 import android.content.Context
+import kotlinx.serialization.Serializable
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
 import java.io.File
 import java.util.Locale
 
+@Serializable
+data class IconAnimEditorState(
+    val lastPreset: IconAnimPreset? = null
+)
+
 /**
- * Local persistence for user-created icon animation presets in MTZ Studio.
- * JSON format matches Aether-Engine's `theme.json` `iconAnimation.presets` entries.
+ * Local persistence for user-created icon animation presets and editor state in MTZ Studio.
+ * Preset JSON format matches Aether-Engine's `theme.json` `iconAnimation.presets` entries.
  */
 object IconAnimPresetStore {
 
     private const val FILE_NAME = "icon_anim_presets.json"
+    private const val EDITOR_STATE_FILE_NAME = "icon_anim_editor_state.json"
 
     private val json = Json {
         ignoreUnknownKeys = true
@@ -21,6 +28,22 @@ object IconAnimPresetStore {
     }
 
     fun presetsFile(context: Context): File = File(context.applicationContext.filesDir, FILE_NAME)
+
+    fun editorStateFile(context: Context): File = File(context.applicationContext.filesDir, EDITOR_STATE_FILE_NAME)
+
+    fun loadEditorState(file: File): IconAnimEditorState {
+        if (!file.isFile) return IconAnimEditorState()
+        return runCatching {
+            val decoded = json.decodeFromString<IconAnimEditorState>(file.readText(Charsets.UTF_8))
+            decoded.copy(lastPreset = decoded.lastPreset?.sanitized())
+        }.getOrDefault(IconAnimEditorState())
+    }
+
+    fun saveEditorState(file: File, state: IconAnimEditorState) {
+        val cleaned = state.copy(lastPreset = state.lastPreset?.sanitized())
+        file.parentFile?.mkdirs()
+        file.writeText(json.encodeToString(cleaned), Charsets.UTF_8)
+    }
 
     fun loadCustomPresets(file: File): List<IconAnimPreset> {
         if (!file.isFile) return emptyList()

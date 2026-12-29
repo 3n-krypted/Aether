@@ -142,6 +142,7 @@ import dev.aether.feature.themes.studio.AttachableWidgetOption
 import dev.aether.feature.themes.studio.BuiltInIconAnimPresets
 import dev.aether.feature.themes.studio.FolderBgMode
 import dev.aether.feature.themes.studio.IconAnimEdit
+import dev.aether.feature.themes.studio.IconAnimEditorState
 import dev.aether.feature.themes.studio.IconAnimPreset
 import dev.aether.feature.themes.studio.IconAnimPresetStore
 import dev.aether.feature.themes.studio.IconAnimState
@@ -151,7 +152,10 @@ import dev.aether.feature.themes.studio.MtzIconThumbCache
 import dev.aether.feature.themes.studio.MtzModuleItem
 import dev.aether.feature.themes.studio.MtzStudioEngine
 import dev.aether.feature.themes.studio.MtzStudioWorkspace
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
 import java.util.Locale
 import kotlin.math.ceil
@@ -271,6 +275,26 @@ fun MtzStudioScreen(
     var iconAnimFilter by remember { mutableStateOf(IconAnimFilter.ALL) }
     val animPresetsFile = remember(context) { IconAnimPresetStore.presetsFile(context) }
     var animPresets by remember(animPresetsFile) { mutableStateOf(IconAnimPresetStore.loadAllPresets(animPresetsFile)) }
+    val animEditorStateFile = remember(context) { IconAnimPresetStore.editorStateFile(context) }
+    var animEditorState by remember(animEditorStateFile) {
+        mutableStateOf(IconAnimPresetStore.loadEditorState(animEditorStateFile))
+    }
+    var animEditorDirty by remember(animEditorStateFile) { mutableStateOf(false) }
+    val commitAnimEditorState: (IconAnimPreset?) -> Unit = { preset ->
+        val next = IconAnimEditorState(lastPreset = preset)
+        animEditorState = next
+        animEditorDirty = false
+        IconAnimPresetStore.saveEditorState(animEditorStateFile, next)
+    }
+    LaunchedEffect(animEditorState, animEditorDirty) {
+        if (!animEditorDirty) return@LaunchedEffect
+        delay(150)
+        val snapshot = animEditorState
+        withContext(Dispatchers.IO) {
+            IconAnimPresetStore.saveEditorState(animEditorStateFile, snapshot)
+        }
+        animEditorDirty = false
+    }
     var showBulkAnimSheet by remember { mutableStateOf(false) }
     var rawXmlEditorIconKey by remember { mutableStateOf<String?>(null) }
     var rawXmlInitial by remember { mutableStateOf("") }
@@ -1082,6 +1106,9 @@ fun MtzStudioScreen(
                 },
                 onDeleteCustomPreset = { custom ->
                     animPresets = IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
+                    if (animEditorState.lastPreset?.id == custom.id) {
+                        commitAnimEditorState(BuiltInIconAnimPresets.DEFAULT)
+                    }
                     onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
                 },
                 onPickBaseLayer = {
@@ -1212,6 +1239,14 @@ fun MtzStudioScreen(
                 layered = sampleLayered,
                 animatedCount = animatedCount,
                 staticCount = staticCount,
+                initialDraftPreset = animEditorState.lastPreset,
+                onEditorStateChange = { preset ->
+                    animEditorState = IconAnimEditorState(lastPreset = preset)
+                    animEditorDirty = true
+                },
+                onCommitEditorState = { preset ->
+                    commitAnimEditorState(preset)
+                },
                 onSaveCustomPreset = { custom ->
                     animPresets = IconAnimPresetStore.saveCustomPreset(animPresetsFile, custom)
                     haptics.confirm()
@@ -1219,6 +1254,9 @@ fun MtzStudioScreen(
                 },
                 onDeleteCustomPreset = { custom ->
                     animPresets = IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
+                    if (animEditorState.lastPreset?.id == custom.id) {
+                        commitAnimEditorState(BuiltInIconAnimPresets.DEFAULT)
+                    }
                     onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
                 },
                 onApplyToStatic = { preset ->
