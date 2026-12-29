@@ -2575,14 +2575,14 @@ private fun MtzIconEditorSheet(
     LaunchedEffect(icon.entryPath, icon.animation?.baseFilePath, icon.animation?.glyphFilePath, icon.animation?.layered) {
         if (icon.animation?.layered == true) {
             animBaseBmp = MtzStudioEngine.loadAnimLayerThumb(
-                sourceIconsZip = sourceIconsZip,
+                sourceIconsZipFile = sourceIconsZip,
                 packageKey = icon.packageKey,
                 layerFileName = "1.png",
                 overridePath = icon.animation.baseFilePath,
                 sourceDir = icon.animation.sourcePackageDir
             )
             animGlyphBmp = MtzStudioEngine.loadAnimLayerThumb(
-                sourceIconsZip = sourceIconsZip,
+                sourceIconsZipFile = sourceIconsZip,
                 packageKey = icon.packageKey,
                 layerFileName = "2.png",
                 overridePath = icon.animation.glyphFilePath,
