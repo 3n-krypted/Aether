@@ -43,7 +43,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherMotion
@@ -73,6 +75,7 @@ fun AetherNavigationScaffold(
 ) {
     val haptics = rememberAetherHaptics()
     val reducedMotion = rememberReducedMotion()
+    val density = LocalDensity.current
 
     BoxWithConstraints(modifier = modifier.fillMaxSize()) {
         val isWideScreen = maxWidth >= 600.dp
@@ -141,11 +144,18 @@ fun AetherNavigationScaffold(
                                         )
                                     },
                                     label = {
-                                        Text(
-                                            text = item.label,
-                                            maxLines = 1,
-                                            overflow = TextOverflow.Ellipsis
-                                        )
+                                        CompositionLocalProvider(
+                                            LocalDensity provides Density(
+                                                density = density.density,
+                                                fontScale = density.fontScale.coerceAtMost(1.15f)
+                                            )
+                                        ) {
+                                            Text(
+                                                text = item.label,
+                                                maxLines = 1,
+                                                overflow = TextOverflow.Ellipsis
+                                            )
+                                        }
                                     },
                                     colors = NavigationRailItemDefaults.colors(
                                         selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,
@@ -201,11 +211,18 @@ fun AetherNavigationScaffold(
                                             )
                                         },
                                         label = {
-                                            Text(
-                                                text = item.label,
-                                                maxLines = 1,
-                                                overflow = TextOverflow.Ellipsis
-                                            )
+                                            CompositionLocalProvider(
+                                                LocalDensity provides Density(
+                                                    density = density.density,
+                                                    fontScale = density.fontScale.coerceAtMost(1.45f)
+                                                )
+                                            ) {
+                                                Text(
+                                                    text = item.label,
+                                                    maxLines = 1,
+                                                    overflow = TextOverflow.Ellipsis
+                                                )
+                                            }
                                         },
                                         colors = NavigationBarItemDefaults.colors(
                                             selectedIconColor = MaterialTheme.colorScheme.onSecondaryContainer,

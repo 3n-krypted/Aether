@@ -107,6 +107,7 @@ import dev.aether.core.designsystem.components.AetherActionRow
 import dev.aether.core.designsystem.components.AetherButton
 import dev.aether.core.designsystem.components.AetherButtonStyle
 import dev.aether.core.designsystem.components.AetherDivider
+import dev.aether.core.designsystem.components.AetherGroupHeaderRow
 import dev.aether.core.designsystem.components.AetherIcon
 import dev.aether.core.designsystem.components.AetherLargeTopAppBar
 import dev.aether.core.designsystem.components.AetherModalSheet
@@ -713,14 +714,23 @@ fun WidgetsScreen(
                     val allInGroupSelected = groupIds.isNotEmpty() && selectedInGroup == groupIds.size
                     val pinnedInGroup = groupItems.count { b -> config.instanceBindings.values.any { it == b.id } }
 
+                    val countLabel = if (groupItems.size == 1) "1 widget" else "${groupItems.size} widgets"
+                    val groupSubtitle = buildString {
+                        append(countLabel)
+                        if (selectionMode && selectedInGroup > 0) {
+                            append(" · $selectedInGroup selected")
+                        } else if (pinnedInGroup > 0) {
+                            append(" · $pinnedInGroup pinned")
+                        }
+                    }
+
                     item(key = "group_header::$groupName") {
-                        WidgetGroupHeaderRow(
+                        AetherGroupHeaderRow(
                             title = groupName,
-                            count = groupItems.size,
-                            pinnedCount = pinnedInGroup,
+                            subtitle = groupSubtitle,
                             isExpanded = isExpanded,
                             selectionMode = selectionMode,
-                            selectedCount = selectedInGroup,
+                            hasSelection = selectedInGroup > 0,
                             allSelected = allInGroupSelected,
                             onToggleExpand = {
                                 val next = !isExpanded
@@ -1183,8 +1193,8 @@ private fun WidgetLivePreviewCard(
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             val stageColor = when (renderedPreview?.stage ?: WidgetPreviewStage.NONE) {
-                WidgetPreviewStage.DARK -> Color(0xFF1C1C22)
-                WidgetPreviewStage.LIGHT -> Color(0xFFECECF0)
+                WidgetPreviewStage.DARK -> AetherColors.DarkPreviewBackdrop
+                WidgetPreviewStage.LIGHT -> AetherColors.LightWidgetStageBackdrop
                 WidgetPreviewStage.NONE -> Color.Transparent
             }
             Box(
@@ -1290,152 +1300,5 @@ private fun WidgetLivePreviewCard(
             )
         }
     }
-    }
-}
-
-@Composable
-private fun WidgetGroupHeaderRow(
-    title: String,
-    count: Int,
-    pinnedCount: Int,
-    isExpanded: Boolean,
-    selectionMode: Boolean,
-    selectedCount: Int,
-    allSelected: Boolean,
-    onToggleExpand: () -> Unit,
-    onToggleSelectGroup: () -> Unit,
-    onOpenGroupMenu: () -> Unit,
-    onLongPressHeader: () -> Unit,
-    modifier: Modifier = Modifier
-) {
-    val chevronRotation by animateFloatAsState(
-        targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = AetherMotion.standardSpring(),
-        label = "groupChevronRotation"
-    )
-    val countLabel = if (count == 1) "1 widget" else "$count widgets"
-    val subtitle = buildString {
-        append(countLabel)
-        if (selectionMode && selectedCount > 0) {
-            append(" · $selectedCount selected")
-        } else if (pinnedCount > 0) {
-            append(" · $pinnedCount pinned")
-        }
-    }
-
-    val shape = RoundedCornerShape(20.dp)
-    Surface(
-        modifier = modifier
-            .fillMaxWidth()
-            .clip(shape)
-            .then(
-                if (selectionMode && allSelected) {
-                    Modifier.border(width = 1.5.dp, color = MaterialTheme.colorScheme.primary, shape = shape)
-                } else {
-                    Modifier
-                }
-            )
-            .semantics(mergeDescendants = true) { role = Role.Button }
-            .tactileCombinedClick(
-                onClick = onToggleExpand,
-                onLongClick = onLongPressHeader
-            ),
-        shape = shape,
-        color = MaterialTheme.colorScheme.surfaceContainer
-    ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .padding(start = 16.dp, end = 6.dp, top = 4.dp, bottom = 4.dp),
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(4.dp)
-        ) {
-        Column(
-            modifier = Modifier.weight(1f),
-            verticalArrangement = Arrangement.spacedBy(2.dp)
-        ) {
-            BasicText(
-                text = title,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.BodyMedium.copy(
-                    color = AetherColors.LabelPrimary,
-                    fontWeight = FontWeight.SemiBold
-                )
-            )
-            BasicText(
-                text = subtitle,
-                maxLines = 1,
-                overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.Caption.copy(
-                    color = if (selectionMode && selectedCount > 0) AetherColors.Accent else AetherColors.LabelSecondary
-                )
-            )
-        }
-
-        if (selectionMode) {
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .semantics(mergeDescendants = true) { role = Role.Button }
-                    .tactileClick(onClick = onToggleSelectGroup),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
-                    modifier = Modifier
-                        .clip(CircleShape)
-                        .background(
-                            if (allSelected) AetherColors.Accent else AetherColors.SurfaceElevated
-                        )
-                        .border(
-                            width = 0.5.dp,
-                            color = if (allSelected) AetherColors.Accent else AetherColors.Hairline,
-                            shape = CircleShape
-                        )
-                        .padding(horizontal = 12.dp, vertical = 6.dp)
-                ) {
-                    BasicText(
-                        text = if (allSelected) "Clear" else "Select All",
-                        style = AetherTypography.Caption.copy(
-                            color = if (allSelected) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                            fontWeight = FontWeight.SemiBold
-                        )
-                    )
-                }
-            }
-        } else {
-            Box(
-                modifier = Modifier
-                    .size(48.dp)
-                    .semantics(mergeDescendants = true) {
-                        role = Role.Button
-                        contentDescription = "Group options"
-                    }
-                    .tactileClick(onClick = onOpenGroupMenu),
-                contentAlignment = Alignment.Center
-            ) {
-                AetherIcon(
-                    imageVector = Icons.Rounded.MoreHoriz,
-                    contentDescription = null,
-                    tint = AetherColors.LabelSecondary,
-                    modifier = Modifier.size(20.dp)
-                )
-            }
-        }
-
-        Box(
-            modifier = Modifier.size(30.dp),
-            contentAlignment = Alignment.Center
-        ) {
-            AetherIcon(
-                imageVector = Icons.Rounded.KeyboardArrowDown,
-                contentDescription = if (isExpanded) "Collapse group" else "Expand group",
-                tint = AetherColors.LabelSecondary,
-                modifier = Modifier
-                    .size(22.dp)
-                    .graphicsLayer { rotationZ = chevronRotation }
-            )
-        }
-        }
     }
 }

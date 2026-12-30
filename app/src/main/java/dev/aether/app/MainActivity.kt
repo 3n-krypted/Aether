@@ -224,7 +224,8 @@ class MainActivity : ComponentActivity() {
                 val (msg, tone) = importBundledThemeExtrasBanner(
                     container = container,
                     themeTitle = pkg.title,
-                    mtzFile = java.io.File(pkg.filePath)
+                    mtzFile = java.io.File(pkg.filePath),
+                    sourceThemeId = pkg.id
                 )
                 showExternalBanner(msg, tone)
             }.onFailure { err ->

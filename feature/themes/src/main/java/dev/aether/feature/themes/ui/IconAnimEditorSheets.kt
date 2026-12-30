@@ -97,9 +97,8 @@ fun IconAnimPresetStrip(
                     text = preset.name,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = AetherTypography.TabLabel.copy(
+                    style = AetherTypography.LabelEmphasis.copy(
                         color = if (selected) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                        fontSize = 12.sp,
                         fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
                     )
                 )
@@ -167,9 +166,8 @@ fun IconAnimQuickTweaks(
             ) {
                 BasicText(
                     text = windowStatusText,
-                    style = AetherTypography.Mono.copy(
+                    style = AetherTypography.MonoSmall.copy(
                         color = windowStatusColor,
-                        fontSize = 11.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 )
@@ -189,7 +187,7 @@ fun IconAnimQuickTweaks(
                 )
                 BasicText(
                     text = "${preset.durationMs} ms",
-                    style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 12.sp)
+                    style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary)
                 )
             }
             ExpressiveSlider(
@@ -215,7 +213,7 @@ fun IconAnimQuickTweaks(
                 )
                 BasicText(
                     text = "${preset.delayMs} ms",
-                    style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 12.sp)
+                    style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary)
                 )
             }
             ExpressiveSlider(
@@ -241,7 +239,7 @@ fun IconAnimQuickTweaks(
                 )
                 BasicText(
                     text = String.format(Locale.US, "%.2fx", preset.intensity),
-                    style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 12.sp)
+                    style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary)
                 )
             }
             ExpressiveSlider(
@@ -329,7 +327,6 @@ private fun CompactFilterChip(
             maxLines = 1,
             style = AetherTypography.TabLabel.copy(
                 color = if (selected) AetherColors.SurfaceLowest else AetherColors.LabelPrimary,
-                fontSize = 11.sp,
                 fontWeight = if (selected) FontWeight.Bold else FontWeight.Medium
             )
         )
@@ -621,10 +618,8 @@ fun MamlRawXmlEditorSheet(
                     value = xmlDraft,
                     onValueChange = { xmlDraft = it },
                     cursorBrush = SolidColor(AetherColors.Accent),
-                    textStyle = AetherTypography.Mono.copy(
-                        color = AetherColors.LabelPrimary,
-                        fontSize = 11.sp,
-                        lineHeight = 16.sp
+                    textStyle = AetherTypography.MonoSmall.copy(
+                        color = AetherColors.LabelPrimary
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )

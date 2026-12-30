@@ -40,11 +40,13 @@ import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.semantics.clearAndSetSemantics
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -71,6 +73,7 @@ import dev.aether.core.shizuku.ShizukuState
 import dev.aether.feature.themes.model.ThemePackage
 import dev.aether.feature.themes.studio.AttachableWidgetOption
 import dev.aether.feature.themes.ui.MtzStudioScreen
+import dev.aether.feature.themes.ui.ThemeLinkedAssetsSummary
 import dev.aether.feature.themes.ui.ThemesScreen
 import dev.aether.feature.wallpapers.model.WallpaperConfig
 import dev.aether.feature.wallpapers.model.WallpaperItem
@@ -225,6 +228,26 @@ fun AetherRoot(
     val wallpaperConfig by container.wallpapers.config.collectAsStateWithLifecycle(
         initialValue = WallpaperConfig()
     )
+    val themePackages by container.themes.themes.collectAsStateWithLifecycle(
+        initialValue = container.themes.lastThemes
+    )
+    val widgetBundles by container.widgets.bundles.collectAsStateWithLifecycle(
+        initialValue = container.widgets.lastBundles
+    )
+    val widgetConfig by container.widgets.config.collectAsStateWithLifecycle(
+        initialValue = container.widgets.lastConfig
+    )
+    var lastBackfillFingerprint by remember { mutableStateOf("") }
+    LaunchedEffect(themePackages) {
+        if (themePackages.isEmpty()) return@LaunchedEffect
+        val fingerprint = themePackages.joinToString("|") { "${it.id}:${it.title}:${it.fileSizeBytes}" }
+        if (fingerprint == lastBackfillFingerprint) return@LaunchedEffect
+        lastBackfillFingerprint = fingerprint
+        container.widgets.backfillThemeLinks(themePackages.map { it.id to it.title })
+        container.wallpapers.backfillThemeLinks(
+            themePackages.map { Triple(it.id, it.title, File(it.filePath)) }
+        )
+    }
 
     LaunchedEffect(shizukuState) {
         if (shizukuState is ShizukuState.Connected) {
@@ -399,6 +422,15 @@ fun AetherRoot(
             },
             modifier = Modifier
                 .fillMaxSize()
+                .then(
+                    if (hasOpenOverlay) {
+                        Modifier
+                            .clearAndSetSemantics {}
+                            .focusProperties { canFocus = false }
+                    } else {
+                        Modifier
+                    }
+                )
                 .graphicsLayer {
                     alpha = if (revealSystemWallpaper) 0f else 1f
                     if (!reducedMotion && hasOpenOverlay && activeBackProgress > 0f) {
@@ -479,13 +511,19 @@ fun AetherRoot(
                             },
                             onBanner = showBanner,
                             onThemeImported = { theme ->
-                                importBundledThemeExtrasBanner(container, theme.title, File(theme.filePath))
+                                importBundledThemeExtrasBanner(
+                                    container = container,
+                                    themeTitle = theme.title,
+                                    mtzFile = File(theme.filePath),
+                                    sourceThemeId = theme.id
+                                )
                             },
                             onRestoreThemeWidgets = { theme ->
                                 importBundledThemeWidgetsBanner(
                                     container = container,
                                     themeTitle = theme.title,
                                     mtzFile = File(theme.filePath),
+                                    sourceThemeId = theme.id,
                                     isRestore = true
                                 )
                             },
@@ -494,8 +532,56 @@ fun AetherRoot(
                                     container = container,
                                     themeTitle = theme.title,
                                     mtzFile = File(theme.filePath),
+                                    sourceThemeId = theme.id,
                                     isRestore = true
                                 )
+                            },
+                            linkedAssetsForThemes = { targetThemeIds ->
+                                val linkedWidgets = widgetBundles.filter { it.sourceThemeId in targetThemeIds }
+                                val linkedWidgetIds = linkedWidgets.mapTo(mutableSetOf()) { it.id }
+                                val pinnedCount = widgetConfig.instanceBindings.values.count { it in linkedWidgetIds }
+                                val linkedWallpapers = wallpaperItems.filter { it.sourceThemeId in targetThemeIds }
+                                val hasActiveWp = isAetherWallpaperLive &&
+                                    linkedWallpapers.any { it.id == wallpaperConfig.activeWallpaperId }
+                                ThemeLinkedAssetsSummary(
+                                    widgetCount = linkedWidgets.size,
+                                    pinnedWidgetCount = pinnedCount,
+                                    wallpaperCount = linkedWallpapers.size,
+                                    hasActiveWallpaper = hasActiveWp
+                                )
+                            },
+                            onDeleteThemes = { themeIds, deleteWidgets, deleteWallpapers ->
+                                val idSet = themeIds.toSet()
+                                val deletedTitles = themePackages.filter { it.id in idSet }.map { it.title }
+                                val widgetIdsToDelete = if (deleteWidgets) {
+                                    widgetBundles.filter { it.sourceThemeId in idSet }.map { it.id }
+                                } else emptyList()
+                                val wallpaperIdsToDelete = if (deleteWallpapers) {
+                                    wallpaperItems.filter { it.sourceThemeId in idSet }.map { it.id }
+                                } else emptyList()
+                                container.themes.deleteMany(idSet)
+                                if (widgetIdsToDelete.isNotEmpty()) {
+                                    container.widgets.deleteMany(widgetIdsToDelete)
+                                }
+                                if (wallpaperIdsToDelete.isNotEmpty()) {
+                                    container.wallpapers.deleteMany(wallpaperIdsToDelete)
+                                }
+                                val parts = mutableListOf<String>()
+                                if (themeIds.size == 1 && deletedTitles.size == 1) {
+                                    parts.add("Deleted '${deletedTitles.first()}'")
+                                } else {
+                                    val tLabel = if (themeIds.size == 1) "theme" else "themes"
+                                    parts.add("Deleted ${themeIds.size} $tLabel")
+                                }
+                                if (widgetIdsToDelete.isNotEmpty()) {
+                                    val wLabel = if (widgetIdsToDelete.size == 1) "1 widget" else "${widgetIdsToDelete.size} widgets"
+                                    parts.add(wLabel)
+                                }
+                                if (wallpaperIdsToDelete.isNotEmpty()) {
+                                    val wpLabel = if (wallpaperIdsToDelete.size == 1) "1 live wallpaper" else "${wallpaperIdsToDelete.size} live wallpapers"
+                                    parts.add(wpLabel)
+                                }
+                                parts.joinToString(" · ") to AetherBannerTone.INFO
                             },
                             importEvents = themeImportEvents,
                             filePickerBackend = filePickerBackend,
@@ -914,9 +1000,14 @@ internal suspend fun importBundledThemeWidgetsBanner(
     container: AppContainer,
     themeTitle: String,
     mtzFile: File,
+    sourceThemeId: String? = null,
     isRestore: Boolean = false
 ): Pair<String, AetherBannerTone> {
-    val result = container.widgets.importBundledWidgetsFromMtz(mtzFile, groupName = themeTitle)
+    val result = container.widgets.importBundledWidgetsFromMtz(
+        mtzFile = mtzFile,
+        groupName = themeTitle,
+        sourceThemeId = sourceThemeId
+    )
     val summary = result.getOrElse { err ->
         val detail = err.message?.take(60)?.takeIf { it.isNotBlank() }
             ?: if (isRestore) "restore failed" else "widget import failed"
@@ -977,24 +1068,31 @@ internal suspend fun importBundledThemeLiveWallpapersBanner(
     container: AppContainer,
     themeTitle: String,
     mtzFile: File,
+    sourceThemeId: String? = null,
     isRestore: Boolean = false
 ): Pair<String, AetherBannerTone> {
-    val result = container.wallpapers.importBundledLiveWallpapersFromMtz(mtzFile, themeTitle = themeTitle)
+    val result = container.wallpapers.importBundledLiveWallpapersFromMtz(
+        mtzFile = mtzFile,
+        themeTitle = themeTitle,
+        sourceThemeId = sourceThemeId
+    )
     val summary = result.getOrElse { err ->
         val detail = err.message?.take(60)?.takeIf { it.isNotBlank() }
-            ?: if (isRestore) "restore failed" else "live wallpaper import failed"
+            ?: if (isRestore) "restore failed" else "wallpaper import failed"
         return (if (isRestore) detail else "Imported '$themeTitle' · $detail") to AetherBannerTone.ERROR
     }
 
+    val isVideoOnly = summary.importedCount > 0 && summary.importedImageCount == 0
     if (isRestore) {
         val parts = mutableListOf<String>()
         if (summary.importedCount > 0) {
-            val label = if (summary.importedCount == 1) "1 live wallpaper" else "${summary.importedCount} live wallpapers"
+            val noun = if (isVideoOnly) "live wallpaper" else "wallpaper"
+            val label = if (summary.importedCount == 1) "1 $noun" else "${summary.importedCount} ${noun}s"
             parts.add("Restored $label from '$themeTitle'")
         }
         if (summary.duplicateCount > 0) {
             if (summary.importedCount == 0) {
-                val label = if (summary.duplicateCount == 1) "1 live wallpaper" else "${summary.duplicateCount} live wallpapers"
+                val label = if (summary.duplicateCount == 1) "1 wallpaper" else "${summary.duplicateCount} wallpapers"
                 parts.add("All $label from '$themeTitle' already in library")
             } else {
                 parts.add("${summary.duplicateCount} already in library")
@@ -1004,7 +1102,7 @@ internal suspend fun importBundledThemeLiveWallpapersBanner(
             parts.add("${summary.skippedCount} skipped")
         }
         if (parts.isEmpty()) {
-            return "No live wallpapers found in '$themeTitle'" to AetherBannerTone.INFO
+            return "No bundled wallpapers found in '$themeTitle'" to AetherBannerTone.INFO
         }
         val tone = if (summary.importedCount > 0) AetherBannerTone.SUCCESS else AetherBannerTone.INFO
         return parts.joinToString(" · ") to tone
@@ -1012,7 +1110,8 @@ internal suspend fun importBundledThemeLiveWallpapersBanner(
 
     val parts = mutableListOf<String>()
     if (summary.importedCount > 0) {
-        val label = if (summary.importedCount == 1) "1 live wallpaper" else "${summary.importedCount} live wallpapers"
+        val noun = if (isVideoOnly) "live wallpaper" else "wallpaper"
+        val label = if (summary.importedCount == 1) "1 $noun" else "${summary.importedCount} ${noun}s"
         parts.add("+ $label")
     }
     if (summary.duplicateCount > 0) {
@@ -1039,10 +1138,19 @@ internal suspend fun importBundledThemeLiveWallpapersBanner(
 internal suspend fun importBundledThemeExtrasBanner(
     container: AppContainer,
     themeTitle: String,
-    mtzFile: File
+    mtzFile: File,
+    sourceThemeId: String? = null
 ): Pair<String, AetherBannerTone> {
-    val widgetRes = container.widgets.importBundledWidgetsFromMtz(mtzFile, groupName = themeTitle)
-    val liveRes = container.wallpapers.importBundledLiveWallpapersFromMtz(mtzFile, themeTitle = themeTitle)
+    val widgetRes = container.widgets.importBundledWidgetsFromMtz(
+        mtzFile = mtzFile,
+        groupName = themeTitle,
+        sourceThemeId = sourceThemeId
+    )
+    val liveRes = container.wallpapers.importBundledLiveWallpapersFromMtz(
+        mtzFile = mtzFile,
+        themeTitle = themeTitle,
+        sourceThemeId = sourceThemeId
+    )
 
     val addedParts = mutableListOf<String>()
     val noteParts = mutableListOf<String>()
@@ -1064,13 +1172,15 @@ internal suspend fun importBundledThemeExtrasBanner(
     liveRes.onSuccess { s ->
         if (s.importedCount > 0) {
             importedAny = true
-            addedParts.add(if (s.importedCount == 1) "+ 1 live wallpaper" else "+ ${s.importedCount} live wallpapers")
+            val isVideoOnly = s.importedImageCount == 0
+            val noun = if (isVideoOnly) "live wallpaper" else "wallpaper"
+            addedParts.add(if (s.importedCount == 1) "+ 1 $noun" else "+ ${s.importedCount} ${noun}s")
         }
-        if (s.duplicateCount > 0) noteParts.add("${s.duplicateCount} live wallpaper(s) in library")
-        if (s.skippedCount > 0) noteParts.add("${s.skippedCount} live wallpaper(s) skipped")
+        if (s.duplicateCount > 0) noteParts.add("${s.duplicateCount} wallpaper(s) in library")
+        if (s.skippedCount > 0) noteParts.add("${s.skippedCount} wallpaper(s) skipped")
     }.onFailure { err ->
         hasError = true
-        noteParts.add(err.message?.take(48)?.takeIf { it.isNotBlank() } ?: "live wallpaper import failed")
+        noteParts.add(err.message?.take(48)?.takeIf { it.isNotBlank() } ?: "wallpaper import failed")
     }
 
     val allParts = addedParts + noteParts

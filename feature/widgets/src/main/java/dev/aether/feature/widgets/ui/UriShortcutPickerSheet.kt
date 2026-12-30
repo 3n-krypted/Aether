@@ -282,17 +282,15 @@ internal fun UriShortcutPickerSheet(
                                 text = "GENERATED LINK",
                                 style = AetherTypography.TabLabel.copy(
                                     color = AetherColors.LabelTertiary,
-                                    fontWeight = FontWeight.Bold,
-                                    letterSpacing = 0.6.sp
+                                    fontWeight = FontWeight.Bold
                                 )
                             )
                             BasicText(
                                 text = builtUri,
                                 maxLines = 2,
                                 overflow = TextOverflow.Ellipsis,
-                                style = AetherTypography.Mono.copy(
-                                    color = AetherColors.LabelSecondary,
-                                    fontSize = 11.5.sp
+                                style = AetherTypography.MonoSmall.copy(
+                                    color = AetherColors.LabelSecondary
                                 )
                             )
                         }
@@ -785,8 +783,7 @@ internal fun UriShortcutPickerSheet(
                             text = "Allowed: aether://, https://, tel:, sms:, mailto:, geo:, and app schemes (fb://, whatsapp://, tg://, etc.). file://, content://, javascript:, data:, and intent:// are blocked.",
                             style = AetherTypography.TabLabel.copy(
                                 color = AetherColors.LabelTertiary,
-                                fontWeight = FontWeight.Normal,
-                                lineHeight = 15.sp
+                                fontWeight = FontWeight.Normal
                             ),
                             modifier = Modifier.padding(horizontal = 4.dp)
                         )
@@ -951,8 +948,7 @@ private fun TemplateInputBlock(
             text = field.label.uppercase(),
             style = AetherTypography.TabLabel.copy(
                 color = AetherColors.LabelTertiary,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
+                fontWeight = FontWeight.Bold
             ),
             modifier = Modifier.padding(start = 4.dp)
         )
@@ -1065,8 +1061,7 @@ private fun UriFieldBlock(
             text = label.uppercase(),
             style = AetherTypography.TabLabel.copy(
                 color = AetherColors.LabelTertiary,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
+                fontWeight = FontWeight.Bold
             ),
             modifier = Modifier.padding(start = 4.dp)
         )

@@ -21,21 +21,33 @@ class WallpaperBundledImportTest {
     }
 
     @Test
-    fun isMtzBundledLiveWallpaperEntryFiltersJunkAndExtensions() {
-        assertTrue(WallpaperRepository.isMtzBundledLiveWallpaperEntry("aether_wallpapers/wallpaper_live.mp4"))
-        assertTrue(WallpaperRepository.isMtzBundledLiveWallpaperEntry("aether_wallpapers/lock.webm"))
-        assertTrue(WallpaperRepository.isMtzBundledLiveWallpaperEntry("aether_wallpapers/sub/loop.mkv"))
-        assertFalse(WallpaperRepository.isMtzBundledLiveWallpaperEntry("wallpaper/default_wallpaper.jpg"))
-        assertFalse(WallpaperRepository.isMtzBundledLiveWallpaperEntry("aether_wallpapers/._wallpaper_live.mp4"))
-        assertFalse(WallpaperRepository.isMtzBundledLiveWallpaperEntry("aether_wallpapers/.DS_Store"))
-        assertFalse(WallpaperRepository.isMtzBundledLiveWallpaperEntry("aether_wallpapers/readme.txt"))
+    fun isMtzBundledWallpaperEntryAcceptsMixedMediaAndFiltersJunk() {
+        assertTrue(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/wallpaper_live.mp4"))
+        assertTrue(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/lock.webm"))
+        assertTrue(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/sub/loop.mkv"))
+        assertTrue(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/pack/horizon.png"))
+        assertTrue(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/01.jpg"))
+        assertTrue(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/02.JPEG"))
+        assertTrue(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/sub/03.webp"))
+        assertFalse(WallpaperRepository.isMtzBundledWallpaperEntry("wallpaper/default_wallpaper.jpg"))
+        assertFalse(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/._wallpaper_live.mp4"))
+        assertFalse(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/.DS_Store"))
+        assertFalse(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/Thumbs.db"))
+        assertFalse(WallpaperRepository.isMtzBundledWallpaperEntry("aether_wallpapers/readme.txt"))
+        assertEquals(50L * 1024L * 1024L, WallpaperRepository.MAX_SINGLE_LIVE_BYTES)
+        assertEquals(20L * 1024L * 1024L, WallpaperRepository.MAX_SINGLE_IMAGE_BYTES)
+        assertEquals(150L * 1024L * 1024L, WallpaperRepository.MAX_TOTAL_BUNDLED_BYTES)
+        assertEquals("jpg", WallpaperRepository.normalizeBundledExt("JPEG"))
     }
 
     @Test
-    fun hasValidLiveVideoMagicChecksMp4AndWebmContainers() {
+    fun hasValidBundledMediaMagicChecksVideoAndImageHeaders() {
         val validMp4 = byteArrayOf(0, 0, 0, 0x18, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 0)
         val validWebm = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte(), 0x01)
-        val garbage = "not a video".toByteArray()
+        val validPng = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 0)
+        val validJpg = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val validWebp = "RIFF\u0000\u0000\u0000\u0000WEBP".toByteArray(Charsets.ISO_8859_1)
+        val garbage = "not a media file".toByteArray()
 
         assertTrue(WallpaperRepository.hasValidLiveVideoMagic(validMp4, "mp4"))
         assertTrue(WallpaperRepository.hasValidLiveVideoMagic(validMp4, "mov"))
@@ -45,12 +57,24 @@ class WallpaperBundledImportTest {
         assertTrue(WallpaperRepository.hasValidLiveVideoMagic(validWebm, "mkv"))
         assertFalse(WallpaperRepository.hasValidLiveVideoMagic(validWebm, "mp4"))
 
-        assertFalse(WallpaperRepository.hasValidLiveVideoMagic(garbage, "mp4"))
-        assertFalse(WallpaperRepository.hasValidLiveVideoMagic(byteArrayOf(0, 1), "mp4"))
+        assertTrue(WallpaperRepository.hasValidBundledMediaMagic(validPng, "png"))
+        assertFalse(WallpaperRepository.hasValidBundledMediaMagic(validJpg, "png"))
+        assertFalse(WallpaperRepository.hasValidLiveVideoMagic(validPng, "png"))
+
+        assertTrue(WallpaperRepository.hasValidBundledMediaMagic(validJpg, "jpg"))
+        assertTrue(WallpaperRepository.hasValidBundledMediaMagic(validJpg, "jpeg"))
+        assertFalse(WallpaperRepository.hasValidBundledMediaMagic(validPng, "jpg"))
+
+        assertTrue(WallpaperRepository.hasValidBundledMediaMagic(validWebp, "webp"))
+        assertFalse(WallpaperRepository.hasValidBundledMediaMagic("RIFF\u0000\u0000\u0000\u0000WAVE".toByteArray(Charsets.ISO_8859_1), "webp"))
+
+        assertFalse(WallpaperRepository.hasValidBundledMediaMagic(garbage, "mp4"))
+        assertFalse(WallpaperRepository.hasValidBundledMediaMagic(garbage, "png"))
+        assertFalse(WallpaperRepository.hasValidBundledMediaMagic(byteArrayOf(0, 1), "jpg"))
     }
 
     @Test
-    fun formatBundledLiveWallpaperNameLabelsHomeLockAndSingle() {
+    fun formatBundledWallpaperNameTitleCasesStemsAndLabelsRoles() {
         assertEquals(
             "Sanctum Depths (Home).mp4",
             WallpaperRepository.formatBundledLiveWallpaperName("Sanctum Depths", "wallpaper_live.mp4", totalCount = 2)
@@ -64,8 +88,20 @@ class WallpaperBundledImportTest {
             WallpaperRepository.formatBundledLiveWallpaperName("Sanctum Depths", "wallpaper_live.mp4", totalCount = 1)
         )
         assertEquals(
-            "My Theme (cave ambient).webm",
+            "Sanctum Depths (Dark Horizon).png",
+            WallpaperRepository.formatBundledWallpaperName("Sanctum Depths", "dark_horizon.png", totalCount = 2, isVideo = false)
+        )
+        assertEquals(
+            "Sanctum Depths (Home).jpg",
+            WallpaperRepository.formatBundledWallpaperName("Sanctum Depths", "home_01.jpeg", totalCount = 1, isVideo = false)
+        )
+        assertEquals(
+            "My Theme (Cave Ambient).webm",
             WallpaperRepository.formatBundledLiveWallpaperName("My Theme", "cave_ambient.webm", totalCount = 1)
+        )
+        assertEquals(
+            "My Theme (4K Obsidian M3).webp",
+            WallpaperRepository.formatBundledWallpaperName("My Theme", "4K_obsidian_M3.webp", totalCount = 3, isVideo = false)
         )
     }
 }

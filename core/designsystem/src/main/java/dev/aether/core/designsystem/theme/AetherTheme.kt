@@ -178,6 +178,57 @@ object AetherTypography {
             fontFamily = FontFamily.Monospace,
             fontFeatureSettings = "tnum"
         )
+
+    val MonoSmall: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.labelSmall.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 11.sp,
+            lineHeight = 15.sp,
+            fontFamily = FontFamily.Monospace,
+            fontFeatureSettings = "tnum"
+        )
+
+    val LabelEmphasis: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.labelMedium.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 12.sp,
+            lineHeight = 16.sp,
+            fontWeight = FontWeight.SemiBold,
+            letterSpacing = 0.2.sp
+        )
+
+    val MicroLabel: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.labelSmall.copy(
+            color = MaterialTheme.colorScheme.onSurfaceVariant,
+            fontSize = 11.sp,
+            lineHeight = 14.sp,
+            fontWeight = FontWeight.Medium,
+            letterSpacing = 0.2.sp
+        )
+
+    val BodyCompact: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.bodyMedium.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 13.sp,
+            lineHeight = 18.sp,
+            letterSpacing = 0.15.sp
+        )
+
+    val TitleCompact: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.titleSmall.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 14.sp,
+            lineHeight = 20.sp,
+            fontWeight = FontWeight.SemiBold
+        )
+
+    val HeadlineCompact: TextStyle
+        @Composable @ReadOnlyComposable get() = MaterialTheme.typography.titleMedium.copy(
+            color = MaterialTheme.colorScheme.onSurface,
+            fontSize = 18.sp,
+            lineHeight = 24.sp,
+            fontWeight = FontWeight.SemiBold
+        )
 }
 
 @Composable

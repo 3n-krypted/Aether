@@ -36,7 +36,9 @@ import java.util.zip.ZipFile
 data class BundledLiveWallpapersImportResult(
     val importedCount: Int = 0,
     val duplicateCount: Int = 0,
-    val skippedCount: Int = 0
+    val skippedCount: Int = 0,
+    val importedVideoCount: Int = 0,
+    val importedImageCount: Int = 0
 )
 
 class WallpaperRepository(
@@ -123,22 +125,31 @@ class WallpaperRepository(
 
     /**
      * Scans an imported `.mtz` archive strictly inside `aether_wallpapers/` without
-     * touching HyperOS `wallpaper/` assets. Streams entries to temp files while
-     * checking container headers, size limits, and SHA-256 duplicates.
+     * touching HyperOS `wallpaper/` assets. Accepts both live video wallpapers
+     * (`.mp4`/`.webm`/`.mov`/`.mkv`) and static image wallpapers (`.png`/`.jpg`/`.jpeg`/`.webp`),
+     * flattening nested subfolders into one theme group. Streams entries to temp files while
+     * checking container/image magic headers, size limits, and SHA-256 duplicates.
      */
-    suspend fun importBundledLiveWallpapersFromMtz(
+    suspend fun importBundledWallpapersFromMtz(
         mtzFile: File,
-        themeTitle: String
+        themeTitle: String,
+        sourceThemeId: String? = null
     ): Result<BundledLiveWallpapersImportResult> = withContext(Dispatchers.IO) {
         if (!mtzFile.isFile) {
             return@withContext Result.success(BundledLiveWallpapersImportResult())
         }
         runCatching {
-            val existingHashes = loadExistingVideoHashes()
+            val cleanGroup = themeTitle.trim().takeIf { it.isNotEmpty() }
+            val cleanSourceId = sourceThemeId?.trim()?.takeIf { it.isNotEmpty() }
+            val existingByHash = loadExistingHashIndex()
+            val existingHashes = existingByHash.keys.toMutableSet()
+            val linksToUpgrade = mutableMapOf<String, Pair<String?, String?>>()
             val newItems = mutableListOf<WallpaperItem>()
             val usedNamesLower = mutableSetOf<String>()
             var duplicateCount = 0
             var skippedCount = 0
+            var importedVideoCount = 0
+            var importedImageCount = 0
             var totalBytes = 0L
 
             ZipFile(mtzFile).use { zip ->
@@ -146,7 +157,7 @@ class WallpaperRepository(
                     .filter { entry ->
                         if (entry.isDirectory) return@filter false
                         val norm = normalizeArchiveEntryPath(entry.name) ?: return@filter false
-                        isMtzBundledLiveWallpaperEntry(norm)
+                        isMtzBundledWallpaperEntry(norm)
                     }
                     .sortedBy { it.name.lowercase(Locale.US) }
                     .toList()
@@ -162,14 +173,17 @@ class WallpaperRepository(
                 for ((index, entry) in matchingEntries.withIndex()) {
                     val norm = normalizeArchiveEntryPath(entry.name) ?: continue
                     val fileNameInZip = norm.substringAfterLast('/')
-                    val ext = fileNameInZip.substringAfterLast('.', "").lowercase(Locale.US)
-                    if (ext !in VIDEO_EXTENSIONS) {
+                    val rawExt = fileNameInZip.substringAfterLast('.', "").lowercase(Locale.US)
+                    if (rawExt !in SUPPORTED_BUNDLED_EXTENSIONS) {
                         skippedCount++
                         continue
                     }
+                    val isVideo = rawExt in VIDEO_EXTENSIONS
+                    val ext = normalizeBundledExt(rawExt)
+                    val maxSingleBytes = maxSingleBytesForExt(rawExt)
 
                     val id = UUID.randomUUID().toString()
-                    val tempFile = File(directories.wallpapers, "$id.live.tmp")
+                    val tempFile = File(directories.wallpapers, "$id.bundled.tmp")
                     val destFile = File(directories.wallpapers, "$id.$ext")
                     var entryBytes = 0L
                     var exceeded = false
@@ -191,7 +205,7 @@ class WallpaperRepository(
                                     }
                                     entryBytes += read
                                     totalBytes += read
-                                    if (entryBytes > MAX_SINGLE_LIVE_BYTES || totalBytes > MAX_TOTAL_LIVE_BYTES) {
+                                    if (entryBytes > maxSingleBytes || totalBytes > MAX_TOTAL_BUNDLED_BYTES) {
                                         exceeded = true
                                         break
                                     }
@@ -202,7 +216,7 @@ class WallpaperRepository(
                             }
                         }
 
-                        if (exceeded || entryBytes <= 0L || !hasValidLiveVideoMagic(header.copyOf(headerLen), ext)) {
+                        if (exceeded || entryBytes <= 0L || !hasValidBundledMediaMagic(header.copyOf(headerLen), rawExt)) {
                             runCatching { tempFile.delete() }
                             if (exceeded) totalBytes = (totalBytes - entryBytes).coerceAtLeast(0L)
                             skippedCount++
@@ -212,6 +226,14 @@ class WallpaperRepository(
                         val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
                         if (!existingHashes.add(sha256)) {
                             runCatching { tempFile.delete() }
+                            val existingItem = existingByHash[sha256]
+                            if (existingItem != null &&
+                                existingItem.groupName.isNullOrBlank() &&
+                                existingItem.sourceThemeId.isNullOrBlank() &&
+                                (cleanGroup != null || cleanSourceId != null)
+                            ) {
+                                linksToUpgrade[existingItem.id] = cleanGroup to cleanSourceId
+                            }
                             duplicateCount++
                             continue
                         }
@@ -221,18 +243,26 @@ class WallpaperRepository(
                             tempFile.delete()
                         }
 
-                        val desiredName = formatBundledLiveWallpaperName(themeTitle, fileNameInZip, validCount)
+                        val desiredName = formatBundledWallpaperName(
+                            themeTitle = themeTitle,
+                            entryFileName = fileNameInZip,
+                            totalCount = validCount,
+                            isVideo = isVideo
+                        )
                         val displayName = uniqueDisplayName(desiredName, usedNamesLower)
                         newItems.add(
                             WallpaperItem(
                                 id = id,
                                 fileName = displayName,
                                 filePath = destFile.absolutePath,
-                                type = WallpaperType.VIDEO,
+                                type = if (isVideo) WallpaperType.VIDEO else WallpaperType.PHOTO,
                                 badge = ext.uppercase(Locale.US),
-                                addedAtEpochMs = now - index
+                                addedAtEpochMs = now - index,
+                                groupName = cleanGroup,
+                                sourceThemeId = cleanSourceId
                             )
                         )
+                        if (isVideo) importedVideoCount++ else importedImageCount++
                     } catch (_: Throwable) {
                         runCatching { tempFile.delete() }
                         runCatching { destFile.delete() }
@@ -241,40 +271,184 @@ class WallpaperRepository(
                 }
             }
 
-            if (newItems.isNotEmpty()) {
-                updateItems { newItems + it }
+            if (newItems.isNotEmpty() || linksToUpgrade.isNotEmpty()) {
+                updateItems { current ->
+                    val upgraded = if (linksToUpgrade.isEmpty()) {
+                        current
+                    } else {
+                        current.map { item ->
+                            val patch = linksToUpgrade[item.id] ?: return@map item
+                            item.copy(
+                                groupName = item.groupName ?: patch.first,
+                                sourceThemeId = item.sourceThemeId ?: patch.second
+                            )
+                        }
+                    }
+                    newItems + upgraded
+                }
             }
 
             BundledLiveWallpapersImportResult(
                 importedCount = newItems.size,
                 duplicateCount = duplicateCount,
-                skippedCount = skippedCount
+                skippedCount = skippedCount,
+                importedVideoCount = importedVideoCount,
+                importedImageCount = importedImageCount
             )
         }
     }
 
-    private suspend fun loadExistingVideoHashes(): MutableSet<String> {
+    suspend fun importBundledLiveWallpapersFromMtz(
+        mtzFile: File,
+        themeTitle: String,
+        sourceThemeId: String? = null
+    ): Result<BundledLiveWallpapersImportResult> =
+        importBundledWallpapersFromMtz(mtzFile, themeTitle, sourceThemeId)
+
+    private suspend fun loadExistingHashIndex(): Map<String, WallpaperItem> {
         val current = items.first()
-        val hashes = mutableSetOf<String>()
+        val index = mutableMapOf<String, WallpaperItem>()
         val buf = ByteArray(32 * 1024)
         for (item in current) {
-            if (item.type != WallpaperType.VIDEO) continue
-            val file = File(item.filePath)
-            if (!file.isFile) continue
-            val sha = runCatching {
-                val digest = MessageDigest.getInstance("SHA-256")
-                FileInputStream(file).use { input ->
-                    while (true) {
-                        val read = input.read(buf)
-                        if (read == -1) break
-                        digest.update(buf, 0, read)
+            val sha = computeFileSha256(File(item.filePath), buf) ?: continue
+            index.putIfAbsent(sha, item)
+        }
+        return index
+    }
+
+    private fun computeFileSha256(file: File, buf: ByteArray): String? {
+        if (!file.isFile) return null
+        return runCatching {
+            val digest = MessageDigest.getInstance("SHA-256")
+            FileInputStream(file).use { input ->
+                while (true) {
+                    val read = input.read(buf)
+                    if (read == -1) break
+                    digest.update(buf, 0, read)
+                }
+            }
+            digest.digest().joinToString("") { "%02x".format(it) }
+        }.getOrNull()
+    }
+
+    suspend fun setGroupExpanded(groupName: String, expanded: Boolean) = withContext(Dispatchers.IO) {
+        val clean = groupName.trim()
+        if (clean.isEmpty()) return@withContext
+        updateConfig { cfg ->
+            cfg.copy(expandedGroups = cfg.expandedGroups + (clean to expanded))
+        }
+    }
+
+    suspend fun renameWallpaperGroup(oldName: String, newName: String): Result<Int> = withContext(Dispatchers.IO) {
+        runCatching {
+            val from = oldName.trim()
+            val to = newName.trim().take(48)
+            require(from.isNotEmpty()) { "Current group name is empty" }
+            require(to.isNotEmpty()) { "Group name cannot be empty" }
+            if (from == to) return@runCatching 0
+
+            var renamedCount = 0
+            updateItems { current ->
+                val (next, count) = applyGroupRename(current, from, to)
+                renamedCount = count
+                next
+            }
+            if (renamedCount > 0) {
+                updateConfig { cfg ->
+                    cfg.copy(expandedGroups = migrateExpandedGroupsOnRename(cfg.expandedGroups, from, to))
+                }
+            }
+            renamedCount
+        }
+    }
+
+    /**
+     * Deterministically links legacy ungrouped wallpapers (video and static image) to installed
+     * themes by exact SHA-256 match against `aether_wallpapers/` entries inside each `.mtz`.
+     * Skips already-linked items and skips hashes shared across multiple installed themes.
+     */
+    suspend fun backfillThemeLinks(
+        themes: List<Triple<String, String, File>>
+    ): Int = withContext(Dispatchers.IO) {
+        if (themes.isEmpty()) return@withContext 0
+        val current = items.first()
+        val unlinkedItems = current.filter {
+            it.sourceThemeId.isNullOrBlank() &&
+                it.groupName.isNullOrBlank()
+        }
+        if (unlinkedItems.isEmpty()) return@withContext 0
+
+        val buf = ByteArray(32 * 1024)
+        val unlinkedByHash = mutableMapOf<String, MutableList<WallpaperItem>>()
+        for (item in unlinkedItems) {
+            val sha = computeFileSha256(File(item.filePath), buf) ?: continue
+            unlinkedByHash.getOrPut(sha) { mutableListOf() }.add(item)
+        }
+        if (unlinkedByHash.isEmpty()) return@withContext 0
+
+        val matchesByHash = mutableMapOf<String, Pair<String, String>>()
+        val ambiguousHashes = mutableSetOf<String>()
+        for ((themeId, themeTitle, mtzFile) in themes) {
+            if (!mtzFile.isFile) continue
+            val cleanTitle = themeTitle.trim().takeIf { it.isNotEmpty() } ?: continue
+            runCatching {
+                ZipFile(mtzFile).use { zip ->
+                    for (entry in zip.entries().asSequence()) {
+                        if (entry.isDirectory) continue
+                        val norm = normalizeArchiveEntryPath(entry.name) ?: continue
+                        if (!isMtzBundledWallpaperEntry(norm)) continue
+                        val ext = norm.substringAfterLast('.', "").lowercase(Locale.US)
+                        val maxSingleBytes = maxSingleBytesForExt(ext)
+                        val digest = MessageDigest.getInstance("SHA-256")
+                        var entryBytes = 0L
+                        var exceeded = false
+                        zip.getInputStream(entry).use { input ->
+                            while (true) {
+                                val read = input.read(buf)
+                                if (read == -1) break
+                                entryBytes += read
+                                if (entryBytes > maxSingleBytes) {
+                                    exceeded = true
+                                    break
+                                }
+                                digest.update(buf, 0, read)
+                            }
+                        }
+                        if (exceeded || entryBytes <= 0L) continue
+                        val sha = digest.digest().joinToString("") { "%02x".format(it) }
+                        if (sha !in unlinkedByHash) continue
+                        val prev = matchesByHash[sha]
+                        if (prev == null) {
+                            matchesByHash[sha] = themeId to cleanTitle
+                        } else if (prev.first != themeId) {
+                            ambiguousHashes.add(sha)
+                        }
                     }
                 }
-                digest.digest().joinToString("") { "%02x".format(it) }
-            }.getOrNull()
-            if (sha != null) hashes.add(sha)
+            }
         }
-        return hashes
+
+        val patches = mutableMapOf<String, Pair<String, String>>()
+        for ((sha, itemList) in unlinkedByHash) {
+            if (sha in ambiguousHashes) continue
+            val owner = matchesByHash[sha] ?: continue
+            for (item in itemList) {
+                patches[item.id] = owner
+            }
+        }
+        if (patches.isEmpty()) return@withContext 0
+
+        updateItems { list ->
+            list.map { item ->
+                val owner = patches[item.id] ?: return@map item
+                if (!item.sourceThemeId.isNullOrBlank() || !item.groupName.isNullOrBlank()) {
+                    item
+                } else {
+                    item.copy(sourceThemeId = owner.first, groupName = owner.second)
+                }
+            }
+        }
+        patches.size
     }
 
     private fun uniqueDisplayName(desired: String, usedLower: MutableSet<String>): String {
@@ -451,12 +625,22 @@ class WallpaperRepository(
     companion object {
         const val AETHER_WALLPAPERS_PREFIX = "aether_wallpapers/"
         const val MAX_SINGLE_LIVE_BYTES = 50L * 1024L * 1024L
-        const val MAX_TOTAL_LIVE_BYTES = 100L * 1024L * 1024L
-        private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "mkv")
+        const val MAX_SINGLE_IMAGE_BYTES = 20L * 1024L * 1024L
+        const val MAX_TOTAL_BUNDLED_BYTES = 150L * 1024L * 1024L
+        const val MAX_TOTAL_LIVE_BYTES = MAX_TOTAL_BUNDLED_BYTES
+        internal val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "mkv")
+        internal val IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+        internal val SUPPORTED_BUNDLED_EXTENSIONS = VIDEO_EXTENSIONS + IMAGE_EXTENSIONS
         private val JUNK_ENTRY_NAMES = setOf(".ds_store", "__macosx", "thumbs.db", "desktop.ini")
         private val AUTO_HOME_STEMS = setOf("wallpaper_live", "live_wallpaper", "home_live")
         private val KEY_ITEMS = stringPreferencesKey("wallpapers_items_v1")
         private val KEY_CONFIG = stringPreferencesKey("wallpapers_config_v1")
+
+        internal fun normalizeBundledExt(ext: String): String =
+            ext.lowercase(Locale.US).let { if (it == "jpeg") "jpg" else it }
+
+        internal fun maxSingleBytesForExt(ext: String): Long =
+            if (ext.lowercase(Locale.US) in VIDEO_EXTENSIONS) MAX_SINGLE_LIVE_BYTES else MAX_SINGLE_IMAGE_BYTES
 
         internal fun normalizeArchiveEntryPath(raw: String): String? {
             if (raw.isBlank() || raw.contains('\\')) return null
@@ -470,7 +654,7 @@ class WallpaperRepository(
             return if (parts.isEmpty()) null else parts.joinToString("/")
         }
 
-        internal fun isMtzBundledLiveWallpaperEntry(normalizedPath: String): Boolean {
+        internal fun isMtzBundledWallpaperEntry(normalizedPath: String): Boolean {
             val lower = normalizedPath.lowercase(Locale.US)
             if (!lower.startsWith(AETHER_WALLPAPERS_PREFIX)) return false
             val rel = normalizedPath.substring(AETHER_WALLPAPERS_PREFIX.length).trimStart('/')
@@ -480,10 +664,13 @@ class WallpaperRepository(
                 return false
             }
             val ext = rel.substringAfterLast('.', "").lowercase(Locale.US)
-            return ext in VIDEO_EXTENSIONS
+            return ext in SUPPORTED_BUNDLED_EXTENSIONS
         }
 
-        internal fun hasValidLiveVideoMagic(header: ByteArray, ext: String): Boolean {
+        internal fun isMtzBundledLiveWallpaperEntry(normalizedPath: String): Boolean =
+            isMtzBundledWallpaperEntry(normalizedPath)
+
+        internal fun hasValidBundledMediaMagic(header: ByteArray, ext: String): Boolean {
             return when (ext.lowercase(Locale.US)) {
                 "mp4", "mov" -> header.size >= 8 &&
                     header[4] == 'f'.code.toByte() &&
@@ -495,8 +682,113 @@ class WallpaperRepository(
                     header[1] == 0x45.toByte() &&
                     header[2] == 0xDF.toByte() &&
                     header[3] == 0xA3.toByte()
+                "png" -> header.size >= 8 &&
+                    header[0] == 0x89.toByte() &&
+                    header[1] == 0x50.toByte() &&
+                    header[2] == 0x4E.toByte() &&
+                    header[3] == 0x47.toByte() &&
+                    header[4] == 0x0D.toByte() &&
+                    header[5] == 0x0A.toByte() &&
+                    header[6] == 0x1A.toByte() &&
+                    header[7] == 0x0A.toByte()
+                "jpg", "jpeg" -> header.size >= 3 &&
+                    header[0] == 0xFF.toByte() &&
+                    header[1] == 0xD8.toByte() &&
+                    header[2] == 0xFF.toByte()
+                "webp" -> header.size >= 12 &&
+                    header[0] == 'R'.code.toByte() &&
+                    header[1] == 'I'.code.toByte() &&
+                    header[2] == 'F'.code.toByte() &&
+                    header[3] == 'F'.code.toByte() &&
+                    header[8] == 'W'.code.toByte() &&
+                    header[9] == 'E'.code.toByte() &&
+                    header[10] == 'B'.code.toByte() &&
+                    header[11] == 'P'.code.toByte()
                 else -> false
             }
+        }
+
+        internal fun hasValidLiveVideoMagic(header: ByteArray, ext: String): Boolean =
+            ext.lowercase(Locale.US) in VIDEO_EXTENSIONS && hasValidBundledMediaMagic(header, ext)
+
+        internal fun applyGroupRename(
+            items: List<WallpaperItem>,
+            oldName: String,
+            newName: String
+        ): Pair<List<WallpaperItem>, Int> {
+            val from = oldName.trim()
+            val to = newName.trim().take(48)
+            if (from.isEmpty() || to.isEmpty() || from == to) return items to 0
+            var count = 0
+            val next = items.map { item ->
+                if (item.groupName?.trim() == from) {
+                    count++
+                    item.copy(groupName = to)
+                } else {
+                    item
+                }
+            }
+            return next to count
+        }
+
+        internal fun migrateExpandedGroupsOnRename(
+            expandedGroups: Map<String, Boolean>,
+            oldName: String,
+            newName: String
+        ): Map<String, Boolean> {
+            val oldState = expandedGroups[oldName]
+            val nextMap = expandedGroups.toMutableMap()
+            nextMap.remove(oldName)
+            if (oldState != null && newName !in nextMap) {
+                nextMap[newName] = oldState
+            }
+            return nextMap
+        }
+
+        internal fun formatDisplayLabel(item: WallpaperItem): String {
+            val base = item.fileName.substringBeforeLast('.').trim()
+            return base.ifBlank { item.badge }
+        }
+
+        internal fun formatRoleLabel(fileName: String): String? {
+            val match = Regex("\\(([^)]+)\\)\\.[^.]+$").find(fileName.trim()) ?: return null
+            return match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
+        }
+
+        internal fun titleCaseStem(stem: String): String {
+            val tokens = stem.split(Regex("[_\\-\\s]+")).filter { it.isNotBlank() }
+            if (tokens.isEmpty()) return ""
+            return tokens.joinToString(" ") { token ->
+                val isAcronym = token.length >= 2 &&
+                    token.all { it.isDigit() || (it.isLetter() && it.isUpperCase()) } &&
+                    token.any { it.isLetter() }
+                if (isAcronym) token
+                else token.replaceFirstChar { ch ->
+                    if (ch.isLowerCase()) ch.titlecase(Locale.US) else ch.toString()
+                }
+            }
+        }
+
+        internal fun formatBundledWallpaperName(
+            themeTitle: String,
+            entryFileName: String,
+            totalCount: Int,
+            isVideo: Boolean
+        ): String {
+            val safeTitle = themeTitle.trim().ifBlank { "Theme" }
+            val ext = normalizeBundledExt(entryFileName.substringAfterLast('.', if (isVideo) "mp4" else "png"))
+            val stem = entryFileName.substringBeforeLast('.').trim()
+            val stemLower = stem.lowercase(Locale.US)
+            val suffix = when {
+                stemLower.contains("lock") -> "(Lock)"
+                stemLower.contains("home") || stemLower in AUTO_HOME_STEMS ->
+                    if (isVideo && totalCount == 1) "(Live)" else "(Home)"
+                else -> {
+                    val pretty = titleCaseStem(stem).ifBlank { if (isVideo) "Live" else "Wallpaper" }
+                    "($pretty)"
+                }
+            }
+            return "$safeTitle $suffix.$ext"
         }
 
         internal fun formatBundledLiveWallpaperName(
@@ -504,20 +796,13 @@ class WallpaperRepository(
             entryFileName: String,
             totalCount: Int
         ): String {
-            val safeTitle = themeTitle.trim().ifBlank { "Theme" }
-            val ext = entryFileName.substringAfterLast('.', "mp4").lowercase(Locale.US)
-            val stem = entryFileName.substringBeforeLast('.').trim()
-            val stemLower = stem.lowercase(Locale.US)
-            val suffix = when {
-                stemLower.contains("lock") -> "(Lock)"
-                stemLower.contains("home") || stemLower in AUTO_HOME_STEMS ->
-                    if (totalCount > 1) "(Home)" else "(Live)"
-                else -> {
-                    val pretty = stem.replace(Regex("[_-]+"), " ").trim().ifBlank { "Live" }
-                    "($pretty)"
-                }
-            }
-            return "$safeTitle $suffix.$ext"
+            val rawExt = entryFileName.substringAfterLast('.', "mp4").lowercase(Locale.US)
+            return formatBundledWallpaperName(
+                themeTitle = themeTitle,
+                entryFileName = entryFileName,
+                totalCount = totalCount,
+                isVideo = rawExt in VIDEO_EXTENSIONS
+            )
         }
     }
 }

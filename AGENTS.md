@@ -4,7 +4,7 @@ Aether is the Android companion app (`wallpapers`, `widgets`, `themes`) synced a
 
 ## Sibling Repo & Skill Sync Contract
 - **Schema v2 parity:** Any widget token, formula, or schema change in `:feature:widgets` must stay aligned with `B:\Aether\Aether-Engine-Repo\scripts\pack_widgets.py`, `generate_widgets.py`, and `docs/AETHER_WIDGETS.md`.
-- **Bundled Live Wallpapers (`aether_wallpapers/`):** Keep `WallpaperRepository.importBundledLiveWallpapersFromMtz()` (`.mp4`/`.webm`/`.mov`/`.mkv`, `<= 50 MB` each / `<= 100 MB` total, SHA-256 dedupe, `MtzInspector` `"Live"` chip, `MtzStudioEngine` `"AETHER"` preservation) synced with `B:\Aether\Aether-Engine-Repo\scripts\pack_live_wallpapers.py`.
+- **Bundled Wallpapers (`aether_wallpapers/`):** Keep `WallpaperRepository.importBundledWallpapersFromMtz()` / `importBundledLiveWallpapersFromMtz()` (video `.mp4`/`.webm`/`.mov`/`.mkv` `<= 50 MB` each + static `.png`/`.jpg`/`.jpeg`/`.webp` `<= 20 MB` each, `<= 150 MB` total, subfolders flattened into one theme group, magic-header checks, title-cased stems, SHA-256 dedupe & `PHOTO`+`VIDEO` backfill, `MtzInspector` dynamic `"Wallpapers"`/`"Live"` chips deduped vs native `wallpaper/`, `MtzStudioEngine` `"Aether Wallpapers"` recursive count + `"AETHER"` preservation) synced with `B:\Aether\Aether-Engine-Repo\scripts\pack_live_wallpapers.py` and `scripts\wallpaper_quality.py` (pre-MTZ anti-banding/anti-jitter gate).
 - **Aether Engine Link:** In-app authoring guidance points directly to `https://github.com/3n-krypted/Aether-Engine` via `AetherEngineSheet` (no bundled `SKILL.md` asset mirror inside `:feature:widgets`).
 
 ## HyperOS / POCO Launcher `RemoteViews` Invariants

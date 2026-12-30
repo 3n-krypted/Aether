@@ -28,6 +28,7 @@ import androidx.compose.material3.ripple
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -77,6 +78,8 @@ import coil3.request.ImageRequest
 import androidx.compose.material3.Icon
 import androidx.compose.material3.IconButton
 import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
+import androidx.compose.ui.text.style.TextOverflow
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherButton
 import dev.aether.core.designsystem.components.AetherButtonStyle
@@ -311,44 +314,65 @@ fun WallpaperPreviewScreen(
             modifier = Modifier
                 .align(Alignment.BottomCenter)
                 .navigationBarsPadding()
-                .padding(bottom = 30.dp),
+                .padding(horizontal = 24.dp, vertical = 26.dp),
             enter = fadeIn(AetherMotion.standardSpring()),
             exit = fadeOut(AetherMotion.standardSpring())
         ) {
-            AetherButton(
-                label = if (isLaunchingPicker) "Opening…" else "Apply",
-                style = AetherButtonStyle.FILLED,
-                shadowElevation = 6.dp,
-                enabled = !isLaunchingPicker,
-                onClick = {
-                    haptics.confirm()
-                    scope.launch {
-                        isLaunchingPicker = true
-                        repository.setAdjustments(item.id, draftAdjustments)
-                        // Release preview ExoPlayer before opening the live wallpaper picker
-                        // so hardware video decoders are free for AetherWallpaperService.
-                        if (item.type == WallpaperType.VIDEO) {
-                            suspendVideoPreview = true
-                        }
-                        repository.setPendingWallpaper(item.id)
-                        if (item.type == WallpaperType.VIDEO) {
-                            delay(120L)
-                        }
-                        val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
-                            putExtra(
-                                WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
-                                ComponentName(context, AetherWallpaperService::class.java)
-                            )
-                        }
-                        runCatching { liveWallpaperLauncher.launch(intent) }
-                            .onFailure {
-                                isLaunchingPicker = false
-                                repository.commitActiveWallpaper(item.id)
-                                onClose()
-                            }
-                    }
+            val previewCaption = remember(item.groupName, item.fileName, item.badge) {
+                val role = WallpaperRepository.formatRoleLabel(item.fileName)
+                val group = item.groupName?.trim()?.takeIf { it.isNotEmpty() }
+                when {
+                    group != null && role != null -> "$group · $role"
+                    group != null -> group
+                    else -> WallpaperRepository.formatDisplayLabel(item)
                 }
-            )
+            }
+            Column(
+                horizontalAlignment = Alignment.CenterHorizontally,
+                verticalArrangement = Arrangement.spacedBy(10.dp)
+            ) {
+                Text(
+                    text = previewCaption,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                    style = MaterialTheme.typography.bodySmall,
+                    color = Color.White.copy(alpha = 0.88f)
+                )
+                AetherButton(
+                    label = if (isLaunchingPicker) "Opening…" else "Apply",
+                    style = AetherButtonStyle.FILLED,
+                    shadowElevation = 6.dp,
+                    enabled = !isLaunchingPicker,
+                    onClick = {
+                        haptics.confirm()
+                        scope.launch {
+                            isLaunchingPicker = true
+                            repository.setAdjustments(item.id, draftAdjustments)
+                            // Release preview ExoPlayer before opening the live wallpaper picker
+                            // so hardware video decoders are free for AetherWallpaperService.
+                            if (item.type == WallpaperType.VIDEO) {
+                                suspendVideoPreview = true
+                            }
+                            repository.setPendingWallpaper(item.id)
+                            if (item.type == WallpaperType.VIDEO) {
+                                delay(120L)
+                            }
+                            val intent = Intent(WallpaperManager.ACTION_CHANGE_LIVE_WALLPAPER).apply {
+                                putExtra(
+                                    WallpaperManager.EXTRA_LIVE_WALLPAPER_COMPONENT,
+                                    ComponentName(context, AetherWallpaperService::class.java)
+                                )
+                            }
+                            runCatching { liveWallpaperLauncher.launch(intent) }
+                                .onFailure {
+                                    isLaunchingPicker = false
+                                    repository.commitActiveWallpaper(item.id)
+                                    onClose()
+                                }
+                        }
+                    }
+                )
+            }
         }
 
         WallpaperAdjustmentsPanel(
@@ -412,10 +436,19 @@ fun WallpaperPreviewScreen(
             onDismiss = { showSettings = false }
         )
 
+        val isDeletingActive = remember(showDeleteConfirm, config.activeWallpaperId, item.id) {
+            showDeleteConfirm &&
+                config.activeWallpaperId == item.id &&
+                repository.isSystemAetherWallpaperActive()
+        }
         ConfirmDestructiveDialog(
             visible = showDeleteConfirm,
             title = "Delete wallpaper?",
-            message = "This will permanently remove the wallpaper from Aether.",
+            message = if (isDeletingActive) {
+                "This wallpaper is currently active on your home screen. Deleting it will clear the active wallpaper."
+            } else {
+                "This will permanently remove the wallpaper from Aether."
+            },
             confirmLabel = "Delete",
             onCancel = { showDeleteConfirm = false },
             onConfirm = {

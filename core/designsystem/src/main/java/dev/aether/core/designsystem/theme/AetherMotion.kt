@@ -26,6 +26,7 @@ import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.unit.IntOffset
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
@@ -136,6 +137,8 @@ fun Modifier.tactileClick(
     pressedScale: Float = 0.97f,
     indication: Indication? = null,
     useDefaultIndication: Boolean = true,
+    role: Role? = null,
+    onClickLabel: String? = null,
     onClick: () -> Unit
 ): Modifier = composed {
     val reducedMotion = rememberReducedMotion()
@@ -156,6 +159,8 @@ fun Modifier.tactileClick(
             interactionSource = interactionSource,
             indication = resolvedIndication,
             enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = role,
             onClick = onClick
         )
 }
@@ -166,6 +171,8 @@ fun Modifier.tactileCombinedClick(
     pressedScale: Float = 0.97f,
     indication: Indication? = null,
     useDefaultIndication: Boolean = true,
+    role: Role? = null,
+    onClickLabel: String? = null,
     onLongClick: (() -> Unit)? = null,
     onClick: () -> Unit
 ): Modifier = composed {
@@ -188,6 +195,8 @@ fun Modifier.tactileCombinedClick(
             interactionSource = interactionSource,
             indication = resolvedIndication,
             enabled = enabled,
+            onClickLabel = onClickLabel,
+            role = role,
             onLongClick = onLongClick?.let { handler ->
                 {
                     haptic.performHapticFeedback(HapticFeedbackType.LongPress)

@@ -338,7 +338,7 @@ fun ThemeDetailSheet(
                 if (hasBundledLiveWallpapers && onRestoreLiveWallpapers != null) {
                     AetherDivider(startIndent = true)
                     AetherActionRow(
-                        label = "Restore live wallpapers",
+                        label = "Restore bundled wallpapers",
                         labelColor = AetherColors.Accent,
                         trailingText = "Missing only",
                         enabled = !isBusy,

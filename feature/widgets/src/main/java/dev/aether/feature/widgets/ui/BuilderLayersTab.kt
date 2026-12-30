@@ -185,10 +185,9 @@ internal fun BuilderLayersTab(
                         ) {
                             BasicText(
                                 text = "Parent",
-                                style = AetherTypography.Caption.copy(
+                                style = AetherTypography.MicroLabel.copy(
                                     color = AetherColors.Accent,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             )
                         }
@@ -207,19 +206,17 @@ internal fun BuilderLayersTab(
                         ) {
                             BasicText(
                                 text = "Widget",
-                                style = AetherTypography.Caption.copy(
+                                style = AetherTypography.MicroLabel.copy(
                                     color = if (isEditingChild) AetherColors.LabelPrimary else AetherColors.Accent,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             )
                         }
                     } else if (!isMultiSelectMode) {
                         BasicText(
                             text = "Tap a layer below",
-                            style = AetherTypography.Caption.copy(
-                                color = AetherColors.LabelTertiary,
-                                fontSize = 10.5.sp
+                            style = AetherTypography.MicroLabel.copy(
+                                color = AetherColors.LabelTertiary
                             )
                         )
                     }
@@ -401,10 +398,9 @@ internal fun BuilderLayersTab(
                                 text = if (allSelected) "Clear" else "Select All",
                                 maxLines = 1,
                                 softWrap = false,
-                                style = AetherTypography.Caption.copy(
+                                style = AetherTypography.MicroLabel.copy(
                                     color = AetherColors.LabelPrimary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             )
                         }
@@ -432,10 +428,9 @@ internal fun BuilderLayersTab(
                                 text = if (isMultiSelectMode) "Done" else "Select",
                                 maxLines = 1,
                                 softWrap = false,
-                                style = AetherTypography.Caption.copy(
+                                style = AetherTypography.MicroLabel.copy(
                                     color = if (isMultiSelectMode) AetherColors.Accent else AetherColors.LabelSecondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 11.sp
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             )
                         }
@@ -488,10 +483,9 @@ internal fun BuilderLayersTab(
                             ) {
                                 BasicText(
                                     text = label,
-                                    style = AetherTypography.Caption.copy(
+                                    style = AetherTypography.MicroLabel.copy(
                                         color = AetherColors.LabelPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 )
                             }
@@ -517,10 +511,9 @@ internal fun BuilderLayersTab(
                             ) {
                                 BasicText(
                                     text = label,
-                                    style = AetherTypography.Caption.copy(
+                                    style = AetherTypography.MicroLabel.copy(
                                         color = AetherColors.LabelPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 11.sp
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 )
                             }
@@ -854,8 +847,7 @@ private fun LayerCompactPill(
         BasicText(
             text = label,
             style = AetherTypography.TabLabel.copy(
-                color = if (tint == AetherColors.Red) AetherColors.Red else AetherColors.LabelSecondary,
-                fontSize = 10.sp
+                color = if (tint == AetherColors.Red) AetherColors.Red else AetherColors.LabelSecondary
             ),
             maxLines = 1,
             softWrap = false,
@@ -892,8 +884,7 @@ private fun LayerActionPill(
         BasicText(
             text = label,
             style = AetherTypography.TabLabel.copy(
-                color = if (tint == AetherColors.Red) AetherColors.Red else AetherColors.LabelSecondary,
-                fontSize = 10.sp
+                color = if (tint == AetherColors.Red) AetherColors.Red else AetherColors.LabelSecondary
             ),
             maxLines = 1,
             softWrap = false,
@@ -999,9 +990,8 @@ private fun LayerStackRow(
             ) {
                 BasicText(
                     text = title,
-                    style = AetherTypography.BodyMedium.copy(
-                        color = if (isSelected) AetherColors.LabelPrimary else AetherColors.LabelPrimary.copy(alpha = 0.92f),
-                        fontSize = 14.sp
+                    style = AetherTypography.TitleCompact.copy(
+                        color = if (isSelected) AetherColors.LabelPrimary else AetherColors.LabelPrimary.copy(alpha = 0.92f)
                     ),
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
@@ -1027,9 +1017,8 @@ private fun LayerStackRow(
                     ) {
                         BasicText(
                             text = if (isConditionVisible) "Cond" else "Cond·Off",
-                            style = AetherTypography.Caption.copy(
+                            style = AetherTypography.MicroLabel.copy(
                                 color = if (isConditionVisible) AetherColors.Accent else AetherColors.LabelSecondary,
-                                fontSize = 9.sp,
                                 fontWeight = FontWeight.SemiBold
                             ),
                             maxLines = 1,
@@ -1040,9 +1029,8 @@ private fun LayerStackRow(
             }
             BasicText(
                 text = subtitle,
-                style = AetherTypography.Caption.copy(
-                    color = AetherColors.LabelTertiary,
-                    fontSize = 11.5.sp
+                style = AetherTypography.LabelEmphasis.copy(
+                    color = AetherColors.LabelTertiary
                 ),
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis
@@ -1062,9 +1050,8 @@ private fun LayerStackRow(
             }
             BasicText(
                 text = dimensions,
-                style = AetherTypography.Mono.copy(
-                    color = if (isSelected) AetherColors.Accent else AetherColors.LabelTertiary,
-                    fontSize = 10.5.sp
+                style = AetherTypography.MonoSmall.copy(
+                    color = if (isSelected) AetherColors.Accent else AetherColors.LabelTertiary
                 ),
                 maxLines = 1,
                 softWrap = false

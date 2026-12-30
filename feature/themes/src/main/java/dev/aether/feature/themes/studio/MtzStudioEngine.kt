@@ -188,7 +188,7 @@ object MtzStudioEngine {
         "fonts" to "Fonts",
         "boots" to "Boot Animation",
         "aether_widgets" to "Aether Widgets",
-        "aether_wallpapers" to "Aether Live Wallpapers",
+        "aether_wallpapers" to "Aether Wallpapers",
         "clock_2x4" to "Clock Widget 2×4",
         "clock_1x2" to "Clock Widget 1×2",
         "clock_2x2" to "Clock Widget 2×2"
@@ -348,11 +348,11 @@ object MtzStudioEngine {
                 val isZip = key in nestedZipKeys
                 val totalBytes = list.sumOf { it.size.coerceAtLeast(0L) }
                 val isAetherWidgets = key.equals("aether_widgets", ignoreCase = true)
-                val isAetherLiveWallpapers = key.equals("aether_wallpapers", ignoreCase = true)
+                val isAetherWallpapers = key.equals("aether_wallpapers", ignoreCase = true)
                 val widgetCount = if (isAetherWidgets) countBundledTopLevelItems(list, "aether_widgets/") else 0
-                val liveCount = if (isAetherLiveWallpapers) countBundledTopLevelItems(list, "aether_wallpapers/") else 0
+                val wallpaperCount = if (isAetherWallpapers) countBundledWallpapers(list) else 0
                 val widgetLabel = if (widgetCount == 1) "1 widget" else "$widgetCount widgets"
-                val liveLabel = if (liveCount == 1) "1 live wallpaper" else "$liveCount live wallpapers"
+                val wallpaperLabel = if (wallpaperCount == 1) "1 wallpaper" else "$wallpaperCount wallpapers"
                 MtzModuleItem(
                     key = key,
                     displayName = displayNameForModule(key),
@@ -360,15 +360,15 @@ object MtzStudioEngine {
                     isFolderPrefix = !isSingleFile,
                     sizeBytes = totalBytes,
                     included = true,
-                    badgeLabel = if (isAetherWidgets || isAetherLiveWallpapers) "AETHER" else null,
+                    badgeLabel = if (isAetherWidgets || isAetherWallpapers) "AETHER" else null,
                     subtitleOverride = when {
                         isAetherWidgets -> {
                             val sizePart = formatBytes(totalBytes)
                             if (widgetCount > 0) "$widgetLabel · $sizePart · Aether only" else "$sizePart · Aether only"
                         }
-                        isAetherLiveWallpapers -> {
+                        isAetherWallpapers -> {
                             val sizePart = formatBytes(totalBytes)
-                            if (liveCount > 0) "$liveLabel · $sizePart · Aether only" else "$sizePart · Aether only"
+                            if (wallpaperCount > 0) "$wallpaperLabel · $sizePart · Aether only" else "$sizePart · Aether only"
                         }
                         else -> null
                     }
@@ -546,12 +546,12 @@ object MtzStudioEngine {
             buckets.map { (key, list) ->
                 val isSingleFile = list.size == 1 && !normalizeSafePath(list[0].name).orEmpty().contains('/')
                 val isAetherWidgets = key.equals("aether_widgets", ignoreCase = true)
-                val isAetherLiveWallpapers = key.equals("aether_wallpapers", ignoreCase = true)
+                val isAetherWallpapers = key.equals("aether_wallpapers", ignoreCase = true)
                 val totalBytes = list.sumOf { it.size.coerceAtLeast(0L) }
                 val widgetCount = if (isAetherWidgets) countBundledTopLevelItems(list, "aether_widgets/") else 0
-                val liveCount = if (isAetherLiveWallpapers) countBundledTopLevelItems(list, "aether_wallpapers/") else 0
+                val wallpaperCount = if (isAetherWallpapers) countBundledWallpapers(list) else 0
                 val widgetLabel = if (widgetCount == 1) "1 widget" else "$widgetCount widgets"
-                val liveLabel = if (liveCount == 1) "1 live wallpaper" else "$liveCount live wallpapers"
+                val wallpaperLabel = if (wallpaperCount == 1) "1 wallpaper" else "$wallpaperCount wallpapers"
                 MtzModuleItem(
                     key = key,
                     displayName = displayNameForModule(key),
@@ -561,16 +561,16 @@ object MtzStudioEngine {
                     included = true,
                     externalSourceMtzPath = file.absolutePath,
                     externalSourceTitle = theme.title,
-                    badgeLabel = if (isAetherWidgets || isAetherLiveWallpapers) "AETHER" else null,
+                    badgeLabel = if (isAetherWidgets || isAetherWallpapers) "AETHER" else null,
                     subtitleOverride = when {
                         isAetherWidgets -> {
                             val sizePart = formatBytes(totalBytes)
                             val countPart = if (widgetCount > 0) "$widgetLabel · " else ""
                             "${countPart}${sizePart} · from ${theme.title} · Aether only"
                         }
-                        isAetherLiveWallpapers -> {
+                        isAetherWallpapers -> {
                             val sizePart = formatBytes(totalBytes)
-                            val countPart = if (liveCount > 0) "$liveLabel · " else ""
+                            val countPart = if (wallpaperCount > 0) "$wallpaperLabel · " else ""
                             "${countPart}${sizePart} · from ${theme.title} · Aether only"
                         }
                         else -> null
@@ -943,7 +943,7 @@ object MtzStudioEngine {
                     val srcMtz = liveWallpapersMod.externalSourceMtzPath?.let { File(it) }
                         ?: workspace.sourceTheme?.let { File(it.filePath) }
                     if (srcMtz != null && srcMtz.isFile) {
-                        onProgress("Copying Aether Live Wallpapers…")
+                        onProgress("Copying Aether Wallpapers…")
                         copyBundledPrefixFromMtz(srcMtz, "aether_wallpapers/", zos, tempStreamFile, writtenNames)
                     }
                 }
@@ -1373,6 +1373,25 @@ object MtzStudioEngine {
                 writtenNames.add(norm)
             }
         }
+    }
+
+    private fun countBundledWallpapers(entries: List<ZipEntry>): Int {
+        val allowed = setOf("mp4", "webm", "mov", "mkv", "png", "jpg", "jpeg", "webp")
+        val junk = setOf(".ds_store", "__macosx", "thumbs.db", "desktop.ini")
+        var count = 0
+        for (entry in entries) {
+            if (entry.isDirectory) continue
+            val norm = normalizeSafePath(entry.name) ?: continue
+            val lower = norm.lowercase(Locale.US)
+            if (!lower.startsWith("aether_wallpapers/")) continue
+            val rel = lower.substring("aether_wallpapers/".length).trimStart('/')
+            if (rel.isEmpty()) continue
+            val parts = rel.split('/').filter { it.isNotEmpty() }
+            if (parts.any { it.startsWith("._") || it in junk }) continue
+            val ext = rel.substringAfterLast('.', "")
+            if (ext in allowed) count++
+        }
+        return count
     }
 
     private fun countBundledTopLevelItems(entries: List<ZipEntry>, prefix: String): Int {

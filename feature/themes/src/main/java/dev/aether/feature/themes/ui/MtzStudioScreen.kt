@@ -2044,7 +2044,6 @@ private fun MtzIconsTab(
                                 maxLines = 1,
                                 style = AetherTypography.TabLabel.copy(
                                     color = if (active) AetherColors.SurfaceLowest else AetherColors.LabelPrimary,
-                                    fontSize = 11.sp,
                                     fontWeight = if (active) FontWeight.Bold else FontWeight.Medium,
                                     fontFeatureSettings = "tnum"
                                 )
@@ -2073,7 +2072,6 @@ private fun MtzIconsTab(
                         text = "Motion",
                         style = AetherTypography.TabLabel.copy(
                             color = AetherColors.LabelPrimary,
-                            fontSize = 11.sp,
                             fontWeight = FontWeight.Bold
                         )
                     )
@@ -2308,8 +2306,7 @@ private fun MtzIconsTab(
                                                 singleLine = true,
                                                 cursorBrush = SolidColor(AetherColors.Accent),
                                                 textStyle = AetherTypography.Mono.copy(
-                                                    color = AetherColors.LabelPrimary,
-                                                    fontSize = 12.sp
+                                                    color = AetherColors.LabelPrimary
                                                 ),
                                                 modifier = Modifier.weight(1f)
                                             )
@@ -2558,7 +2555,6 @@ private fun MtzIconGridTile(
                         text = "ANIM",
                         style = AetherTypography.TabLabel.copy(
                             color = AetherColors.OnAccent,
-                            fontSize = 8.sp,
                             fontWeight = FontWeight.Bold
                         )
                     )
@@ -2595,9 +2591,8 @@ private fun MtzIconGridTile(
             text = shortName,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            style = AetherTypography.TabLabel.copy(
+            style = AetherTypography.LabelEmphasis.copy(
                 color = AetherColors.LabelPrimary,
-                fontSize = 12.sp,
                 textAlign = TextAlign.Center
             )
         )
@@ -2608,7 +2603,6 @@ private fun MtzIconGridTile(
                 overflow = TextOverflow.Ellipsis,
                 style = AetherTypography.TabLabel.copy(
                     color = AetherColors.LabelTertiary,
-                    fontSize = 11.sp,
                     fontWeight = FontWeight.Normal,
                     textAlign = TextAlign.Center
                 )
@@ -3315,8 +3309,7 @@ private fun MtzModulesTab(
                                     BasicText(
                                         text = mod.badgeLabel ?: if (mod.isNestedZip) "ZIP" else "DIR",
                                         style = AetherTypography.TabLabel.copy(
-                                            color = if (mod.badgeLabel != null) AetherColors.Accent else AetherColors.LabelSecondary,
-                                            fontSize = 9.5.sp
+                                            color = if (mod.badgeLabel != null) AetherColors.Accent else AetherColors.LabelSecondary
                                         )
                                     )
                                 }

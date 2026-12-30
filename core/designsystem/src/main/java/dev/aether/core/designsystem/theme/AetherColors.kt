@@ -122,8 +122,12 @@ data class AetherColorPalette(
     val SliderDotSubtle: Color,
     val HandleShadow: Color,
     val LightPreviewBackdrop: Color,
+    val LightWidgetStageBackdrop: Color,
+    val DarkPreviewBackdrop: Color,
     val LightPreviewBorder: Color,
-    val DarkSwatchRim: Color
+    val DarkSwatchRim: Color,
+    val CanvasContrastLight: Color,
+    val CanvasContrastDark: Color
 )
 
 fun aetherPaletteFrom(scheme: ColorScheme, isDark: Boolean): AetherColorPalette {
@@ -169,8 +173,12 @@ fun aetherPaletteFrom(scheme: ColorScheme, isDark: Boolean): AetherColorPalette 
         SliderDotSubtle = scheme.onSurfaceVariant.copy(alpha = 0.32f),
         HandleShadow = Color.Black.copy(alpha = if (isDark) 0.45f else 0.18f),
         LightPreviewBackdrop = Color(0xFFE8E7E3),
+        LightWidgetStageBackdrop = Color(0xFFECECF0),
+        DarkPreviewBackdrop = Color(0xFF1C1C22),
         LightPreviewBorder = Color(0x24000000),
-        DarkSwatchRim = if (isDark) Color(0x55FFFFFF) else Color(0x33000000)
+        DarkSwatchRim = if (isDark) Color(0x55FFFFFF) else Color(0x33000000),
+        CanvasContrastLight = Color(0xFFF4F3EF),
+        CanvasContrastDark = Color(0xFF1B1B1F)
     )
 }
 
@@ -261,8 +269,16 @@ object AetherColors {
         @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.HandleShadow
     val LightPreviewBackdrop: Color
         @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.LightPreviewBackdrop
+    val LightWidgetStageBackdrop: Color
+        @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.LightWidgetStageBackdrop
+    val DarkPreviewBackdrop: Color
+        @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.DarkPreviewBackdrop
     val LightPreviewBorder: Color
         @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.LightPreviewBorder
     val DarkSwatchRim: Color
         @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.DarkSwatchRim
+    val CanvasContrastLight: Color
+        @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.CanvasContrastLight
+    val CanvasContrastDark: Color
+        @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.CanvasContrastDark
 }

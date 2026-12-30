@@ -1,0 +1,10 @@
+{
+  "stack": "compose",
+  "includeDirs": ["app/src/main", "core", "feature"],
+  "excludeDirs": [".patch_backups", "build", ".gradle", "generated", "src/test", "src/androidTest"],
+  "tokenFilePattern": "(?:tokens?|theme|colors?|typography|palette)\\.(?:kt)$",
+  "sheetComponents": ["AetherModalSheet", "AlertDialog", "ModalBottomSheet"],
+  "globalFeedbackSymbols": ["AetherBannerState", "AetherStatusBanner"],
+  "forbiddenPatterns": [],
+  "disabledRules": []
+}

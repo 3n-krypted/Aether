@@ -283,9 +283,8 @@ fun ReplayAnimPill(
         )
         BasicText(
             text = label,
-            style = AetherTypography.TabLabel.copy(
-                color = AetherColors.LabelPrimary,
-                fontSize = 12.sp
+            style = AetherTypography.LabelEmphasis.copy(
+                color = AetherColors.LabelPrimary
             )
         )
     }

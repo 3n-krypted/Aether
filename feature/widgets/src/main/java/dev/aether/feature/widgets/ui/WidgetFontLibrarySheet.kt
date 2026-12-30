@@ -260,8 +260,7 @@ internal fun WidgetFontLibrarySheet(
                             maxLines = 1,
                             style = AetherTypography.Caption.copy(
                                 color = if (selected) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold,
-                                fontSize = 12.5.sp
+                                fontWeight = if (selected) FontWeight.Bold else FontWeight.SemiBold
                             )
                         )
                     }
@@ -379,9 +378,8 @@ internal fun WidgetFontLibrarySheet(
                                 },
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
-                                style = AetherTypography.BodyMedium.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontSize = 13.sp
+                                style = AetherTypography.BodyCompact.copy(
+                                    color = AetherColors.LabelPrimary
                                 )
                             )
                             BasicText(
@@ -390,9 +388,8 @@ internal fun WidgetFontLibrarySheet(
                                 } else {
                                     "Weight ${GoogleFontFetcher.weightLabel(selectedWeight)} $selectedWeight · TTF/OTF"
                                 },
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.LabelSecondary,
-                                    fontSize = 11.5.sp
+                                style = AetherTypography.LabelEmphasis.copy(
+                                    color = AetherColors.LabelSecondary
                                 )
                             )
                         }
@@ -557,10 +554,9 @@ internal fun WidgetFontLibrarySheet(
                         ) {
                             BasicText(
                                 text = mode.label,
-                                style = AetherTypography.Caption.copy(
+                                style = AetherTypography.LabelEmphasis.copy(
                                     color = if (active) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                                    fontSize = 12.sp
+                                    fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold
                                 )
                             )
                         }
@@ -700,9 +696,8 @@ private fun FontSearchBar(
                     text = placeholder,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = AetherTypography.Body.copy(
-                        color = AetherColors.LabelTertiary,
-                        fontSize = 14.sp
+                    style = AetherTypography.TitleCompact.copy(
+                        color = AetherColors.LabelTertiary
                     )
                 )
             }
@@ -710,9 +705,8 @@ private fun FontSearchBar(
                 value = query,
                 onValueChange = onQueryChange,
                 singleLine = true,
-                textStyle = AetherTypography.Body.copy(
-                    color = AetherColors.LabelPrimary,
-                    fontSize = 14.sp
+                textStyle = AetherTypography.TitleCompact.copy(
+                    color = AetherColors.LabelPrimary
                 ),
                 cursorBrush = SolidColor(AetherColors.Accent),
                 modifier = Modifier.fillMaxWidth()
@@ -765,7 +759,7 @@ private fun FilterChipPill(
             style = AetherTypography.Caption.copy(
                 color = if (active) AetherColors.OnAccent else AetherColors.LabelSecondary,
                 fontWeight = if (active) FontWeight.Bold else FontWeight.SemiBold,
-                fontSize = if (compact) 11.sp else 12.sp
+                fontSize = if (compact) AetherTypography.TabLabel.fontSize else AetherTypography.LabelEmphasis.fontSize
             )
         )
     }
@@ -820,7 +814,6 @@ private fun GoogleFontRow(
                 text = "Aa",
                 style = AetherTypography.BodyMedium.copy(
                     color = AetherColors.LabelPrimary,
-                    fontSize = 15.sp,
                     fontFamily = previewFamily ?: AetherTypography.BodyMedium.fontFamily,
                     fontWeight = if (previewFamily != null) FontWeight.Normal else FontWeight.SemiBold
                 )
@@ -837,7 +830,6 @@ private fun GoogleFontRow(
                 overflow = TextOverflow.Ellipsis,
                 style = AetherTypography.BodyMedium.copy(
                     color = AetherColors.LabelPrimary,
-                    fontSize = 15.sp,
                     fontFamily = previewFamily ?: AetherTypography.BodyMedium.fontFamily,
                     fontWeight = if (previewFamily != null) FontWeight.Normal else FontWeight.Medium
                 )
@@ -853,18 +845,16 @@ private fun GoogleFontRow(
                         "${entry.category.label} · $weightSummary"
                     },
                     maxLines = 1,
-                    style = AetherTypography.Caption.copy(
-                        color = if (isDownloading) AetherColors.Accent else AetherColors.LabelSecondary,
-                        fontSize = 11.5.sp
+                    style = AetherTypography.LabelEmphasis.copy(
+                        color = if (isDownloading) AetherColors.Accent else AetherColors.LabelSecondary
                     )
                 )
                 if (previewFamily != null && !isDownloading) {
                     BasicText(
                         text = "· 12:47",
                         maxLines = 1,
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.LabelEmphasis.copy(
                             color = AetherColors.LabelPrimary.copy(alpha = 0.72f),
-                            fontSize = 12.sp,
                             fontFamily = previewFamily
                         )
                     )
@@ -884,7 +874,6 @@ private fun GoogleFontRow(
                     text = "Saved",
                     style = AetherTypography.TabLabel.copy(
                         color = AetherColors.Accent,
-                        fontSize = 10.sp,
                         fontWeight = FontWeight.Bold
                     )
                 )
@@ -955,7 +944,6 @@ private fun LocalFontFileRow(
                     text = "Aa",
                     style = AetherTypography.BodyMedium.copy(
                         color = AetherColors.LabelPrimary,
-                        fontSize = 15.sp,
                         fontFamily = previewFamily,
                         fontWeight = FontWeight.Normal
                     )
@@ -965,7 +953,6 @@ private fun LocalFontFileRow(
                     text = item.extension.uppercase(Locale.US).take(3),
                     style = AetherTypography.TabLabel.copy(
                         color = AetherColors.Accent,
-                        fontSize = 9.5.sp,
                         fontWeight = FontWeight.Bold
                     )
                 )
@@ -981,7 +968,7 @@ private fun LocalFontFileRow(
                 overflow = TextOverflow.Ellipsis,
                 style = AetherTypography.BodyMedium.copy(
                     color = AetherColors.LabelPrimary,
-                    fontSize = if (previewFamily != null) 14.5.sp else 13.5.sp,
+                    fontSize = if (previewFamily != null) AetherTypography.BodyMedium.fontSize else AetherTypography.BodyCompact.fontSize,
                     fontFamily = previewFamily ?: AetherTypography.BodyMedium.fontFamily,
                     fontWeight = if (previewFamily != null) FontWeight.Normal else FontWeight.Medium
                 )
@@ -990,9 +977,8 @@ private fun LocalFontFileRow(
                 text = subtitle,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.Caption.copy(
-                    color = if (isStaging) AetherColors.Accent else AetherColors.LabelSecondary,
-                    fontSize = 11.5.sp
+                style = AetherTypography.LabelEmphasis.copy(
+                    color = if (isStaging) AetherColors.Accent else AetherColors.LabelSecondary
                 )
             )
         }

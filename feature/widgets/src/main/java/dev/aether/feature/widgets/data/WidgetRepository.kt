@@ -600,6 +600,22 @@ class WidgetRepository(
         }
     }
 
+    /**
+     * Backfills `sourceThemeId` for legacy bundled widgets whose `groupName` matches a unique
+     * installed theme title. Duplicate theme titles are skipped to avoid wrong delete links.
+     */
+    suspend fun backfillThemeLinks(
+        themes: List<Pair<String, String>>
+    ): Int = withContext(Dispatchers.IO) {
+        var linkedCount = 0
+        updateBundles { list ->
+            val (next, count) = applyThemeLinkBackfill(list, themes)
+            linkedCount = count
+            next
+        }
+        linkedCount
+    }
+
     suspend fun exportWidgetGroupPackToDownloads(groupName: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val cleanGroup = groupName.trim()
@@ -875,7 +891,8 @@ class WidgetRepository(
      */
     suspend fun importBundledWidgetsFromMtz(
         mtzFile: File,
-        groupName: String? = null
+        groupName: String? = null,
+        sourceThemeId: String? = null
     ): Result<BundledWidgetsImportResult> =
         withContext(Dispatchers.IO) {
             if (!mtzFile.isFile) {
@@ -962,8 +979,16 @@ class WidgetRepository(
                 )
 
                 val normalizedGroup = groupName?.trim()?.takeIf { it.isNotEmpty() }
-                val finalItems = if (normalizedGroup != null) {
-                    accumulator.items.map { it.copy(record = it.record.copy(groupName = normalizedGroup)) }
+                val normalizedSourceId = sourceThemeId?.trim()?.takeIf { it.isNotEmpty() }
+                val finalItems = if (normalizedGroup != null || normalizedSourceId != null) {
+                    accumulator.items.map {
+                        it.copy(
+                            record = it.record.copy(
+                                groupName = normalizedGroup ?: it.record.groupName,
+                                sourceThemeId = normalizedSourceId ?: it.record.sourceThemeId
+                            )
+                        )
+                    }
                 } else {
                     accumulator.items
                 }
@@ -2302,6 +2327,38 @@ class WidgetRepository(
     companion object {
         private val previewScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
         private const val MTZ_AETHER_WIDGETS_PREFIX = "aether_widgets/"
+
+        internal fun applyThemeLinkBackfill(
+            bundles: List<WidgetBundleRecord>,
+            themes: List<Pair<String, String>>
+        ): Pair<List<WidgetBundleRecord>, Int> {
+            if (bundles.isEmpty() || themes.isEmpty()) return bundles to 0
+            val titleCounts = mutableMapOf<String, Int>()
+            val uniqueThemeIdByTitle = mutableMapOf<String, String>()
+            for ((themeId, title) in themes) {
+                val clean = title.trim()
+                if (clean.isEmpty()) continue
+                val key = clean.lowercase(Locale.US)
+                val nextCount = (titleCounts[key] ?: 0) + 1
+                titleCounts[key] = nextCount
+                if (nextCount == 1) {
+                    uniqueThemeIdByTitle[key] = themeId
+                } else {
+                    uniqueThemeIdByTitle.remove(key)
+                }
+            }
+            if (uniqueThemeIdByTitle.isEmpty()) return bundles to 0
+
+            var linkedCount = 0
+            val updated = bundles.map { record ->
+                if (!record.sourceThemeId.isNullOrBlank()) return@map record
+                val groupKey = record.groupName?.trim()?.lowercase(Locale.US) ?: return@map record
+                val matchedThemeId = uniqueThemeIdByTitle[groupKey] ?: return@map record
+                linkedCount++
+                record.copy(sourceThemeId = matchedThemeId)
+            }
+            return updated to linkedCount
+        }
         private const val MAX_IMPORT_BYTES = 100 * 1024 * 1024
         private const val MAX_CANDIDATE_JSON_BYTES = 2L * 1024L * 1024L
         private const val MAX_PACK_NESTING_DEPTH = 3

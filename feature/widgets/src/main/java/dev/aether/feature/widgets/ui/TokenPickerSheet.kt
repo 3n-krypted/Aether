@@ -295,9 +295,8 @@ internal fun TokenPickerSheet(
                     if (query.isEmpty()) {
                         BasicText(
                             text = "Search tokens (time, battery, wifi, model…)",
-                            style = AetherTypography.Body.copy(
-                                color = AetherColors.LabelTertiary,
-                                fontSize = 13.5.sp
+                            style = AetherTypography.BodyCompact.copy(
+                                color = AetherColors.LabelTertiary
                             ),
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis
@@ -307,9 +306,8 @@ internal fun TokenPickerSheet(
                         value = query,
                         onValueChange = { query = it },
                         singleLine = true,
-                        textStyle = AetherTypography.Body.copy(
-                            color = AetherColors.LabelPrimary,
-                            fontSize = 13.5.sp
+                        textStyle = AetherTypography.BodyCompact.copy(
+                            color = AetherColors.LabelPrimary
                         ),
                         cursorBrush = SolidColor(AetherColors.Accent),
                         modifier = Modifier.fillMaxWidth()
@@ -345,10 +343,9 @@ internal fun TokenPickerSheet(
                 ) {
                     BasicText(
                         text = if (weatherCity.isNotBlank()) "Weather · $weatherCity" else "Set Weather City",
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.MicroLabel.copy(
                             color = if (showCityEditor) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
+                            fontWeight = FontWeight.SemiBold
                         ),
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis
@@ -368,10 +365,9 @@ internal fun TokenPickerSheet(
                     ) {
                         BasicText(
                             text = "Grant Calendar",
-                            style = AetherTypography.Caption.copy(
+                            style = AetherTypography.MicroLabel.copy(
                                 color = AetherColors.Accent,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.sp
+                                fontWeight = FontWeight.SemiBold
                             ),
                             maxLines = 1
                         )
@@ -389,9 +385,8 @@ internal fun TokenPickerSheet(
                         value = cityDraft,
                         onValueChange = { cityDraft = it },
                         singleLine = true,
-                        textStyle = AetherTypography.Body.copy(
-                            color = AetherColors.LabelPrimary,
-                            fontSize = 13.sp
+                        textStyle = AetherTypography.BodyCompact.copy(
+                            color = AetherColors.LabelPrimary
                         ),
                         cursorBrush = SolidColor(AetherColors.Accent),
                         decorationBox = { inner ->
@@ -406,9 +401,8 @@ internal fun TokenPickerSheet(
                                 if (cityDraft.isEmpty()) {
                                     BasicText(
                                         text = "e.g. Manila, Tokyo, London",
-                                        style = AetherTypography.Body.copy(
-                                            color = AetherColors.LabelTertiary,
-                                            fontSize = 12.5.sp
+                                        style = AetherTypography.BodyCompact.copy(
+                                            color = AetherColors.LabelTertiary
                                         )
                                     )
                                 }
@@ -431,10 +425,9 @@ internal fun TokenPickerSheet(
                     ) {
                         BasicText(
                             text = if (cityDraft.isNotBlank()) "Save" else "Refresh",
-                            style = AetherTypography.Caption.copy(
+                            style = AetherTypography.LabelEmphasis.copy(
                                 color = AetherColors.OnAccent,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.5.sp
+                                fontWeight = FontWeight.SemiBold
                             )
                         )
                     }
@@ -491,9 +484,8 @@ internal fun TokenPickerSheet(
                         }
                         BasicText(
                             text = "${section.items.size}",
-                            style = AetherTypography.Caption.copy(
-                                color = AetherColors.LabelSecondary,
-                                fontSize = 11.5.sp
+                            style = AetherTypography.LabelEmphasis.copy(
+                                color = AetherColors.LabelSecondary
                             )
                         )
                     }
@@ -542,21 +534,17 @@ private fun TokenChip(
             text = item.label,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            style = AetherTypography.Caption.copy(
+            style = AetherTypography.LabelEmphasis.copy(
                 color = AetherColors.LabelPrimary,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp,
-                lineHeight = 15.sp
+                fontWeight = FontWeight.SemiBold
             )
         )
         BasicText(
             text = item.token,
             maxLines = 1,
             overflow = TextOverflow.Ellipsis,
-            style = AetherTypography.Mono.copy(
-                color = AetherColors.LabelSecondary,
-                fontSize = 11.sp,
-                lineHeight = 14.sp
+            style = AetherTypography.MonoSmall.copy(
+                color = AetherColors.LabelSecondary
             )
         )
     }

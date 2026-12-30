@@ -43,7 +43,9 @@ data class WallpaperItem(
     val filePath: String,
     val type: WallpaperType,
     val badge: String,
-    val addedAtEpochMs: Long
+    val addedAtEpochMs: Long,
+    val groupName: String? = null,
+    val sourceThemeId: String? = null
 )
 
 @Serializable
@@ -54,7 +56,8 @@ data class WallpaperConfig(
     val muted: Boolean = true,
     val autoPause: Boolean = true,
     val manuallyPaused: Boolean = false,
-    val adjustmentsByWallpaperId: Map<String, WallpaperAdjustments> = emptyMap()
+    val adjustmentsByWallpaperId: Map<String, WallpaperAdjustments> = emptyMap(),
+    val expandedGroups: Map<String, Boolean> = emptyMap()
 ) {
     fun adjustmentsFor(wallpaperId: String?): WallpaperAdjustments {
         if (wallpaperId.isNullOrBlank()) return WallpaperAdjustments()

@@ -236,7 +236,8 @@ data class WidgetBundleRecord(
     val canvasWidth: Float,
     val canvasHeight: Float,
     val addedAtEpochMs: Long,
-    val groupName: String? = null
+    val groupName: String? = null,
+    val sourceThemeId: String? = null
 )
 
 const val REMOVED_BUNDLE_ID = "__aether_removed__"

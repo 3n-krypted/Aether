@@ -51,6 +51,42 @@ class MtzInspectorTest {
     }
 
     @Test
+    fun inspectDetectsBundledStaticAndMixedWallpaperChipsWithDedupe() {
+        val staticOnly = createTempMtz(
+            entries = mapOf(
+                "icons/a.png" to byteArrayOf(1),
+                "wallpaper/default_wallpaper.jpg" to byteArrayOf(1),
+                "aether_wallpapers/pack/01.png" to byteArrayOf(1),
+                "aether_wallpapers/.DS_Store" to byteArrayOf(1)
+            )
+        )
+        val mixed = createTempMtz(
+            entries = mapOf(
+                "icons/a.png" to byteArrayOf(1),
+                "wallpaper/default_wallpaper.jpg" to byteArrayOf(1),
+                "aether_wallpapers/horizon.webp" to byteArrayOf(1),
+                "aether_wallpapers/loop.mp4" to byteArrayOf(1)
+            )
+        )
+        val liveOnly = createTempMtz(
+            entries = mapOf(
+                "icons/a.png" to byteArrayOf(1),
+                "aether_wallpapers/loop.mp4" to byteArrayOf(1),
+                "aether_wallpapers/readme.txt" to byteArrayOf(1)
+            )
+        )
+        try {
+            assertEquals(listOf("Icons", "Wallpapers"), MtzInspector.inspect(staticOnly, "Static.mtz").modules)
+            assertEquals(listOf("Icons", "Wallpapers", "Live"), MtzInspector.inspect(mixed, "Mixed.mtz").modules)
+            assertEquals(listOf("Icons", "Live"), MtzInspector.inspect(liveOnly, "Live.mtz").modules)
+        } finally {
+            staticOnly.delete()
+            mixed.delete()
+            liveOnly.delete()
+        }
+    }
+
+    @Test
     fun inspectStripsMtzExtensionAndUsesThemeForBlankFallback() {
         val tempFile = createTempMtz(entries = mapOf("icons/a.png" to byteArrayOf(1)))
         try {

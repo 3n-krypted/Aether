@@ -126,9 +126,8 @@ internal fun BuilderPositionTab(
             ) {
                 BasicText(
                     text = "$count layers selected",
-                    style = AetherTypography.BodyMedium.copy(
-                        color = AetherColors.LabelPrimary,
-                        fontSize = 13.5.sp
+                    style = AetherTypography.BodyCompact.copy(
+                        color = AetherColors.LabelPrimary
                     )
                 )
                 if (multiBounds != null) {
@@ -182,10 +181,9 @@ internal fun BuilderPositionTab(
                             ) {
                                 BasicText(
                                     text = label,
-                                    style = AetherTypography.Caption.copy(
+                                    style = AetherTypography.LabelEmphasis.copy(
                                         color = AetherColors.LabelPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 12.sp
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 )
                             }
@@ -213,10 +211,9 @@ internal fun BuilderPositionTab(
                             ) {
                                 BasicText(
                                     text = label,
-                                    style = AetherTypography.Caption.copy(
+                                    style = AetherTypography.LabelEmphasis.copy(
                                         color = AetherColors.LabelPrimary,
-                                        fontWeight = FontWeight.SemiBold,
-                                        fontSize = 12.sp
+                                        fontWeight = FontWeight.SemiBold
                                     )
                                 )
                             }
@@ -379,9 +376,8 @@ internal fun BuilderPositionTab(
 
             BasicText(
                 text = "Tip: Drag anywhere on the widget to move all · Tap a layer to edit it",
-                style = AetherTypography.Caption.copy(
-                    color = AetherColors.LabelTertiary,
-                    fontSize = 11.5.sp
+                style = AetherTypography.LabelEmphasis.copy(
+                    color = AetherColors.LabelTertiary
                 ),
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
@@ -495,9 +491,8 @@ internal fun BuilderPositionTab(
                         text = layer.name.ifBlank { "Group" },
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.BodyMedium.copy(
-                            color = AetherColors.LabelPrimary,
-                            fontSize = 14.sp
+                        style = AetherTypography.TitleCompact.copy(
+                            color = AetherColors.LabelPrimary
                         ),
                         modifier = Modifier.weight(1f).padding(end = 8.dp)
                     )
@@ -518,9 +513,8 @@ internal fun BuilderPositionTab(
                         BasicText(
                             text = modeLabel,
                             maxLines = 1,
-                            style = AetherTypography.Caption.copy(
+                            style = AetherTypography.MicroLabel.copy(
                                 color = if (isAutoStack) AetherColors.Accent else AetherColors.LabelSecondary,
-                                fontSize = 11.sp,
                                 fontWeight = FontWeight.SemiBold
                             )
                         )
@@ -561,8 +555,7 @@ internal fun BuilderPositionTab(
                         text = "Fit Bounds to Children",
                         style = AetherTypography.Caption.copy(
                             color = AetherColors.LabelPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.5.sp
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -1324,8 +1317,7 @@ private fun PosBatchActionButton(
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
             style = AetherTypography.TabLabel.copy(
-                color = if (tint == AetherColors.Red) AetherColors.Red else AetherColors.LabelSecondary,
-                fontSize = 10.5.sp
+                color = if (tint == AetherColors.Red) AetherColors.Red else AetherColors.LabelSecondary
             )
         )
     }
@@ -1370,7 +1362,6 @@ private fun BoundNumericSheet(
             keyboardActions = KeyboardActions(onDone = { if (valid) onApply() }),
             textStyle = AetherTypography.Mono.copy(
                 color = AetherColors.LabelPrimary,
-                fontSize = 18.sp,
                 textAlign = TextAlign.Center
             ),
             cursorBrush = SolidColor(AetherColors.Accent),
@@ -1425,9 +1416,8 @@ private fun AspectLockPill(
         )
         BasicText(
             text = "Lock Aspect",
-            style = AetherTypography.Caption.copy(
-                color = contentColor,
-                fontSize = 11.5.sp
+            style = AetherTypography.LabelEmphasis.copy(
+                color = contentColor
             ),
             maxLines = 1,
             softWrap = false
@@ -1496,9 +1486,8 @@ private fun StepperButton(
     ) {
         BasicText(
             text = label,
-            style = AetherTypography.Mono.copy(
-                color = AetherColors.LabelPrimary,
-                fontSize = 11.5.sp
+            style = AetherTypography.MonoSmall.copy(
+                color = AetherColors.LabelPrimary
             ),
             maxLines = 1,
             softWrap = false
@@ -1534,9 +1523,8 @@ private fun RotationChip(
     ) {
         BasicText(
             text = label,
-            style = AetherTypography.Mono.copy(
-                color = contentColor,
-                fontSize = 11.sp
+            style = AetherTypography.MonoSmall.copy(
+                color = contentColor
             ),
             maxLines = 1,
             softWrap = false

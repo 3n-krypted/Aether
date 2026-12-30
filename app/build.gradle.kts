@@ -45,8 +45,8 @@ android {
         applicationId = "dev.aether.app"
         minSdk = 29
         targetSdk = 36
-        versionCode = 37
-        versionName = "1.0.36"
+        versionCode = 38
+        versionName = "1.0.37"
     }
 
     signingConfigs {

@@ -33,8 +33,13 @@ object MtzInspector {
     private const val TARGET_PREVIEW_MAX_DIM = 640
     private val IMAGE_EXTENSIONS = setOf("jpg", "jpeg", "png", "webp")
 
+    private val VIDEO_EXTENSIONS = setOf("mp4", "webm", "mov", "mkv")
+    private val BUNDLED_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
+    private val JUNK_ENTRY_NAMES = setOf(".ds_store", "__macosx", "thumbs.db", "desktop.ini")
+
     private val MODULE_ORDER = listOf(
         "Icons",
+        "Wallpapers",
         "Wallpaper",
         "Lockscreen",
         "Live",
@@ -53,6 +58,9 @@ object MtzInspector {
     fun inspect(mtzFile: File, fallbackName: String): MtzInspectionResult {
         var descriptionXml: String? = null
         val detectedModules = linkedSetOf<String>()
+        var hasNativeWallpaper = false
+        var hasBundledVideo = false
+        var hasBundledImage = false
 
         ZipInputStream(BufferedInputStream(FileInputStream(mtzFile))).use { zis ->
             while (true) {
@@ -60,13 +68,40 @@ object MtzInspector {
                 val normalized = entry.name.trimStart('/').lowercase(Locale.US)
                 val topLevel = normalized.substringBefore('/')
 
-                if (normalized == "description.xml") {
-                    descriptionXml = readLimitedUtf8(zis, MAX_DESCRIPTION_BYTES)
-                } else {
-                    detectModuleChip(topLevel, normalized)?.let { detectedModules.add(it) }
+                when {
+                    normalized == "description.xml" -> {
+                        descriptionXml = readLimitedUtf8(zis, MAX_DESCRIPTION_BYTES)
+                    }
+                    topLevel == "wallpaper" && !entry.isDirectory -> {
+                        hasNativeWallpaper = true
+                    }
+                    topLevel == "aether_wallpapers" && !entry.isDirectory -> {
+                        val rel = normalized.substringAfter("aether_wallpapers/", "")
+                        val parts = rel.split('/').filter { it.isNotEmpty() }
+                        val isJunk = parts.any { it.startsWith("._") || it in JUNK_ENTRY_NAMES }
+                        if (!isJunk && parts.isNotEmpty()) {
+                            val ext = rel.substringAfterLast('.', "")
+                            when (ext) {
+                                in VIDEO_EXTENSIONS -> hasBundledVideo = true
+                                in BUNDLED_IMAGE_EXTENSIONS -> hasBundledImage = true
+                            }
+                        }
+                    }
+                    else -> {
+                        detectModuleChip(topLevel, normalized)?.let { detectedModules.add(it) }
+                    }
                 }
                 zis.closeEntry()
             }
+        }
+
+        if (hasBundledImage) {
+            detectedModules.add("Wallpapers")
+        } else if (hasNativeWallpaper) {
+            detectedModules.add("Wallpaper")
+        }
+        if (hasBundledVideo) {
+            detectedModules.add("Live")
         }
 
         val parsed = descriptionXml?.let { parseDescriptionXml(it) }
@@ -246,7 +281,6 @@ object MtzInspector {
         topLevel == "com.android.contacts" -> "Dialer"
         topLevel == "com.android.mms" -> "Messages"
         topLevel == "aether_widgets" -> "Widgets"
-        topLevel == "aether_wallpapers" -> "Live"
         else -> null
     }
 

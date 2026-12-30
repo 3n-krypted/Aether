@@ -47,6 +47,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.Layers
 import androidx.compose.material.icons.rounded.Settings
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Checkbox
 import androidx.compose.material3.ExperimentalMaterial3Api
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Scaffold
@@ -109,6 +110,13 @@ import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.io.File
 
+data class ThemeLinkedAssetsSummary(
+    val widgetCount: Int = 0,
+    val pinnedWidgetCount: Int = 0,
+    val wallpaperCount: Int = 0,
+    val hasActiveWallpaper: Boolean = false
+)
+
 @OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun ThemesScreen(
@@ -124,6 +132,8 @@ fun ThemesScreen(
     onThemeImported: suspend (ThemePackage) -> Pair<String, AetherBannerTone>? = { null },
     onRestoreThemeWidgets: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
     onRestoreThemeLiveWallpapers: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
+    linkedAssetsForThemes: (Set<String>) -> ThemeLinkedAssetsSummary = { ThemeLinkedAssetsSummary() },
+    onDeleteThemes: (suspend (themeIds: List<String>, deleteWidgets: Boolean, deleteWallpapers: Boolean) -> Pair<String, AetherBannerTone>?)? = null,
     importEvents: SharedFlow<Unit>? = null,
     filePickerBackend: AetherFilePickerBackend? = null,
     onSelectionModeChange: (Boolean) -> Unit = {}
@@ -610,7 +620,7 @@ fun ThemesScreen(
                         if (banner != null) {
                             onBanner(banner.first, banner.second)
                         } else {
-                            onBanner("Failed to restore live wallpapers", AetherBannerTone.ERROR)
+                            onBanner("Failed to restore bundled wallpapers", AetherBannerTone.ERROR)
                         }
                     }
                 }
@@ -668,20 +678,47 @@ fun ThemesScreen(
             onDismiss = { showConsoleSheet = false }
         )
 
+        var batchDeleteWidgetsChecked by remember(showDeleteConfirm) { mutableStateOf(false) }
+        var batchDeleteWallpapersChecked by remember(showDeleteConfirm) { mutableStateOf(false) }
+        val batchLinked = remember(showDeleteConfirm, selectedIds) {
+            if (showDeleteConfirm && selectedIds.isNotEmpty()) {
+                linkedAssetsForThemes(selectedIds)
+            } else {
+                ThemeLinkedAssetsSummary()
+            }
+        }
         ConfirmBatchDeleteDialog(
             visible = showDeleteConfirm,
             count = selectedIds.size,
             singularLabel = "theme",
             pluralLabel = "themes",
+            extraContent = if (batchLinked.widgetCount > 0 || batchLinked.wallpaperCount > 0) {
+                {
+                    ThemeDeleteLinkedCheckboxes(
+                        summary = batchLinked,
+                        deleteWidgetsChecked = batchDeleteWidgetsChecked,
+                        deleteWallpapersChecked = batchDeleteWallpapersChecked,
+                        onDeleteWidgetsChange = { batchDeleteWidgetsChecked = it },
+                        onDeleteWallpapersChange = { batchDeleteWallpapersChecked = it }
+                    )
+                }
+            } else null,
             onConfirm = {
                 val idsToDelete = selectedIds.toList()
+                val delWidgets = batchDeleteWidgetsChecked && batchLinked.widgetCount > 0
+                val delWallpapers = batchDeleteWallpapersChecked && batchLinked.wallpaperCount > 0
                 showDeleteConfirm = false
                 selectionMode = false
                 selectedIds = emptySet()
                 scope.launch {
-                    repository.deleteMany(idsToDelete)
-                    val label = if (idsToDelete.size == 1) "theme" else "themes"
-                    onBanner("Deleted ${idsToDelete.size} $label", AetherBannerTone.INFO)
+                    val customBanner = onDeleteThemes?.invoke(idsToDelete, delWidgets, delWallpapers)
+                    if (customBanner != null) {
+                        onBanner(customBanner.first, customBanner.second)
+                    } else {
+                        repository.deleteMany(idsToDelete)
+                        val label = if (idsToDelete.size == 1) "theme" else "themes"
+                        onBanner("Deleted ${idsToDelete.size} $label", AetherBannerTone.INFO)
+                    }
                 }
             },
             onDismiss = { showDeleteConfirm = false }
@@ -689,18 +726,42 @@ fun ThemesScreen(
 
         var lastDeleteThemeTitle by remember { mutableStateOf("") }
         pendingDeleteTheme?.title?.let { lastDeleteThemeTitle = it }
+        var singleDeleteWidgetsChecked by remember(pendingDeleteTheme?.id) { mutableStateOf(false) }
+        var singleDeleteWallpapersChecked by remember(pendingDeleteTheme?.id) { mutableStateOf(false) }
+        val singleLinked = remember(pendingDeleteTheme?.id) {
+            val id = pendingDeleteTheme?.id
+            if (id != null) linkedAssetsForThemes(setOf(id)) else ThemeLinkedAssetsSummary()
+        }
         ConfirmDestructiveDialog(
             visible = pendingDeleteTheme != null,
             title = "Delete theme?",
             message = if (lastDeleteThemeTitle.isNotBlank()) "'$lastDeleteThemeTitle' will be permanently removed from Aether." else "",
             confirmLabel = "Delete",
+            extraContent = if (singleLinked.widgetCount > 0 || singleLinked.wallpaperCount > 0) {
+                {
+                    ThemeDeleteLinkedCheckboxes(
+                        summary = singleLinked,
+                        deleteWidgetsChecked = singleDeleteWidgetsChecked,
+                        deleteWallpapersChecked = singleDeleteWallpapersChecked,
+                        onDeleteWidgetsChange = { singleDeleteWidgetsChecked = it },
+                        onDeleteWallpapersChange = { singleDeleteWallpapersChecked = it }
+                    )
+                }
+            } else null,
             onCancel = { pendingDeleteTheme = null },
             onConfirm = {
                 val target = pendingDeleteTheme ?: return@ConfirmDestructiveDialog
+                val delWidgets = singleDeleteWidgetsChecked && singleLinked.widgetCount > 0
+                val delWallpapers = singleDeleteWallpapersChecked && singleLinked.wallpaperCount > 0
                 pendingDeleteTheme = null
                 scope.launch {
-                    repository.delete(target.id)
-                    onBanner("Deleted '${target.title}'", AetherBannerTone.INFO)
+                    val customBanner = onDeleteThemes?.invoke(listOf(target.id), delWidgets, delWallpapers)
+                    if (customBanner != null) {
+                        onBanner(customBanner.first, customBanner.second)
+                    } else {
+                        repository.delete(target.id)
+                        onBanner("Deleted '${target.title}'", AetherBannerTone.INFO)
+                    }
                 }
             }
         )
@@ -800,17 +861,19 @@ private fun ThemePreviewCard(
                     .weight(1f)
                     .semantics(mergeDescendants = true) {}
             ) {
-                BasicText(
+                Text(
                     text = theme.title,
                     maxLines = 2,
                     overflow = TextOverflow.Ellipsis,
-                    style = AetherTypography.BodyMedium.copy(fontWeight = FontWeight.SemiBold)
+                    style = MaterialTheme.typography.titleMedium,
+                    color = MaterialTheme.colorScheme.onSurface
                 )
-                BasicText(
+                Text(
                     text = theme.author.ifBlank { "Unknown Author" },
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = AetherTypography.Caption
+                    style = MaterialTheme.typography.bodySmall,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant
                 )
             }
 
@@ -839,7 +902,7 @@ private fun ThemePreviewCard(
         if (theme.modules.isNotEmpty()) {
             val sortedModules = remember(theme.modules) {
                 val order = listOf(
-                    "Icons", "Wallpaper", "Lockscreen", "Widgets", "Clock",
+                    "Icons", "Wallpaper", "Live", "Lockscreen", "Widgets", "Clock",
                     "SystemUI", "Launcher", "Fonts", "Settings", "Dialer",
                     "Messages", "Framework", "Boot"
                 )
@@ -859,6 +922,98 @@ private fun ThemePreviewCard(
                 modifier = Modifier.padding(horizontal = 2.dp)
             )
         }
+        }
+    }
+}
+
+@Composable
+private fun ThemeDeleteLinkedCheckboxes(
+    summary: ThemeLinkedAssetsSummary,
+    deleteWidgetsChecked: Boolean,
+    deleteWallpapersChecked: Boolean,
+    onDeleteWidgetsChange: (Boolean) -> Unit,
+    onDeleteWallpapersChange: (Boolean) -> Unit
+) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        if (summary.widgetCount > 0) {
+            val wLabel = if (summary.widgetCount == 1) "1 linked widget" else "${summary.widgetCount} linked widgets"
+            val wNote = when {
+                summary.pinnedWidgetCount == 1 -> "1 pinned widget will show \"Widget Removed\""
+                summary.pinnedWidgetCount > 1 -> "${summary.pinnedWidgetCount} pinned widgets will show \"Widget Removed\""
+                else -> "Keep unchecked to preserve edits"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .semantics(mergeDescendants = true) { role = Role.Checkbox }
+                    .clickable { onDeleteWidgetsChange(!deleteWidgetsChecked) }
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Checkbox(
+                    checked = deleteWidgetsChecked,
+                    onCheckedChange = null
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Also delete $wLabel",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = wNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (summary.pinnedWidgetCount > 0 && deleteWidgetsChecked) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
+        }
+        if (summary.wallpaperCount > 0) {
+            val wpLabel = if (summary.wallpaperCount == 1) "1 linked wallpaper" else "${summary.wallpaperCount} linked wallpapers"
+            val wpNote = if (summary.hasActiveWallpaper) {
+                "Currently active wallpaper will be cleared"
+            } else {
+                "Keep unchecked to keep in Wallpapers"
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .heightIn(min = 48.dp)
+                    .clip(RoundedCornerShape(12.dp))
+                    .semantics(mergeDescendants = true) { role = Role.Checkbox }
+                    .clickable { onDeleteWallpapersChange(!deleteWallpapersChecked) }
+                    .padding(horizontal = 2.dp, vertical = 4.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp)
+            ) {
+                Checkbox(
+                    checked = deleteWallpapersChecked,
+                    onCheckedChange = null
+                )
+                Column(modifier = Modifier.weight(1f)) {
+                    Text(
+                        text = "Also delete $wpLabel",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.onSurface
+                    )
+                    Text(
+                        text = wpNote,
+                        style = MaterialTheme.typography.bodySmall,
+                        color = if (summary.hasActiveWallpaper && deleteWallpapersChecked) {
+                            MaterialTheme.colorScheme.error
+                        } else {
+                            MaterialTheme.colorScheme.onSurfaceVariant
+                        }
+                    )
+                }
+            }
         }
     }
 }

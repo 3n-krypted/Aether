@@ -1,5 +1,8 @@
 package dev.aether.core.designsystem.components
 
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.AlertDialog
@@ -43,6 +46,7 @@ fun ConfirmDestructiveDialog(
     confirmLabel: String,
     cancelLabel: String = "Cancel",
     icon: ImageVector? = null,
+    extraContent: (@Composable ColumnScope.() -> Unit)? = null,
     onCancel: () -> Unit,
     onConfirm: () -> Unit
 ) {
@@ -70,12 +74,19 @@ fun ConfirmDestructiveDialog(
                 style = MaterialTheme.typography.headlineSmall
             )
         },
-        text = if (message.isNotBlank()) {
+        text = if (message.isNotBlank() || extraContent != null) {
             {
-                Text(
-                    text = message,
-                    style = MaterialTheme.typography.bodyMedium
-                )
+                Column(verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                    if (message.isNotBlank()) {
+                        Text(
+                            text = message,
+                            style = MaterialTheme.typography.bodyMedium
+                        )
+                    }
+                    if (extraContent != null) {
+                        extraContent()
+                    }
+                }
             }
         } else null,
         confirmButton = {
@@ -104,6 +115,7 @@ fun ConfirmBatchDeleteDialog(
     singularLabel: String,
     pluralLabel: String,
     warningText: String? = null,
+    extraContent: (@Composable ColumnScope.() -> Unit)? = null,
     onConfirm: () -> Unit,
     onDismiss: () -> Unit
 ) {
@@ -122,6 +134,7 @@ fun ConfirmBatchDeleteDialog(
         message = body,
         confirmLabel = "Delete",
         cancelLabel = "Cancel",
+        extraContent = extraContent,
         onCancel = onDismiss,
         onConfirm = onConfirm
     )

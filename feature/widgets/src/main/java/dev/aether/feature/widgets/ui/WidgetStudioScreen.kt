@@ -1075,7 +1075,6 @@ fun WidgetStudioScreen(
                             overflow = TextOverflow.Ellipsis,
                             style = AetherTypography.TabLabel.copy(
                                 color = AetherColors.LabelPrimary,
-                                fontSize = 11.sp,
                                 fontWeight = FontWeight.Medium
                             )
                         )
@@ -1646,7 +1645,6 @@ private fun StudioTargetPillRow(
                         overflow = TextOverflow.Ellipsis,
                         style = AetherTypography.TabLabel.copy(
                             color = AetherColors.LabelPrimary,
-                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         )
                     )
@@ -1677,7 +1675,6 @@ private fun StudioTargetPillRow(
                         overflow = TextOverflow.Ellipsis,
                         style = AetherTypography.TabLabel.copy(
                             color = AetherColors.LabelPrimary,
-                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
                         modifier = Modifier.weight(1f, fill = false)
@@ -1710,7 +1707,6 @@ private fun StudioTargetPillRow(
                         overflow = TextOverflow.Ellipsis,
                         style = AetherTypography.TabLabel.copy(
                             color = AetherColors.LabelPrimary,
-                            fontSize = 11.sp,
                             fontWeight = FontWeight.SemiBold
                         ),
                         modifier = Modifier.weight(1f, fill = false)
@@ -1843,9 +1839,8 @@ private fun StudioStageSection(
                     ) {
                         BasicText(
                             text = "$zoomPct%",
-                            style = AetherTypography.Mono.copy(
-                                color = if (zoomPct == 100) AetherColors.LabelSecondary else AetherColors.Accent,
-                                fontSize = 11.sp
+                            style = AetherTypography.MonoSmall.copy(
+                                color = if (zoomPct == 100) AetherColors.LabelSecondary else AetherColors.Accent
                             )
                         )
                     }
@@ -2410,9 +2405,7 @@ private fun WidgetJsonEditorOverlay(
                     onValueChange = onJsonDraftChange,
                     cursorBrush = SolidColor(AetherColors.Accent),
                     textStyle = AetherTypography.Mono.copy(
-                        color = AetherColors.LabelPrimary,
-                        fontSize = 12.sp,
-                        lineHeight = 18.sp
+                        color = AetherColors.LabelPrimary
                     ),
                     modifier = Modifier.fillMaxWidth()
                 )
@@ -2454,7 +2447,6 @@ private fun EditorActionPill(
             text = label,
             style = AetherTypography.TabLabel.copy(
                 color = AetherColors.LabelPrimary,
-                fontSize = 11.sp,
                 fontWeight = FontWeight.SemiBold
             )
         )
@@ -2650,7 +2642,7 @@ private fun <T> StudioSegmentedBar(
                         overflow = TextOverflow.Ellipsis,
                         style = AetherTypography.Caption.copy(
                             color = fg,
-                            fontSize = if (compact) 11.5.sp else 12.5.sp,
+                            fontSize = if (compact) AetherTypography.TabLabel.fontSize else AetherTypography.Caption.fontSize,
                             fontWeight = FontWeight.SemiBold
                         )
                     )
@@ -2724,7 +2716,6 @@ private fun StudioMiniToolbar(
                     maxLines = 1,
                     style = AetherTypography.TabLabel.copy(
                         color = AetherColors.LabelPrimary,
-                        fontSize = 11.sp,
                         fontWeight = FontWeight.Bold
                     )
                 )

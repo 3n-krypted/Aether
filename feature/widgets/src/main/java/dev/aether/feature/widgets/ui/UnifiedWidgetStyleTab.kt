@@ -75,56 +75,17 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val CURATED_ACCENTS = listOf(
-    ColorSwatch("White", "#FFFFFF", Color(0xFFFFFFFF)),
-    ColorSwatch("Titanium", "#C8C8D0", Color(0xFFC8C8D0)),
-    ColorSwatch("Orange", "#FF6A2B", Color(0xFFFF6A2B)),
-    ColorSwatch("Emerald", "#30D158", Color(0xFF30D158)),
-    ColorSwatch("Gold", "#D4AF37", Color(0xFFD4AF37)),
-    ColorSwatch("Ice", "#5AC8FA", Color(0xFF5AC8FA))
-)
+private val CURATED_ACCENTS = WidgetStylePalette.CuratedAccents
 
-private val CURATED_SURFACE_TINTS = listOf(
-    ColorSwatch("Default", null, null),
-    ColorSwatch("Charcoal", "#141416", Color(0xFF141416)),
-    ColorSwatch("Espresso", "#1E1916", Color(0xFF1E1916)),
-    ColorSwatch("Slate", "#161B22", Color(0xFF161B22)),
-    ColorSwatch("Olive", "#181E18", Color(0xFF181E18)),
-    ColorSwatch("Midnight", "#121624", Color(0xFF121624))
-)
+private val CURATED_SURFACE_TINTS = WidgetStylePalette.CuratedSurfaceTints
 
-private val CURATED_TEXT_COLORS = listOf(
-    ColorSwatch("White", "#FFFFFF", Color(0xFFFFFFFF)),
-    ColorSwatch("Ivory", "#E1E0DC", Color(0xFFE1E0DC)),
-    ColorSwatch("Silver", "#C7C7CC", Color(0xFFC7C7CC)),
-    ColorSwatch("Muted", "#8E8E93", Color(0xFF8E8E93)),
-    ColorSwatch("Obsidian", "#111113", Color(0xFF111113))
-)
+private val CURATED_TEXT_COLORS = WidgetStylePalette.CuratedTextColors
 
-private val CURATED_BORDER_COLORS = listOf(
-    ColorSwatch("Off", null, null),
-    ColorSwatch("Ivory", "#E1E0DC", Color(0xFFE1E0DC)),
-    ColorSwatch("White", "#FFFFFF", Color(0xFFFFFFFF)),
-    ColorSwatch("Steel", "#7C7D85", Color(0xFF7C7D85)),
-    ColorSwatch("Graphite", "#3A3A40", Color(0xFF3A3A40)),
-    ColorSwatch("Amber", "#E5B567", Color(0xFFE5B567))
-)
+private val CURATED_BORDER_COLORS = WidgetStylePalette.CuratedBorderColors
 
-private val GRADIENT_START_HEXES = listOf(
-    ColorSwatch("Charcoal", "#141416", Color(0xFF141416)),
-    ColorSwatch("Black", "#000000", Color(0xFF000000)),
-    ColorSwatch("Slate", "#161B22", Color(0xFF161B22)),
-    ColorSwatch("Espresso", "#1E1916", Color(0xFF1E1916)),
-    ColorSwatch("Ivory", "#E1E0DC", Color(0xFFE1E0DC))
-)
+private val GRADIENT_START_HEXES = WidgetStylePalette.GradientStartHexes
 
-private val GRADIENT_END_HEXES = listOf(
-    ColorSwatch("Obsidian", "#0A0A0D", Color(0xFF0A0A0D)),
-    ColorSwatch("Graphite", "#2A2A32", Color(0xFF2A2A32)),
-    ColorSwatch("Midnight", "#121A2C", Color(0xFF121A2C)),
-    ColorSwatch("Warm", "#2C221E", Color(0xFF2C221E)),
-    ColorSwatch("Steel", "#4A4B54", Color(0xFF4A4B54))
-)
+private val GRADIENT_END_HEXES = WidgetStylePalette.GradientEndHexes
 
 @Composable
 internal fun UnifiedWidgetStyleTab(
@@ -830,9 +791,7 @@ internal fun StyleSectionCard(
     ) {
         BasicText(
             text = title,
-            style = AetherTypography.SectionTitle.copy(
-                fontSize = 10.5.sp,
-                letterSpacing = 0.7.sp
+            style = AetherTypography.MicroLabel.copy(
             )
         )
         content()
@@ -879,9 +838,8 @@ internal fun AdvancedDisclosureSection(
             ) {
                 BasicText(
                     text = "Advanced",
-                    style = AetherTypography.BodyMedium.copy(
-                        color = AetherColors.LabelPrimary,
-                        fontSize = 13.5.sp
+                    style = AetherTypography.BodyCompact.copy(
+                        color = AetherColors.LabelPrimary
                     )
                 )
                 if (!expanded && !summary.isNullOrBlank()) {
@@ -889,9 +847,8 @@ internal fun AdvancedDisclosureSection(
                         text = summary,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.Caption.copy(
-                            color = AetherColors.LabelTertiary,
-                            fontSize = 11.sp
+                        style = AetherTypography.MicroLabel.copy(
+                            color = AetherColors.LabelTertiary
                         )
                     )
                 }
@@ -1102,7 +1059,6 @@ internal fun StudioColorRowSection(
                         text = "#HEX",
                         style = AetherTypography.TabLabel.copy(
                             color = if (hexActive) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                            fontSize = 11.sp,
                             fontWeight = if (hexActive) FontWeight.Bold else FontWeight.SemiBold
                         )
                     )
@@ -1143,7 +1099,7 @@ internal fun StudioColorRowSection(
                     },
                     singleLine = true,
                     cursorBrush = SolidColor(AetherColors.Accent),
-                    textStyle = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 13.sp),
+                    textStyle = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary),
                     modifier = Modifier.weight(1f)
                 )
                 Box(
@@ -1263,10 +1219,9 @@ internal fun StudioChip(
             maxLines = 1,
             softWrap = false,
             overflow = TextOverflow.Ellipsis,
-            style = AetherTypography.Caption.copy(
+            style = AetherTypography.LabelEmphasis.copy(
                 color = fg,
-                fontWeight = FontWeight.SemiBold,
-                fontSize = 12.sp
+                fontWeight = FontWeight.SemiBold
             )
         )
     }

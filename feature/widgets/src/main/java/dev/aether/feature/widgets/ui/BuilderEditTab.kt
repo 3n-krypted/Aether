@@ -325,10 +325,9 @@ internal fun BuilderEditTab(
                     text = "Editing item inside ${parentGroup.name.ifBlank { "Group" }}",
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = AetherTypography.Caption.copy(
+                    style = AetherTypography.LabelEmphasis.copy(
                         color = AetherColors.LabelPrimary,
-                        fontWeight = FontWeight.Medium,
-                        fontSize = 11.5.sp
+                        fontWeight = FontWeight.Medium
                     ),
                     modifier = Modifier.weight(1f).padding(end = 8.dp)
                 )
@@ -344,10 +343,9 @@ internal fun BuilderEditTab(
                 ) {
                     BasicText(
                         text = "Select Group",
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.MicroLabel.copy(
                             color = AetherColors.Accent,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -736,10 +734,9 @@ private fun ShapeEditSection(
                         text = customName,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.LabelEmphasis.copy(
                             color = AetherColors.LabelTertiary,
-                            fontFamily = FontFamily.Monospace,
-                            fontSize = 11.5.sp
+                            fontFamily = FontFamily.Monospace
                         ),
                         modifier = Modifier.padding(start = 4.dp, top = 2.dp)
                     )
@@ -1268,10 +1265,9 @@ private fun TextEditSection(
                         )
                         BasicText(
                             text = "Split Text",
-                            style = AetherTypography.Caption.copy(
+                            style = AetherTypography.LabelEmphasis.copy(
                                 color = AetherColors.LabelPrimary,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 11.5.sp
+                                fontWeight = FontWeight.SemiBold
                             )
                         )
                     }
@@ -1296,10 +1292,9 @@ private fun TextEditSection(
                     )
                     BasicText(
                         text = "Token",
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.LabelEmphasis.copy(
                             color = AetherColors.Accent,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.5.sp
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -1925,10 +1920,9 @@ private fun ImageEditSection(
                 text = customAssetName,
                 maxLines = 1,
                 overflow = TextOverflow.Ellipsis,
-                style = AetherTypography.Caption.copy(
+                style = AetherTypography.LabelEmphasis.copy(
                     color = AetherColors.LabelTertiary,
-                    fontFamily = FontFamily.Monospace,
-                    fontSize = 11.5.sp
+                    fontFamily = FontFamily.Monospace
                 ),
                 modifier = Modifier.padding(start = 4.dp, top = 2.dp)
             )
@@ -2975,10 +2969,9 @@ private fun BuilderColorSection(
                 ) {
                     BasicText(
                         text = "HSB",
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.MicroLabel.copy(
                             color = if (showHsbPicker) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -3007,10 +3000,9 @@ private fun BuilderColorSection(
                 ) {
                     BasicText(
                         text = "#HEX",
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.MicroLabel.copy(
                             color = if (showHexInput) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 11.sp
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -3048,17 +3040,7 @@ private fun BuilderColorSection(
         ) {
             val liveArgb = android.graphics.Color.HSVToColor(255, floatArrayOf(hsbH, hsbS, hsbV))
             val liveHex = String.format(Locale.US, "#%06X", liveArgb and 0xFFFFFF)
-            val hueSpectrumColors = remember {
-                listOf(
-                    Color(0xFFFF0000),
-                    Color(0xFFFFFF00),
-                    Color(0xFF00FF00),
-                    Color(0xFF00FFFF),
-                    Color(0xFF0000FF),
-                    Color(0xFFFF00FF),
-                    Color(0xFFFF0000)
-                )
-            }
+            val hueSpectrumColors = WidgetStylePalette.HsvHueSpectrum
             val previewV = hsbV.coerceAtLeast(0.15f)
             val satSpectrumColors = remember(hsbH, previewV) {
                 listOf(
@@ -3096,7 +3078,7 @@ private fun BuilderColorSection(
                     )
                     BasicText(
                         text = liveHex,
-                        style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 12.sp)
+                        style = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary)
                     )
                 }
                 BuilderSliderRow(
@@ -3560,9 +3542,8 @@ private fun VisibilityFormulaSection(
                 value = current,
                 onValueChange = { onUpdate(it) },
                 singleLine = true,
-                textStyle = AetherTypography.Mono.copy(
-                    color = AetherColors.LabelPrimary,
-                    fontSize = 11.5.sp
+                textStyle = AetherTypography.MonoSmall.copy(
+                    color = AetherColors.LabelPrimary
                 ),
                 cursorBrush = SolidColor(AetherColors.Accent),
                 modifier = Modifier
@@ -3676,8 +3657,7 @@ private fun BuilderToggleRow(
     ) {
         BasicText(
             text = label,
-            style = AetherTypography.Body.copy(
-                fontSize = 14.5.sp,
+            style = AetherTypography.TitleCompact.copy(
                 fontWeight = FontWeight.Medium
             )
         )

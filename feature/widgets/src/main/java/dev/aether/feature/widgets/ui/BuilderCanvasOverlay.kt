@@ -765,9 +765,9 @@ internal fun BuilderCanvasOverlay(
                         val isMulti = targetGeom.target is TransformTarget.Multi
                         // Wallpaper-independent dual-tone selection outline (readable on dark & light wallpapers alike).
                         val outerHaloColor = Color.Black.copy(alpha = if (isAllContent) 0.42f else 0.50f)
-                        val innerStrokeColor = Color(0xFFF4F3EF).copy(alpha = if (isAllContent) 0.88f else 1f)
-                        val handleFill = Color(0xFFF4F3EF)
-                        val handleRim = Color(0xFF1B1B1F)
+                        val innerStrokeColor = palette.CanvasContrastLight.copy(alpha = if (isAllContent) 0.88f else 1f)
+                        val handleFill = palette.CanvasContrastLight
+                        val handleRim = palette.CanvasContrastDark
                         val frameEffect = if (isAllContent || isMulti) {
                             PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
                         } else {

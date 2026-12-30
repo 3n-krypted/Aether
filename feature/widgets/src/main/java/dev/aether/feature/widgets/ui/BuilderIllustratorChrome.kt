@@ -124,9 +124,8 @@ internal fun IllustratorFloatingToolDock(
                     maxLines = 1,
                     softWrap = false,
                     overflow = TextOverflow.Clip,
-                    style = AetherTypography.Caption.copy(
+                    style = AetherTypography.MicroLabel.copy(
                         color = fg,
-                        fontSize = 10.5.sp,
                         fontWeight = if (selected) FontWeight.SemiBold else FontWeight.Medium
                     )
                 )
@@ -197,10 +196,9 @@ internal fun VectorInsertSheet(
                     BasicText(
                         text = label,
                         maxLines = 1,
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.LabelEmphasis.copy(
                             color = if (sel) AetherColors.OnAccent else AetherColors.LabelSecondary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -232,9 +230,8 @@ internal fun VectorInsertSheet(
                         ) {
                             BasicText(
                                 text = label,
-                                style = AetherTypography.BodyMedium.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontSize = 13.sp
+                                style = AetherTypography.BodyCompact.copy(
+                                    color = AetherColors.LabelPrimary
                                 ),
                                 maxLines = 1
                             )
@@ -269,10 +266,9 @@ internal fun VectorInsertSheet(
                         ) {
                             BasicText(
                                 text = label,
-                                style = AetherTypography.Caption.copy(
+                                style = AetherTypography.LabelEmphasis.copy(
                                     color = if (sel) AetherColors.Accent else AetherColors.LabelSecondary,
-                                    fontWeight = FontWeight.SemiBold,
-                                    fontSize = 12.sp
+                                    fontWeight = FontWeight.SemiBold
                                 )
                             )
                         }
@@ -286,7 +282,7 @@ internal fun VectorInsertSheet(
                         value = searchQuery,
                         onValueChange = { searchQuery = it },
                         singleLine = true,
-                        textStyle = AetherTypography.Body.copy(color = AetherColors.LabelPrimary, fontSize = 14.sp),
+                        textStyle = AetherTypography.TitleCompact.copy(color = AetherColors.LabelPrimary),
                         cursorBrush = SolidColor(AetherColors.Accent),
                         decorationBox = { inner ->
                             Box(
@@ -300,7 +296,7 @@ internal fun VectorInsertSheet(
                                 if (searchQuery.isEmpty()) {
                                     BasicText(
                                         text = "Search icons (clock, bolt, star, sun…)",
-                                        style = AetherTypography.Body.copy(color = AetherColors.LabelTertiary, fontSize = 13.5.sp)
+                                        style = AetherTypography.BodyCompact.copy(color = AetherColors.LabelTertiary)
                                     )
                                 }
                                 inner()
@@ -355,7 +351,7 @@ internal fun VectorInsertSheet(
                                     }
                                     BasicText(
                                         text = preset.label,
-                                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary, fontSize = 10.5.sp),
+                                        style = AetherTypography.MicroLabel.copy(color = AetherColors.LabelSecondary),
                                         maxLines = 1
                                     )
                                 }
@@ -365,13 +361,13 @@ internal fun VectorInsertSheet(
                 } else {
                     BasicText(
                         text = "Paste full <svg>...</svg> markup or raw path d=\"M...\" data:",
-                        style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary, fontSize = 12.sp)
+                        style = AetherTypography.LabelEmphasis.copy(color = AetherColors.LabelSecondary)
                     )
                     Spacer(modifier = Modifier.height(6.dp))
                     BasicTextField(
                         value = pasteInput,
                         onValueChange = { pasteInput = it },
-                        textStyle = AetherTypography.Mono.copy(color = AetherColors.LabelPrimary, fontSize = 11.5.sp),
+                        textStyle = AetherTypography.MonoSmall.copy(color = AetherColors.LabelPrimary),
                         cursorBrush = SolidColor(AetherColors.Accent),
                         modifier = Modifier
                             .fillMaxWidth()
@@ -388,9 +384,8 @@ internal fun VectorInsertSheet(
                             parsedPaste != null -> "Valid SVG · viewBox ${parsedPaste.viewBoxW.toInt()}×${parsedPaste.viewBoxH.toInt()}"
                             else -> "Could not find a valid path d=\"…\" or SVG command"
                         },
-                        style = AetherTypography.Caption.copy(
-                            color = if (parsedPaste != null) AetherColors.Accent else AetherColors.LabelTertiary,
-                            fontSize = 11.5.sp
+                        style = AetherTypography.LabelEmphasis.copy(
+                            color = if (parsedPaste != null) AetherColors.Accent else AetherColors.LabelTertiary
                         )
                     )
                     Spacer(modifier = Modifier.height(10.dp))
@@ -431,9 +426,8 @@ internal fun VectorInsertSheet(
                         ) {
                             BasicText(
                                 text = block.label,
-                                style = AetherTypography.BodyMedium.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontSize = 13.sp
+                                style = AetherTypography.BodyCompact.copy(
+                                    color = AetherColors.LabelPrimary
                                 ),
                                 maxLines = 1
                             )
@@ -488,10 +482,9 @@ internal fun LayerAlignBar(
                 ) {
                     BasicText(
                         text = lbl,
-                        style = AetherTypography.Caption.copy(
+                        style = AetherTypography.LabelEmphasis.copy(
                             color = AetherColors.LabelPrimary,
-                            fontWeight = FontWeight.SemiBold,
-                            fontSize = 12.sp
+                            fontWeight = FontWeight.SemiBold
                         )
                     )
                 }
@@ -517,9 +510,8 @@ internal fun LayerAlignBar(
                 AetherIcon(Icons.Rounded.FitScreen, tint = AetherColors.LabelPrimary, modifier = Modifier.size(16.dp))
                 BasicText(
                     "Fit Canvas",
-                    style = AetherTypography.Caption.copy(
+                    style = AetherTypography.LabelEmphasis.copy(
                         color = AetherColors.LabelPrimary,
-                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 )
@@ -538,9 +530,8 @@ internal fun LayerAlignBar(
                 AetherIcon(Icons.Rounded.CenterFocusStrong, tint = AetherColors.LabelPrimary, modifier = Modifier.size(16.dp))
                 BasicText(
                     "Center",
-                    style = AetherTypography.Caption.copy(
+                    style = AetherTypography.LabelEmphasis.copy(
                         color = AetherColors.LabelPrimary,
-                        fontSize = 12.sp,
                         fontWeight = FontWeight.SemiBold
                     )
                 )

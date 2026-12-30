@@ -436,16 +436,14 @@ internal fun InlineLayerTapSection(
                         ) {
                             BasicText(
                                 text = "Whole-widget tap is active",
-                                style = AetherTypography.BodyMedium.copy(
-                                    color = AetherColors.LabelPrimary,
-                                    fontSize = 13.sp
+                                style = AetherTypography.BodyCompact.copy(
+                                    color = AetherColors.LabelPrimary
                                 )
                             )
                             BasicText(
                                 text = "Taps open '$targetLabel' instead of per-layer zones.",
-                                style = AetherTypography.Caption.copy(
-                                    color = AetherColors.LabelSecondary,
-                                    fontSize = 11.5.sp
+                                style = AetherTypography.LabelEmphasis.copy(
+                                    color = AetherColors.LabelSecondary
                                 )
                             )
                         }
@@ -462,10 +460,9 @@ internal fun InlineLayerTapSection(
                     ) {
                         BasicText(
                             text = "Use Zones",
-                            style = AetherTypography.Caption.copy(
+                            style = AetherTypography.LabelEmphasis.copy(
                                 color = AetherColors.OnAccent,
-                                fontWeight = FontWeight.SemiBold,
-                                fontSize = 12.sp
+                                fontWeight = FontWeight.SemiBold
                             )
                         )
                     }
@@ -493,18 +490,16 @@ internal fun InlineLayerTapSection(
                             text = if (selectedLayerName != null) "Layer · $selectedLayerName" else "Layer Tap Action",
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = AetherTypography.BodyMedium.copy(
-                                color = AetherColors.LabelPrimary,
-                                fontSize = 13.5.sp
+                            style = AetherTypography.BodyCompact.copy(
+                                color = AetherColors.LabelPrimary
                             )
                         )
                         BasicText(
                             text = subtitle,
                             maxLines = 1,
                             overflow = TextOverflow.Ellipsis,
-                            style = AetherTypography.Caption.copy(
-                                color = if (isLinked) AetherColors.Green else AetherColors.LabelTertiary,
-                                fontSize = 11.5.sp
+                            style = AetherTypography.LabelEmphasis.copy(
+                                color = if (isLinked) AetherColors.Green else AetherColors.LabelTertiary
                             )
                         )
                     }
@@ -832,9 +827,8 @@ private fun LaunchAppDetailCard(
                         text = packageName,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = AetherTypography.Mono.copy(
-                            color = AetherColors.LabelTertiary,
-                            fontSize = 11.sp
+                        style = AetherTypography.MonoSmall.copy(
+                            color = AetherColors.LabelTertiary
                         )
                     )
                 }
@@ -940,9 +934,8 @@ private fun OpenUriDetailCard(
                     text = subtitle,
                     maxLines = 1,
                     overflow = TextOverflow.Ellipsis,
-                    style = AetherTypography.Mono.copy(
-                        color = if (isInvalid) AetherColors.Red else AetherColors.LabelTertiary,
-                        fontSize = 11.sp
+                    style = AetherTypography.MonoSmall.copy(
+                        color = if (isInvalid) AetherColors.Red else AetherColors.LabelTertiary
                     )
                 )
             }
@@ -1041,8 +1034,7 @@ private fun InlineParameterEditor(
             text = label.uppercase(),
             style = AetherTypography.TabLabel.copy(
                 color = AetherColors.LabelTertiary,
-                fontWeight = FontWeight.Bold,
-                letterSpacing = 0.6.sp
+                fontWeight = FontWeight.Bold
             ),
             modifier = Modifier.padding(start = 4.dp)
         )
