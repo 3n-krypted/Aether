@@ -300,7 +300,7 @@ internal fun BuilderEditTab(
         }
     }
 
-    val recordRecentColor = remember(state) { { hex: String -> state.recordRecentColor(hex) } }
+    val recordRecentColor = remember(state) { { hex: String? -> state.recordRecentColor(hex) } }
     CompositionLocalProvider(
         LocalBuilderQuickColors provides mergedQuickColors,
         LocalRecordRecentColor provides recordRecentColor
