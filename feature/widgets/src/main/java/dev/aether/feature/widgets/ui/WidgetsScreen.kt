@@ -30,6 +30,7 @@ import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.interaction.collectIsPressedAsState
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -110,6 +111,7 @@ import dev.aether.core.designsystem.components.AetherModalSheet
 import dev.aether.core.designsystem.components.AetherSection
 import dev.aether.core.designsystem.components.AetherTopBarIconButton
 import dev.aether.core.designsystem.components.ConfirmBatchDeleteDialog
+import dev.aether.core.designsystem.components.LocalAetherIsWideScreen
 import dev.aether.core.designsystem.components.LocalAetherWindowMargin
 import dev.aether.core.designsystem.components.QuietEmptyState
 import dev.aether.core.designsystem.components.SelectionCheckBadge
@@ -532,6 +534,7 @@ fun WidgetsScreen(
     }
     val listState = rememberLazyListState()
     val windowMargin = LocalAetherWindowMargin.current
+    val isWideScreen = LocalAetherIsWideScreen.current
     val renderReplaceBanner: @Composable () -> Unit = {
         if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
             Surface(
@@ -640,18 +643,27 @@ fun WidgetsScreen(
                 }
             }
         } else {
-            LazyColumn(
-                state = listState,
+            BoxWithConstraints(
                 modifier = Modifier
                     .fillMaxSize()
-                    .padding(top = innerPadding.calculateTopPadding()),
+                    .padding(top = innerPadding.calculateTopPadding())
+            ) {
+            val columns = when {
+                isWideScreen && maxWidth >= 700.dp -> 3
+                isWideScreen -> 2
+                else -> 1
+            }
+            val compactWide = isWideScreen
+            LazyColumn(
+                state = listState,
+                modifier = Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(
                     start = windowMargin,
                     end = windowMargin,
-                    top = 8.dp,
+                    top = if (compactWide) 0.dp else 8.dp,
                     bottom = bottomContentPadding + if (selectionMode) 104.dp else 96.dp
                 ),
-                verticalArrangement = Arrangement.spacedBy(16.dp)
+                verticalArrangement = Arrangement.spacedBy(if (compactWide) 10.dp else 16.dp)
             ) {
                 if (!mediaAccessEnabled && (hasMusicWidgets || hasNotifWidgets) && !selectionMode) {
                     item(key = "media_access_banner") {
@@ -719,6 +731,7 @@ fun WidgetsScreen(
                         isPinning = activePinningId == bundle.id,
                         selectionMode = selectionMode,
                         isSelected = isSelected,
+                        compactWide = compactWide,
                         repository = repository,
                         toggleStates = config.toggleStates,
                         styleOverride = styleOverride,
@@ -749,6 +762,50 @@ fun WidgetsScreen(
                         },
                         modifier = itemModifier
                     )
+                }
+
+                val emitCardItems: (String, List<WidgetBundleRecord>) -> Unit = { sectionKey, sectionBundles ->
+                    if (columns == 1) {
+                        items(
+                            items = sectionBundles,
+                            key = { it.id },
+                            contentType = { "widget_card" }
+                        ) { bundle ->
+                            renderWidgetCard(
+                                bundle,
+                                Modifier.animateItem(
+                                    fadeInSpec = AetherMotion.standardSpring(),
+                                    placementSpec = AetherMotion.offsetSpring(),
+                                    fadeOutSpec = AetherMotion.standardSpring()
+                                )
+                            )
+                        }
+                    } else {
+                        val rows = sectionBundles.chunked(columns)
+                        items(
+                            items = rows,
+                            key = { row -> "row::$sectionKey::${row.first().id}" },
+                            contentType = { "widget_card_row" }
+                        ) { rowBundles ->
+                            Row(
+                                modifier = Modifier
+                                    .fillMaxWidth()
+                                    .animateItem(
+                                        fadeInSpec = AetherMotion.standardSpring(),
+                                        placementSpec = AetherMotion.offsetSpring(),
+                                        fadeOutSpec = AetherMotion.standardSpring()
+                                    ),
+                                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                            ) {
+                                rowBundles.forEach { bundle ->
+                                    renderWidgetCard(bundle, Modifier.weight(1f))
+                                }
+                                repeat(columns - rowBundles.size) {
+                                    Spacer(modifier = Modifier.weight(1f))
+                                }
+                            }
+                        }
+                    }
                 }
 
                 for ((groupName, groupItems) in groupedSections) {
@@ -814,39 +871,14 @@ fun WidgetsScreen(
                     }
 
                     if (isExpanded) {
-                        items(
-                            items = groupItems,
-                            key = { it.id },
-                            contentType = { "widget_card" }
-                        ) { bundle ->
-                            renderWidgetCard(
-                                bundle,
-                                Modifier.animateItem(
-                                    fadeInSpec = AetherMotion.standardSpring(),
-                                    placementSpec = AetherMotion.offsetSpring(),
-                                    fadeOutSpec = AetherMotion.standardSpring()
-                                )
-                            )
-                        }
+                        emitCardItems(groupName, groupItems)
                     }
                 }
 
                 if (ungroupedBundles.isNotEmpty()) {
-                    items(
-                        items = ungroupedBundles,
-                        key = { it.id },
-                        contentType = { "widget_card" }
-                    ) { bundle ->
-                        renderWidgetCard(
-                            bundle,
-                            Modifier.animateItem(
-                                fadeInSpec = AetherMotion.standardSpring(),
-                                placementSpec = AetherMotion.offsetSpring(),
-                                fadeOutSpec = AetherMotion.standardSpring()
-                            )
-                        )
-                    }
+                    emitCardItems("__ungrouped__", ungroupedBundles)
                 }
+            }
             }
         }
         }
@@ -1123,6 +1155,7 @@ private fun WidgetLivePreviewCard(
     isPinning: Boolean,
     selectionMode: Boolean,
     isSelected: Boolean,
+    compactWide: Boolean = false,
     repository: WidgetRepository,
     toggleStates: Map<String, Boolean>,
     styleOverride: WidgetStyleOverride,
@@ -1218,30 +1251,18 @@ private fun WidgetLivePreviewCard(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .padding(horizontal = 16.dp, vertical = 16.dp),
-            verticalArrangement = Arrangement.spacedBy(14.dp)
+                .padding(
+                    horizontal = if (compactWide) 12.dp else 16.dp,
+                    vertical = if (compactWide) 10.dp else 16.dp
+                ),
+            verticalArrangement = Arrangement.spacedBy(if (compactWide) 8.dp else 14.dp)
         ) {
             val stageColor = when (renderedPreview?.stage ?: WidgetPreviewStage.NONE) {
                 WidgetPreviewStage.DARK -> AetherColors.DarkPreviewBackdrop
                 WidgetPreviewStage.LIGHT -> AetherColors.LightWidgetStageBackdrop
                 WidgetPreviewStage.NONE -> Color.Transparent
             }
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .aspectRatio(ratio)
-                    .then(
-                        if (stageColor != Color.Transparent) {
-                            Modifier
-                                .clip(RoundedCornerShape(18.dp))
-                                .background(stageColor)
-                                .padding(horizontal = 12.dp, vertical = 10.dp)
-                        } else {
-                            Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
-                        }
-                    ),
-                contentAlignment = Alignment.Center
-            ) {
+            val stageContent: @Composable () -> Unit = {
                 val bmp = renderedPreview?.bitmap
                 if (bmp != null && !bmp.isRecycled) {
                     val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
@@ -1262,13 +1283,58 @@ private fun WidgetLivePreviewCard(
                     )
                 }
             }
+            if (compactWide) {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(100.dp),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(
+                        modifier = Modifier
+                            .aspectRatio(ratio, matchHeightConstraintsFirst = true)
+                            .then(
+                                if (stageColor != Color.Transparent) {
+                                    Modifier
+                                        .clip(RoundedCornerShape(14.dp))
+                                        .background(stageColor)
+                                        .padding(horizontal = 8.dp, vertical = 6.dp)
+                                } else {
+                                    Modifier.padding(2.dp)
+                                }
+                            ),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        stageContent()
+                    }
+                }
+            } else {
+                Box(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .aspectRatio(ratio)
+                        .then(
+                            if (stageColor != Color.Transparent) {
+                                Modifier
+                                    .clip(RoundedCornerShape(18.dp))
+                                    .background(stageColor)
+                                    .padding(horizontal = 12.dp, vertical = 10.dp)
+                            } else {
+                                Modifier.padding(horizontal = 2.dp, vertical = 2.dp)
+                            }
+                        ),
+                    contentAlignment = Alignment.Center
+                ) {
+                    stageContent()
+                }
+            }
 
             Row(
                 modifier = Modifier
                     .fillMaxWidth()
-                    .padding(horizontal = 4.dp),
+                    .padding(horizontal = if (compactWide) 2.dp else 4.dp),
                 verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(12.dp)
+                horizontalArrangement = Arrangement.spacedBy(if (compactWide) 8.dp else 12.dp)
             ) {
                 Column(
                     modifier = Modifier.weight(1f),
@@ -1278,7 +1344,11 @@ private fun WidgetLivePreviewCard(
                         text = bundle.name,
                         maxLines = 1,
                         overflow = TextOverflow.Ellipsis,
-                        style = MaterialTheme.typography.titleMedium,
+                        style = if (compactWide) {
+                            MaterialTheme.typography.titleSmall
+                        } else {
+                            MaterialTheme.typography.titleMedium
+                        },
                         color = MaterialTheme.colorScheme.onSurface
                     )
                     Text(
