@@ -251,8 +251,12 @@ internal fun TokenPickerSheet(
     LaunchedEffect(visible) {
         if (visible) {
             query = ""
-            cityDraft = weatherCity
             showCityEditor = false
+        }
+    }
+    LaunchedEffect(visible, weatherCity) {
+        if (visible) {
+            cityDraft = weatherCity
         }
     }
     val trimmed = query.trim()

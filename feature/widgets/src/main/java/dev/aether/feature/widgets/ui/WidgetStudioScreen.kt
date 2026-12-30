@@ -9,6 +9,7 @@ import android.graphics.Bitmap
 import android.net.Uri
 import android.os.Handler
 import android.os.Looper
+import android.util.Log
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
@@ -95,6 +96,7 @@ import androidx.compose.ui.graphics.SolidColor
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -374,6 +376,7 @@ fun WidgetStudioScreen(
     onClose: () -> Unit,
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     onRevealSystemWallpaperChange: (Boolean) -> Unit = {},
+    effectiveRevealSystemWallpaper: Boolean = false,
     onFetchSystemWallpaperFile: (suspend () -> File?)? = null,
     wallpaperRefreshKey: Int = 0,
     filePickerBackend: AetherFilePickerBackend? = null,
@@ -601,6 +604,7 @@ fun WidgetStudioScreen(
         }
     }
 
+    val latestFetchSystemWallpaperFile by rememberUpdatedState(onFetchSystemWallpaperFile)
     val initialBackdrop = remember(activeWallpaperPath, activeWallpaperIsVideo) {
         WallpaperPaletteExtractor.peekCachedBackdrop(activeWallpaperPath, activeWallpaperIsVideo)
     }
@@ -616,9 +620,12 @@ fun WidgetStudioScreen(
             val bmp = WallpaperPaletteExtractor.loadBackdropBitmap(
                 context = context,
                 activeWallpaperPath = activeWallpaperPath,
-                activeWallpaperIsVideo = activeWallpaperIsVideo
+                activeWallpaperIsVideo = activeWallpaperIsVideo,
+                onFetchSystemWallpaperFile = latestFetchSystemWallpaperFile
             )
-            WallpaperPaletteExtractor.storeCachedBackdrop(key, bmp)
+            if (bmp != null || activeWallpaperPath != null) {
+                WallpaperPaletteExtractor.storeCachedBackdrop(key, bmp)
+            }
             bmp
         }
         if (wallpaperBitmap !== loaded) {
@@ -657,15 +664,24 @@ fun WidgetStudioScreen(
             null
         }
         val nextPalette = if (fromPreview != null && !fromPreview.isEmpty) {
+            Log.d("AetherWpPalette", "Extracted palette from loaded backdrop bitmap (${previewBmp?.width}x${previewBmp?.height})")
             fromPreview
         } else {
+            Log.d("AetherWpPalette", "Backdrop bitmap unavailable or empty palette (hasBmp=${previewBmp != null}); falling back to loadPaletteBitmap")
             val sampledBmp = withContext(Dispatchers.IO) {
                 WallpaperPaletteExtractor.loadPaletteBitmap(
                     context = context,
                     activeWallpaperPath = activeWallpaperPath,
                     activeWallpaperIsVideo = activeWallpaperIsVideo,
-                    onFetchSystemWallpaperFile = onFetchSystemWallpaperFile
+                    onFetchSystemWallpaperFile = latestFetchSystemWallpaperFile
                 )
+            }
+            if (sampledBmp != null && !sampledBmp.isRecycled && wallpaperBitmap == null) {
+                wallpaperBitmap = sampledBmp
+                val key = withContext(Dispatchers.IO) {
+                    WallpaperPaletteExtractor.computeBackdropCacheKey(activeWallpaperPath, activeWallpaperIsVideo)
+                }
+                WallpaperPaletteExtractor.storeCachedBackdrop(key, sampledBmp)
             }
             try {
                 withContext(Dispatchers.Default) {
@@ -677,16 +693,17 @@ fun WidgetStudioScreen(
                     )
                 }
             } finally {
-                sampledBmp?.takeUnless { it.isRecycled }?.recycle()
+                if (sampledBmp !== wallpaperBitmap) {
+                    sampledBmp?.takeUnless { it.isRecycled }?.recycle()
+                }
             }
         }
         wallpaperPalette = nextPalette
     }
-    // Keep the Studio stage backed by an opaque Compose surface when no decoded wallpaper bitmap
-    // is available so slide-in/predictive-back transitions never reveal or smear stale framebuffers.
-    val useLiveSystemWallpaper = false
-    LaunchedEffect(Unit) {
-        onRevealSystemWallpaperChange(false)
+    // Fall back to settled FLAG_SHOW_WALLPAPER reveal only when no static backdrop bitmap is decoded.
+    val useLiveSystemWallpaper = wallpaperBitmap == null && backdropLoadDone
+    LaunchedEffect(useLiveSystemWallpaper) {
+        onRevealSystemWallpaperChange(useLiveSystemWallpaper)
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -947,7 +964,7 @@ fun WidgetStudioScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AetherColors.Canvas)
+            .background(if (effectiveRevealSystemWallpaper) Color.Transparent else AetherColors.Canvas)
     ) {
         Column(
             modifier = Modifier
@@ -960,7 +977,7 @@ fun WidgetStudioScreen(
                 selectedPinSlot = selectedPinSlot,
                 wallpaperBitmap = wallpaperBitmap,
                 activeWallpaperColorMatrix = activeWallpaperColorMatrix,
-                useLiveSystemWallpaper = useLiveSystemWallpaper,
+                useLiveSystemWallpaper = effectiveRevealSystemWallpaper,
                 stagePreviewBitmap = stagePreviewBitmap,
                 stageSnapshot = stageSnapshot,
                 tokenResolver = repository.tokenResolver,
@@ -982,11 +999,17 @@ fun WidgetStudioScreen(
             val rawImeBottomPx = WindowInsets.ime.getBottom(density)
             val isModalOverlayOpen = AetherModalSheetState.isAnySheetOpen || showJsonEditor
             var suppressImeAfterModal by remember { mutableStateOf(false) }
+            var lastRawImeBottomPx by remember { mutableIntStateOf(0) }
             LaunchedEffect(isModalOverlayOpen, rawImeBottomPx) {
-                if (isModalOverlayOpen) {
-                    suppressImeAfterModal = true
-                } else if (rawImeBottomPx == 0) {
-                    suppressImeAfterModal = false
+                val grew = rawImeBottomPx > lastRawImeBottomPx
+                lastRawImeBottomPx = rawImeBottomPx
+                when {
+                    isModalOverlayOpen -> suppressImeAfterModal = true
+                    rawImeBottomPx == 0 || grew -> suppressImeAfterModal = false
+                    suppressImeAfterModal -> {
+                        delay(450L)
+                        suppressImeAfterModal = false
+                    }
                 }
             }
             val ignoreStudioIme = isModalOverlayOpen || suppressImeAfterModal
@@ -1158,7 +1181,7 @@ fun WidgetStudioScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (animatedInspectorHeight > 1.dp) {
+                if (inspectorDetent != InspectorDetent.PEEK && animatedInspectorHeight > 1.dp) {
                     val selectedKey = builderState.selectedPath?.joinToString(".")
                     val styleScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
                     val moveScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
@@ -1460,11 +1483,25 @@ fun WidgetStudioScreen(
             enter = fadeIn(AetherMotion.standardSpring()),
             exit = fadeOut(AetherMotion.standardSpring())
         ) {
-            WidgetJsonEditorOverlay(
-                bundle = bundle,
-                repository = repository,
-                wallpaperBitmap = wallpaperBitmap,
-                useLiveSystemWallpaper = useLiveSystemWallpaper,
+            Box(modifier = Modifier.fillMaxSize()) {
+                // Sibling backdrop consumes unconsumed touches so taps never bleed into invisible Studio controls.
+                Box(
+                    modifier = Modifier
+                        .matchParentSize()
+                        .pointerInput(Unit) {
+                            awaitPointerEventScope {
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Main)
+                                    event.changes.forEach { if (!it.isConsumed) it.consume() }
+                                }
+                            }
+                        }
+                )
+                WidgetJsonEditorOverlay(
+                    bundle = bundle,
+                    repository = repository,
+                    wallpaperBitmap = wallpaperBitmap,
+                    useLiveSystemWallpaper = useLiveSystemWallpaper,
                 toggleStates = config.toggleStates,
                 jsonDraft = jsonDraft,
                 jsonBaseline = jsonBaseline,
@@ -1569,7 +1606,8 @@ fun WidgetStudioScreen(
                     onBanner(msg, AetherBannerTone.SUCCESS)
                 },
                 onBanner = onBanner
-            )
+                )
+            }
         }
 
         DiscardChangesDialog(
@@ -2212,7 +2250,6 @@ private fun WidgetJsonEditorOverlay(
             .fillMaxSize()
             .background(AetherColors.Canvas)
             .imePadding()
-            .pointerInput(Unit) {}
     ) {
         Row(
             modifier = Modifier
@@ -2505,6 +2542,22 @@ private fun StageBackdropCanvas(
                         Brush.verticalGradient(
                             listOf(
                                 AetherColors.Canvas.copy(alpha = if (AetherColors.IsDark) 0.58f else 0.80f),
+                                Color.Transparent
+                            )
+                        )
+                    )
+            )
+        }
+    } else if (useLiveSystemWallpaper) {
+        Box(modifier = modifier.background(Color.Transparent)) {
+            Box(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .height(108.dp)
+                    .background(
+                        Brush.verticalGradient(
+                            listOf(
+                                AetherColors.Canvas.copy(alpha = if (AetherColors.IsDark) 0.52f else 0.78f),
                                 Color.Transparent
                             )
                         )

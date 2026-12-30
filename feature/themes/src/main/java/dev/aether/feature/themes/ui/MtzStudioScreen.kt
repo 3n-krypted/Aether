@@ -18,6 +18,8 @@ import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.animation.shrinkVertically
 import androidx.compose.animation.togetherWith
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.Image
@@ -342,6 +344,8 @@ fun MtzStudioScreen(
     var mixTargetTheme by remember { mutableStateOf<ThemePackage?>(null) }
     var mixTargetModules by remember { mutableStateOf<List<MtzModuleItem>>(emptyList()) }
     var isLoadingMixModules by remember { mutableStateOf(false) }
+    var mixLoadJob by remember { mutableStateOf<Job?>(null) }
+    var rawXmlLoadJob by remember { mutableStateOf<Job?>(null) }
 
     var pendingImageTarget by remember { mutableStateOf<PendingImageTarget?>(null) }
     var filePickerImageTarget by remember { mutableStateOf<PendingImageTarget?>(null) }
@@ -371,9 +375,13 @@ fun MtzStudioScreen(
         }
     }
 
+    val latestSourceIconsZipRef = remember { arrayOf<File?>(null) }
+    latestSourceIconsZipRef[0] = workspace?.sourceIconsZipFile
     DisposableEffect(workDir) {
         onDispose {
-            MtzStudioEngine.releaseZip()
+            mixLoadJob?.cancel()
+            rawXmlLoadJob?.cancel()
+            latestSourceIconsZipRef[0]?.let { MtzStudioEngine.releaseZip(it) }
             MtzIconThumbCache.clear()
             repository.scheduleDeleteDir(workDir)
         }
@@ -764,6 +772,8 @@ fun MtzStudioScreen(
         enabled = isBuilding ||
             filePickerImageTarget != null ||
             showDiscard ||
+            rawXmlEditorIconKey != null ||
+            showBulkAnimSheet ||
             showOverflowSheet ||
             showWidgetAttachPicker ||
             mixTargetTheme != null ||
@@ -776,13 +786,23 @@ fun MtzStudioScreen(
             isBuilding -> Unit
             filePickerImageTarget != null -> filePickerImageTarget = null
             showDiscard -> showDiscard = false
+            rawXmlEditorIconKey != null -> rawXmlEditorIconKey = null
+            showBulkAnimSheet -> showBulkAnimSheet = false
             showOverflowSheet -> showOverflowSheet = false
             showWidgetAttachPicker -> if (!isAttachingWidgets) showWidgetAttachPicker = false
             mixTargetTheme != null -> {
+                mixLoadJob?.cancel()
+                mixLoadJob = null
+                isLoadingMixModules = false
                 mixTargetTheme = null
                 mixTargetModules = emptyList()
             }
-            showMixThemePicker -> showMixThemePicker = false
+            showMixThemePicker -> {
+                mixLoadJob?.cancel()
+                mixLoadJob = null
+                isLoadingMixModules = false
+                showMixThemePicker = false
+            }
             selectedSpecialAsset != null -> selectedSpecialAsset = null
             selectedIconKey != null -> selectedIconKey = null
             showAppPicker -> showAppPicker = false
@@ -1186,20 +1206,26 @@ fun MtzStudioScreen(
                     selectedIconKey = null
                     launchFileImagePick(PendingImageTarget.AnimGlyphLayer(path, pkg))
                 },
-                onOpenRawXml = {
-                    val curAnim = displayIcon.animation ?: IconAnimEdit()
+                onOpenRawXml = { curAnim ->
+                    val targetIcon = displayIcon
+                    val currentWsDir = ws.workDir
+                    val sourceZip = ws.sourceIconsZipFile
                     val generated = MamlIconGenerator.generateManifest(curAnim.preset, curAnim.layered, curAnim.canvasSize)
-                    scope.launch {
+                    selectedIconKey = null
+                    rawXmlLoadJob?.cancel()
+                    rawXmlLoadJob = scope.launch {
                         val existing = if (curAnim.state == IconAnimState.RAW_XML && !curAnim.customManifestXml.isNullOrBlank()) {
                             curAnim.customManifestXml
                         } else if (curAnim.state == IconAnimState.EXISTING) {
-                            MtzStudioEngine.loadExistingAnimManifest(ws.sourceIconsZipFile, displayIcon.packageKey, curAnim.sourcePackageDir)
+                            MtzStudioEngine.loadExistingAnimManifest(sourceZip, targetIcon.packageKey, curAnim.sourcePackageDir)
                         } else {
                             null
                         }
-                        rawXmlInitial = existing ?: generated
-                        rawXmlReset = generated
-                        rawXmlEditorIconKey = displayIcon.entryPath
+                        if (workspace?.workDir == currentWsDir) {
+                            rawXmlInitial = existing ?: generated
+                            rawXmlReset = generated
+                            rawXmlEditorIconKey = targetIcon.entryPath
+                        }
                     }
                 },
                 onReplacePng = {
@@ -1261,10 +1287,10 @@ fun MtzStudioScreen(
             val staticCount = iconSummary.first - animatedCount
             val sampleIcon = iconSummary.third
             val sampleLayered = sampleIcon?.animation?.layered == true
-            var sampleThumb by remember(sampleIcon?.entryPath, sampleIcon?.overrideFilePath) {
+            var sampleThumb by remember(ws.sourceIconsZipFile, sampleIcon?.entryPath, sampleIcon?.overrideFilePath) {
                 mutableStateOf<Bitmap?>(sampleIcon?.let { MtzStudioEngine.peekIconThumb(ws.sourceIconsZipFile, it) })
             }
-            var sampleBaseBmp by remember(sampleIcon?.entryPath, sampleIcon?.animation?.baseFilePath) {
+            var sampleBaseBmp by remember(ws.sourceIconsZipFile, sampleIcon?.entryPath, sampleIcon?.animation?.baseFilePath) {
                 mutableStateOf<Bitmap?>(
                     sampleIcon?.takeIf { sampleLayered }?.let {
                         MtzStudioEngine.peekAnimLayerThumb(
@@ -1277,7 +1303,7 @@ fun MtzStudioScreen(
                     }
                 )
             }
-            var sampleGlyphBmp by remember(sampleIcon?.entryPath, sampleIcon?.animation?.glyphFilePath) {
+            var sampleGlyphBmp by remember(ws.sourceIconsZipFile, sampleIcon?.entryPath, sampleIcon?.animation?.glyphFilePath) {
                 mutableStateOf<Bitmap?>(
                     sampleIcon?.takeIf { sampleLayered }?.let {
                         MtzStudioEngine.peekAnimLayerThumb(
@@ -1290,26 +1316,32 @@ fun MtzStudioScreen(
                     }
                 )
             }
-            LaunchedEffect(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.overrideFilePath, sampleIcon?.animation?.baseFilePath, sampleIcon?.animation?.glyphFilePath, sampleLayered) {
+            LaunchedEffect(showBulkAnimSheet, ws.sourceIconsZipFile, sampleIcon?.entryPath, sampleIcon?.overrideFilePath, sampleIcon?.animation?.baseFilePath, sampleIcon?.animation?.glyphFilePath, sampleLayered) {
                 if (showBulkAnimSheet && sampleIcon != null) {
-                    if (sampleThumb == null) {
-                        sampleThumb = MtzStudioEngine.loadIconThumb(ws.sourceIconsZipFile, sampleIcon, 256)
+                    val curWsDir = ws.workDir
+                    val loadedThumb = MtzStudioEngine.loadIconThumb(ws.sourceIconsZipFile, sampleIcon, 256)
+                    if (workspace?.workDir == curWsDir) {
+                        sampleThumb = loadedThumb
                     }
                     if (sampleLayered) {
-                        sampleBaseBmp = MtzStudioEngine.loadAnimLayerThumb(
+                        val loadedBase = MtzStudioEngine.loadAnimLayerThumb(
                             sourceIconsZipFile = ws.sourceIconsZipFile,
                             packageKey = sampleIcon.packageKey,
                             layerFileName = "1.png",
                             overridePath = sampleIcon.animation?.baseFilePath,
                             sourceDir = sampleIcon.animation?.sourcePackageDir
                         )
-                        sampleGlyphBmp = MtzStudioEngine.loadAnimLayerThumb(
+                        val loadedGlyph = MtzStudioEngine.loadAnimLayerThumb(
                             sourceIconsZipFile = ws.sourceIconsZipFile,
                             packageKey = sampleIcon.packageKey,
                             layerFileName = "2.png",
                             overridePath = sampleIcon.animation?.glyphFilePath,
                             sourceDir = sampleIcon.animation?.sourcePackageDir
                         )
+                        if (workspace?.workDir == curWsDir) {
+                            sampleBaseBmp = loadedBase
+                            sampleGlyphBmp = loadedGlyph
+                        }
                     } else {
                         sampleBaseBmp = null
                         sampleGlyphBmp = null
@@ -1639,6 +1671,9 @@ fun MtzStudioScreen(
             visible = showMixThemePicker || mixTargetTheme != null,
             title = mixTargetTheme?.title ?: "Import Module From…",
             onDismiss = {
+                mixLoadJob?.cancel()
+                mixLoadJob = null
+                isLoadingMixModules = false
                 mixTargetTheme = null
                 mixTargetModules = emptyList()
                 showMixThemePicker = false
@@ -1650,7 +1685,7 @@ fun MtzStudioScreen(
             AnimatedContent(
                 targetState = mixTargetTheme,
                 transitionSpec = {
-                    fadeIn(AetherMotion.tabFadeIn()) togetherWith fadeOut(AetherMotion.tabFadeOut())
+                    (fadeIn(AetherMotion.tabFadeIn()) togetherWith fadeOut(AetherMotion.tabFadeOut())) using null
                 },
                 label = "mixThemeSheetContent"
             ) { targetTheme ->
@@ -1675,11 +1710,17 @@ fun MtzStudioScreen(
                                         trailingText = "${candidate.modules.size} mod",
                                         showChevron = true,
                                         onClick = {
+                                            if (mixTargetTheme != null) return@AetherActionRow
+                                            mixLoadJob?.cancel()
                                             mixTargetTheme = candidate
+                                            mixTargetModules = emptyList()
                                             isLoadingMixModules = true
-                                            scope.launch {
-                                                mixTargetModules = MtzStudioEngine.inspectExternalModules(candidate)
-                                                isLoadingMixModules = false
+                                            mixLoadJob = scope.launch {
+                                                val mods = MtzStudioEngine.inspectExternalModules(candidate)
+                                                if (mixTargetTheme?.id == candidate.id) {
+                                                    mixTargetModules = mods
+                                                    isLoadingMixModules = false
+                                                }
                                             }
                                         }
                                     )
@@ -1700,6 +1741,9 @@ fun MtzStudioScreen(
                             style = AetherButtonStyle.OUTLINED,
                             compact = true,
                             onClick = {
+                                mixLoadJob?.cancel()
+                                mixLoadJob = null
+                                isLoadingMixModules = false
                                 mixTargetTheme = null
                                 mixTargetModules = emptyList()
                             }
@@ -1732,6 +1776,10 @@ fun MtzStudioScreen(
                                                 labelColor = AetherColors.Accent,
                                                 trailingText = MtzStudioEngine.formatBytes(extMod.sizeBytes),
                                                 onClick = {
+                                                    if (mixTargetTheme?.id != targetTheme.id) return@AetherActionRow
+                                                    mixLoadJob?.cancel()
+                                                    mixLoadJob = null
+                                                    isLoadingMixModules = false
                                                     updateWorkspace { cur ->
                                                         cur.copy(modules = cur.modules.filterNot { it.key == extMod.key } + extMod)
                                                     }
@@ -2036,19 +2084,11 @@ private fun MtzIconsTab(
     }
     LaunchedEffect(workspace.iconPatternFilePath, imageVersionTick) {
         val path = workspace.iconPatternFilePath
-        if (path.isNullOrBlank()) {
-            patternThumb = null
-        } else {
-            MtzStudioEngine.loadDiskThumb(path, 144)?.let { patternThumb = it }
-        }
+        patternThumb = if (path.isNullOrBlank()) null else MtzStudioEngine.loadDiskThumb(path, 144)
     }
     LaunchedEffect(workspace.folderBgFilePath, imageVersionTick) {
         val path = workspace.folderBgFilePath
-        if (path.isNullOrBlank()) {
-            folderThumb = null
-        } else {
-            MtzStudioEngine.loadDiskThumb(path, 144)?.let { folderThumb = it }
-        }
+        folderThumb = if (path.isNullOrBlank()) null else MtzStudioEngine.loadDiskThumb(path, 144)
     }
 
     var customHexDraft by remember(workspace.transformConfig.glyphColorHex) {
@@ -2775,7 +2815,7 @@ private fun MtzIconEditorSheet(
     onDeleteCustomPreset: (IconAnimPreset) -> Unit,
     onPickBaseLayer: () -> Unit,
     onPickGlyphLayer: () -> Unit,
-    onOpenRawXml: () -> Unit,
+    onOpenRawXml: (IconAnimEdit) -> Unit,
     onReplacePng: () -> Unit,
     onReplaceFromFiles: () -> Unit,
     onDownloadPng: () -> Unit,
@@ -2815,14 +2855,30 @@ private fun MtzIconEditorSheet(
     var showAnimTweaks by remember(icon.entryPath) { mutableStateOf(false) }
     var savingPreset by remember(icon.entryPath) { mutableStateOf(false) }
     var presetNameDraft by remember(icon.entryPath) { mutableStateOf("") }
+    val sheetScrollState = rememberScrollState()
 
     val anim = icon.animation ?: IconAnimEdit()
-    val activePreset = anim.preset
-
-    LaunchedEffect(sourceIconsZip, icon.entryPath, icon.overrideFilePath) {
-        MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 256)?.let { previewBmp = it }
+    var draftAnim by remember(icon.entryPath, anim) { mutableStateOf(anim) }
+    val activePreset = draftAnim.preset
+    val flushDraftIfDirty: () -> Unit = {
+        if (draftAnim != anim) {
+            onUpdateAnimation(draftAnim)
+        }
     }
-    LaunchedEffect(sourceIconsZip, icon.entryPath, icon.animation?.baseFilePath, icon.animation?.glyphFilePath, icon.animation?.layered) {
+    LaunchedEffect(draftAnim, visible) {
+        if (!visible || draftAnim == anim) return@LaunchedEffect
+        delay(150L)
+        if (draftAnim != anim) {
+            onUpdateAnimation(draftAnim)
+        }
+    }
+
+    LaunchedEffect(visible, sourceIconsZip, icon.entryPath, icon.overrideFilePath) {
+        if (!visible) return@LaunchedEffect
+        previewBmp = MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 256)
+    }
+    LaunchedEffect(visible, sourceIconsZip, icon.entryPath, icon.animation?.baseFilePath, icon.animation?.glyphFilePath, icon.animation?.layered) {
+        if (!visible) return@LaunchedEffect
         if (icon.animation?.layered == true) {
             animBaseBmp = MtzStudioEngine.loadAnimLayerThumb(
                 sourceIconsZipFile = sourceIconsZip,
@@ -2847,12 +2903,15 @@ private fun MtzIconEditorSheet(
     AetherModalSheet(
         visible = visible,
         title = icon.packageKey.substringAfterLast('.'),
-        onDismiss = onDismiss
+        onDismiss = {
+            flushDraftIfDirty()
+            onDismiss()
+        }
     ) {
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(sheetScrollState),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
@@ -2961,29 +3020,31 @@ private fun MtzIconEditorSheet(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             BasicText(
-                                text = anim.statusLabel(),
+                                text = draftAnim.statusLabel(),
                                 style = AetherTypography.TabLabel.copy(
-                                    color = if (anim.isActive) AetherColors.Accent else AetherColors.LabelTertiary
+                                    color = if (draftAnim.isActive) AetherColors.Accent else AetherColors.LabelTertiary
                                 )
                             )
                             AetherSwitch(
-                                checked = anim.isActive,
+                                checked = draftAnim.isActive,
                                 onCheckedChange = { enabled ->
                                     if (enabled) {
-                                        onUpdateAnimation(
-                                            anim.copy(
-                                                state = IconAnimState.GENERATED,
-                                                preset = if (anim.state == IconAnimState.REMOVED || anim.state == IconAnimState.NONE) {
-                                                    activePreset
-                                                } else {
-                                                    anim.preset
-                                                },
-                                                canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
-                                            )
+                                        val next = draftAnim.copy(
+                                            state = IconAnimState.GENERATED,
+                                            preset = if (draftAnim.state == IconAnimState.REMOVED || draftAnim.state == IconAnimState.NONE) {
+                                                activePreset
+                                            } else {
+                                                draftAnim.preset
+                                            },
+                                            canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
                                         )
+                                        draftAnim = next
+                                        onUpdateAnimation(next)
                                         replayTick++
                                     } else {
-                                        onUpdateAnimation(anim.copy(state = IconAnimState.REMOVED))
+                                        val next = draftAnim.copy(state = IconAnimState.REMOVED)
+                                        draftAnim = next
+                                        onUpdateAnimation(next)
                                     }
                                 }
                             )
@@ -2992,21 +3053,21 @@ private fun MtzIconEditorSheet(
 
                     IconAnimPresetStrip(
                         presets = presets,
-                        selectedId = if (anim.isActive) activePreset.id else "",
+                        selectedId = if (draftAnim.isActive) activePreset.id else "",
                         onSelect = { chosen ->
-                            onUpdateAnimation(
-                                anim.copy(
-                                    state = IconAnimState.GENERATED,
-                                    preset = chosen,
-                                    canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
-                                )
+                            val next = draftAnim.copy(
+                                state = IconAnimState.GENERATED,
+                                preset = chosen,
+                                canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
                             )
+                            draftAnim = next
+                            onUpdateAnimation(next)
                             replayTick++
                         },
                         onDeleteCustom = onDeleteCustomPreset
                     )
 
-                    if (anim.isActive) {
+                    if (draftAnim.isActive) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
                             horizontalArrangement = Arrangement.spacedBy(8.dp)
@@ -3023,7 +3084,10 @@ private fun MtzIconEditorSheet(
                                 icon = Icons.Rounded.Code,
                                 style = AetherButtonStyle.OUTLINED,
                                 compact = true,
-                                onClick = onOpenRawXml,
+                                onClick = {
+                                    flushDraftIfDirty()
+                                    onOpenRawXml(draftAnim)
+                                },
                                 modifier = Modifier.weight(1f)
                             )
                         }
@@ -3031,19 +3095,20 @@ private fun MtzIconEditorSheet(
                         if (showAnimTweaks) {
                             IconAnimQuickTweaks(
                                 preset = activePreset,
-                                showRecoilToggle = anim.layered,
+                                showRecoilToggle = draftAnim.layered,
+                                isParentScrolling = sheetScrollState.isScrollInProgress,
                                 onPresetChange = { tweaked ->
                                     val discreteChange = tweaked.id != activePreset.id ||
                                         tweaked.direction != activePreset.direction ||
                                         tweaked.easing != activePreset.easing ||
                                         tweaked.baseRecoil != activePreset.baseRecoil
-                                    onUpdateAnimation(
-                                        anim.copy(
-                                            state = IconAnimState.GENERATED,
-                                            preset = tweaked
-                                        )
+                                    val next = draftAnim.copy(
+                                        state = IconAnimState.GENERATED,
+                                        preset = tweaked
                                     )
+                                    draftAnim = next
                                     if (discreteChange) {
+                                        onUpdateAnimation(next)
                                         replayTick++
                                     }
                                 }
@@ -3093,7 +3158,9 @@ private fun MtzIconEditorSheet(
                                                 isBuiltIn = false
                                             )
                                             onSaveCustomPreset(saved)
-                                            onUpdateAnimation(anim.copy(state = IconAnimState.GENERATED, preset = saved))
+                                            val next = draftAnim.copy(state = IconAnimState.GENERATED, preset = saved)
+                                            draftAnim = next
+                                            onUpdateAnimation(next)
                                             presetNameDraft = ""
                                             savingPreset = false
                                         }
@@ -3253,15 +3320,20 @@ private fun MtzSpecialAssetSheet(
     var previewBmp by remember(filePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(filePath, 256))
     }
-    LaunchedEffect(filePath, imageVersionTick) {
+    var hasFile by remember(filePath) { mutableStateOf(false) }
+    LaunchedEffect(visible, filePath, imageVersionTick) {
+        if (!visible) return@LaunchedEffect
         if (filePath.isNullOrBlank()) {
             previewBmp = null
+            hasFile = false
         } else {
-            MtzStudioEngine.loadDiskThumb(filePath, 256)?.let { previewBmp = it }
+            val loaded = MtzStudioEngine.loadDiskThumb(filePath, 256)
+            val exists = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
+                File(filePath).isFile
+            }
+            previewBmp = loaded
+            hasFile = exists
         }
-    }
-    val hasFile = remember(filePath, imageVersionTick) {
-        !filePath.isNullOrBlank() && File(filePath).isFile
     }
 
     AetherModalSheet(
@@ -3583,27 +3655,15 @@ private fun MtzInfoTab(
 
     LaunchedEffect(workspace.previewFilePath, imageVersionTick) {
         val path = workspace.previewFilePath
-        if (path.isNullOrBlank()) {
-            previewBmp = null
-        } else {
-            MtzStudioEngine.loadDiskThumb(path, 320)?.let { previewBmp = it }
-        }
+        previewBmp = if (path.isNullOrBlank()) null else MtzStudioEngine.loadDiskThumb(path, 320)
     }
     LaunchedEffect(workspace.homeWallpaperFilePath, imageVersionTick) {
         val path = workspace.homeWallpaperFilePath
-        if (path.isNullOrBlank()) {
-            homeWpBmp = null
-        } else {
-            MtzStudioEngine.loadDiskThumb(path, 320)?.let { homeWpBmp = it }
-        }
+        homeWpBmp = if (path.isNullOrBlank()) null else MtzStudioEngine.loadDiskThumb(path, 320)
     }
     LaunchedEffect(workspace.lockWallpaperFilePath, imageVersionTick) {
         val path = workspace.lockWallpaperFilePath
-        if (path.isNullOrBlank()) {
-            lockWpBmp = null
-        } else {
-            MtzStudioEngine.loadDiskThumb(path, 320)?.let { lockWpBmp = it }
-        }
+        lockWpBmp = if (path.isNullOrBlank()) null else MtzStudioEngine.loadDiskThumb(path, 320)
     }
 
     Column(

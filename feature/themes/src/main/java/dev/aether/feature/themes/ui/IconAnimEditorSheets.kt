@@ -15,6 +15,7 @@ import androidx.compose.foundation.layout.height
 import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -27,10 +28,10 @@ import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material3.Surface
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import kotlinx.coroutines.Dispatchers
@@ -132,7 +133,8 @@ fun IconAnimQuickTweaks(
     preset: IconAnimPreset,
     showRecoilToggle: Boolean,
     onPresetChange: (IconAnimPreset) -> Unit,
-    modifier: Modifier = Modifier
+    modifier: Modifier = Modifier,
+    isParentScrolling: Boolean = false
 ) {
     val totalEndMs = remember(preset) { MamlIconGenerator.estimatedEndMs(preset) }
     val budgetMs = BuiltInIconAnimPresets.HYPEROS_CLOSE_WINDOW_MS
@@ -197,6 +199,7 @@ fun IconAnimQuickTweaks(
             ExpressiveSlider(
                 value = preset.durationMs.toFloat().coerceIn(150f, 750f),
                 valueRange = 150f..750f,
+                isParentScrolling = isParentScrolling,
                 onValueChange = { v ->
                     val raw = preset.copy(durationMs = ((v / 10f).roundToInt() * 10).coerceIn(150, 750))
                     onPresetChange(MamlIconGenerator.fitDelayToHyperOsWindow(raw))
@@ -223,6 +226,7 @@ fun IconAnimQuickTweaks(
             ExpressiveSlider(
                 value = preset.delayMs.toFloat(),
                 valueRange = 0f..500f,
+                isParentScrolling = isParentScrolling,
                 onValueChange = { v ->
                     val raw = preset.copy(delayMs = ((v / 5f).roundToInt() * 5).coerceIn(0, 500))
                     onPresetChange(MamlIconGenerator.fitToHyperOsWindow(raw))
@@ -249,6 +253,7 @@ fun IconAnimQuickTweaks(
             ExpressiveSlider(
                 value = preset.intensity,
                 valueRange = 0.3f..2.0f,
+                isParentScrolling = isParentScrolling,
                 onValueChange = { v ->
                     onPresetChange(preset.copy(intensity = ((v * 20f).roundToInt() / 20f).coerceIn(0.1f, 2.5f)))
                 }
@@ -357,7 +362,7 @@ fun IconAnimBulkSheet(
     onRemoveAll: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var draftPreset by remember(visible) {
+    var draftPreset by remember {
         mutableStateOf(
             initialDraftPreset
                 ?.takeIf { saved -> presets.any { it.id == saved.id } }
@@ -366,9 +371,30 @@ fun IconAnimBulkSheet(
                 ?: BuiltInIconAnimPresets.DEFAULT
         )
     }
-    var replayTick by remember(visible) { mutableIntStateOf(0) }
-    var savingName by remember(visible) { mutableStateOf(false) }
-    var nameDraft by remember(visible) { mutableStateOf("") }
+    var userEditedDraft by remember { mutableStateOf(false) }
+    var replayTick by remember { mutableIntStateOf(0) }
+    var savingName by remember { mutableStateOf(false) }
+    var nameDraft by remember { mutableStateOf("") }
+    val scrollState = rememberScrollState()
+    LaunchedEffect(visible) {
+        if (visible) {
+            draftPreset = initialDraftPreset
+                ?.takeIf { saved -> presets.any { it.id == saved.id } }
+                ?.let { MamlIconGenerator.fitDelayToHyperOsWindow(it) }
+                ?: presets.firstOrNull()
+                ?: BuiltInIconAnimPresets.DEFAULT
+            userEditedDraft = false
+            replayTick = 0
+            savingName = false
+            nameDraft = ""
+            scrollState.scrollTo(0)
+        }
+    }
+    LaunchedEffect(initialDraftPreset, presets) {
+        if (visible && !userEditedDraft && initialDraftPreset != null && presets.any { it.id == initialDraftPreset.id }) {
+            draftPreset = MamlIconGenerator.fitDelayToHyperOsWindow(initialDraftPreset)
+        }
+    }
 
     AetherModalSheet(
         visible = visible,
@@ -381,7 +407,7 @@ fun IconAnimBulkSheet(
         Column(
             modifier = Modifier
                 .fillMaxWidth()
-                .verticalScroll(rememberScrollState()),
+                .verticalScroll(scrollState),
             verticalArrangement = Arrangement.spacedBy(14.dp)
         ) {
             Row(
@@ -437,6 +463,7 @@ fun IconAnimBulkSheet(
                 presets = presets,
                 selectedId = draftPreset.id,
                 onSelect = {
+                    userEditedDraft = true
                     draftPreset = it
                     onCommitEditorState?.invoke(it)
                     replayTick++
@@ -444,6 +471,7 @@ fun IconAnimBulkSheet(
                 onDeleteCustom = { custom ->
                     onDeleteCustomPreset(custom)
                     if (draftPreset.id == custom.id) {
+                        userEditedDraft = true
                         val fallback = presets.firstOrNull { it.id != custom.id } ?: BuiltInIconAnimPresets.DEFAULT
                         draftPreset = fallback
                         onCommitEditorState?.invoke(fallback)
@@ -460,11 +488,13 @@ fun IconAnimBulkSheet(
                 IconAnimQuickTweaks(
                     preset = draftPreset,
                     showRecoilToggle = true,
+                    isParentScrolling = scrollState.isScrollInProgress,
                     onPresetChange = { next ->
                         val discreteChange = next.id != draftPreset.id ||
                             next.direction != draftPreset.direction ||
                             next.easing != draftPreset.easing ||
                             next.baseRecoil != draftPreset.baseRecoil
+                        userEditedDraft = true
                         draftPreset = next
                         onEditorStateChange?.invoke(next)
                         if (discreteChange) {
@@ -519,6 +549,7 @@ fun IconAnimBulkSheet(
                                 isBuiltIn = false
                             )
                             onSaveCustomPreset(saved)
+                            userEditedDraft = true
                             draftPreset = saved
                             onCommitEditorState?.invoke(saved)
                             nameDraft = ""
@@ -585,18 +616,26 @@ fun MamlRawXmlEditorSheet(
     onSaveXml: (String) -> Unit,
     onDismiss: () -> Unit
 ) {
-    var xmlDraft by remember(visible, initialXml) { mutableStateOf(initialXml) }
-    val validation by produceState<Result<Int>?>(
-        initialValue = null,
-        key1 = xmlDraft,
-        key2 = visible
-    ) {
-        if (!visible) return@produceState
-        value = null
+    var xmlDraft by remember { mutableStateOf(initialXml) }
+    var validation by remember { mutableStateOf<Result<Int>?>(null) }
+    var isValidating by remember { mutableStateOf(false) }
+    LaunchedEffect(visible, initialXml) {
+        if (visible) {
+            xmlDraft = initialXml
+            validation = withContext(Dispatchers.Default) {
+                MamlIconGenerator.validateManifestXml(initialXml)
+            }
+            isValidating = false
+        }
+    }
+    LaunchedEffect(xmlDraft, visible) {
+        if (!visible) return@LaunchedEffect
+        isValidating = true
         if (xmlDraft != initialXml) delay(120L)
-        value = withContext(Dispatchers.Default) {
+        validation = withContext(Dispatchers.Default) {
             MamlIconGenerator.validateManifestXml(xmlDraft)
         }
+        isValidating = false
     }
 
     AetherModalSheet(
@@ -605,7 +644,9 @@ fun MamlRawXmlEditorSheet(
         onDismiss = onDismiss
     ) {
         Column(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .verticalScroll(rememberScrollState()),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
             val resolvedValidation = validation
@@ -613,6 +654,7 @@ fun MamlRawXmlEditorSheet(
             val isError = resolvedValidation?.isFailure == true
             val statusText = when {
                 resolvedValidation == null -> "Validating MAML XML…"
+                isValid && isValidating -> "Valid MAML <Icon> · checking changes…"
                 isValid -> "Valid MAML <Icon> · canvas ${resolvedValidation.getOrNull()}×${resolvedValidation.getOrNull()}"
                 else -> "XML error: ${resolvedValidation.exceptionOrNull()?.message ?: "Invalid syntax"}"
             }
@@ -649,7 +691,7 @@ fun MamlRawXmlEditorSheet(
                     textStyle = AetherTypography.MonoSmall.copy(
                         color = AetherColors.LabelPrimary
                     ),
-                    modifier = Modifier.fillMaxWidth()
+                    modifier = Modifier.widthIn(min = 320.dp)
                 )
             }
 

@@ -94,6 +94,7 @@ import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.ui.WidgetStudioScreen
 import dev.aether.feature.widgets.ui.WidgetsScreen
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
@@ -172,6 +173,7 @@ fun AetherRoot(
     replaceAppWidgetId: Int? = null,
     replaceSlotName: String? = null,
     onClearReplaceTarget: () -> Unit = {},
+    isWindowTranslucent: Boolean = false,
     onRevealSystemWallpaperChange: (Boolean) -> Unit = {}
 ) {
     val reducedMotion = rememberReducedMotion()
@@ -217,12 +219,16 @@ fun AetherRoot(
         widgetOverlaySettled &&
         widgetBackIdle &&
         !widgetBackCommitted
+    val clearWindowCanvas = effectiveRevealSystemWallpaper && isWindowTranslucent
     val latestOnRevealWallpaper by rememberUpdatedState(onRevealSystemWallpaperChange)
     LaunchedEffect(effectiveRevealSystemWallpaper) {
         latestOnRevealWallpaper(effectiveRevealSystemWallpaper)
     }
-    val applyRoute: (Int) -> Unit = remember {
+    var pendingAfterSheetJob by remember { mutableStateOf<Job?>(null) }
+    val applyRoute: (Int) -> Unit = remember(container.updater) {
         { tab ->
+            pendingAfterSheetJob?.cancel()
+            pendingAfterSheetJob = null
             selectedTabIndex = tab.coerceIn(0, AetherTab.entries.lastIndex)
             previewWallpaper = null
             studioWidget = null
@@ -231,6 +237,7 @@ fun AetherRoot(
             showShizukuSheet = false
             showSettingsSheet = false
             showAetherEngineSheet = false
+            container.updater.dismissSheet(rememberDismissal = false)
             isSelectionModeActive = false
             if (revealSystemWallpaper) {
                 revealSystemWallpaper = false
@@ -304,8 +311,10 @@ fun AetherRoot(
         )
     }
 
+    var shizukuWallpaperEpoch by remember { mutableIntStateOf(0) }
     LaunchedEffect(shizukuState) {
         if (shizukuState is ShizukuState.Connected) {
+            shizukuWallpaperEpoch++
             container.themes.cleanupLegacyAccessibilityGuard()
         }
     }
@@ -412,14 +421,20 @@ fun AetherRoot(
 
     val runAfterActiveSheetCloses: (() -> Unit) -> Unit = remember(scope) {
         { action ->
+            pendingAfterSheetJob?.cancel()
             if (!AetherModalSheetState.isAnySheetOpen) {
+                pendingAfterSheetJob = null
                 action()
             } else {
-                scope.launch {
-                    withTimeoutOrNull(350L) {
+                pendingAfterSheetJob = scope.launch {
+                    val closed = withTimeoutOrNull(350L) {
                         snapshotFlow { AetherModalSheetState.activeSheetCount }.first { it == 0 }
+                        true
+                    } == true
+                    if (closed && AetherModalSheetState.activeSheetCount == 0) {
+                        action()
                     }
-                    action()
+                    pendingAfterSheetJob = null
                 }
             }
         }
@@ -495,7 +510,7 @@ fun AetherRoot(
         modifier = Modifier
             .fillMaxSize()
             .then(
-                if (effectiveRevealSystemWallpaper) {
+                if (clearWindowCanvas) {
                     // Explicitly clear the translucent buffer each frame so moving elements never smear.
                     Modifier.drawBehind {
                         drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
@@ -509,6 +524,8 @@ fun AetherRoot(
             items = navItems,
             selectedIndex = selectedTabIndex,
             onSelect = {
+                pendingAfterSheetJob?.cancel()
+                pendingAfterSheetJob = null
                 isSelectionModeActive = false
                 selectedTabIndex = it
             },
@@ -540,7 +557,7 @@ fun AetherRoot(
                     }
                 )
                 .graphicsLayer {
-                    alpha = if (effectiveRevealSystemWallpaper) 0f else 1f
+                    alpha = if (clearWindowCanvas) 0f else 1f
                     val p = if (!reducedMotion && hasOpenOverlay) activeBackProgressProvider() else 0f
                     if (p > 0.0001f) {
                         if (activeBackEdgeProvider() == BackEventCompat.EDGE_LEFT) {
@@ -714,7 +731,7 @@ fun AetherRoot(
             }
         }
 
-        if (!effectiveRevealSystemWallpaper && hasOpenOverlay) {
+        if (!clearWindowCanvas && hasOpenOverlay) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -788,8 +805,9 @@ fun AetherRoot(
                             edgeProvider = { previewBackEdge }
                         )
                         .background(MaterialTheme.colorScheme.surface)
-                        .consumeOverlayTouches()
                 ) {
+                    // Sibling backdrop catcher prevents bleed-through without intercepting child Final pass.
+                    Box(modifier = Modifier.matchParentSize().consumeOverlayTouches())
                     WallpaperPreviewScreen(
                         item = item,
                         config = wallpaperConfig,
@@ -882,10 +900,10 @@ fun AetherRoot(
                             edgeProvider = { widgetBackEdge }
                         )
                         .background(
-                            if (effectiveRevealSystemWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface
+                            if (clearWindowCanvas) Color.Transparent else MaterialTheme.colorScheme.surface
                         )
-                        .consumeOverlayTouches()
                 ) {
+                    Box(modifier = Modifier.matchParentSize().consumeOverlayTouches())
                     WidgetStudioScreen(
                         bundle = bundle,
                         repository = container.widgets,
@@ -902,7 +920,8 @@ fun AetherRoot(
                         onRevealSystemWallpaperChange = { show ->
                             revealSystemWallpaper = show
                         },
-                        wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
+                        effectiveRevealSystemWallpaper = clearWindowCanvas,
+                        wallpaperRefreshKey = shizukuWallpaperEpoch,
                         filePickerBackend = filePickerBackend,
                         onFetchSystemWallpaperFile = {
                             withContext(Dispatchers.IO) {
@@ -1058,8 +1077,8 @@ fun AetherRoot(
                             edgeProvider = { mtzBackEdge }
                         )
                         .background(MaterialTheme.colorScheme.surface)
-                        .consumeOverlayTouches()
                 ) {
+                    Box(modifier = Modifier.matchParentSize().consumeOverlayTouches())
                     MtzStudioScreen(
                         sourceTheme = (target as? MtzStudioTarget.Edit)?.theme,
                         repository = container.themes,

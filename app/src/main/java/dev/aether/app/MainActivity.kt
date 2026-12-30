@@ -40,8 +40,9 @@ class MainActivity : ComponentActivity() {
     private var routeRequestSeq by mutableLongStateOf(0L)
     private var routeTargetTab by mutableIntStateOf(0)
     private var revealSystemWallpaper by mutableStateOf(false)
+    private var isWindowTranslucent by mutableStateOf(false)
     private var currentWindowBgArgb by mutableIntStateOf(DEFAULT_LIGHT_BG_ARGB)
-    private var lastAppliedReveal: Boolean? = null
+    private var lastAppliedReveal: Boolean? = false
     private var lastAppliedBgArgb: Int? = null
     private var lastAppliedFormat: Int? = null
     private var lastWallpaperColorSignature: Long? = null
@@ -128,10 +129,13 @@ class MainActivity : ComponentActivity() {
                         replaceAppWidgetId = null
                         replaceSlotName = null
                     },
+                    isWindowTranslucent = isWindowTranslucent,
                     onRevealSystemWallpaperChange = { show ->
                         if (revealSystemWallpaper != show) {
                             revealSystemWallpaper = show
-                            applySystemWallpaperWindow(show, currentWindowBgArgb)
+                            if (!show) {
+                                isWindowTranslucent = false
+                            }
                         }
                     }
                 )
@@ -195,7 +199,14 @@ class MainActivity : ComponentActivity() {
             }
             window.setBackgroundDrawable(cachedWindowBgDrawable)
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
+            // Delay BlendMode.Clear until the window format switch has settled for a frame.
+            window.decorView.post {
+                if (revealSystemWallpaper && lastAppliedReveal == true) {
+                    isWindowTranslucent = true
+                }
+            }
         } else {
+            isWindowTranslucent = false
             val safeBg = if (backgroundArgb != Color.TRANSPARENT) backgroundArgb else DEFAULT_DARK_BG_ARGB
             if (cachedWindowBgDrawable == null || cachedWindowBgDrawable?.color != safeBg) {
                 cachedWindowBgDrawable = ColorDrawable(safeBg)

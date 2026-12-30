@@ -110,26 +110,27 @@ fun IconAnimPreviewBox(
     }
 
     val elapsedAnim = remember { Animatable(totalMs.toFloat()) }
-    var lastContinuousKey by remember {
-        mutableStateOf(Triple(preset.durationMs, preset.delayMs, preset.intensity))
-    }
-
-    // Instant replay on preset swap, discrete controls, or explicit replay tap.
-    LaunchedEffect(preset.id, preset.direction, preset.easing, preset.baseRecoil, replayToken, localReplay) {
-        lastContinuousKey = Triple(preset.durationMs, preset.delayMs, preset.intensity)
-        elapsedAnim.snapTo(0f)
-        elapsedAnim.animateTo(
-            targetValue = totalMs.toFloat(),
-            animationSpec = tween(durationMillis = totalMs, easing = LinearEasing)
+    val keyState = remember {
+        arrayOf(
+            Pair(
+                listOf(preset.id, preset.direction, preset.easing, preset.baseRecoil, replayToken, localReplay),
+                Triple(preset.durationMs, preset.delayMs, preset.intensity)
+            )
         )
     }
 
-    // Debounce continuous slider tweaks so icons never strobe at frame 0 (e.g. alpha=0).
-    LaunchedEffect(preset.durationMs, preset.delayMs, preset.intensity) {
-        val currentKey = Triple(preset.durationMs, preset.delayMs, preset.intensity)
-        if (currentKey == lastContinuousKey) return@LaunchedEffect
-        lastContinuousKey = currentKey
-        kotlinx.coroutines.delay(120L)
+    LaunchedEffect(preset, replayToken, localReplay, totalMs) {
+        val discreteKey = listOf(preset.id, preset.direction, preset.easing, preset.baseRecoil, replayToken, localReplay)
+        val continuousKey = Triple(preset.durationMs, preset.delayMs, preset.intensity)
+        val prev = keyState[0]
+        val discreteChanged = prev.first != discreteKey
+        val continuousChanged = prev.second != continuousKey
+        keyState[0] = discreteKey to continuousKey
+
+        if (!discreteChanged && continuousChanged) {
+            // Debounce continuous slider tweaks so icons never strobe at frame 0 (e.g. alpha=0).
+            kotlinx.coroutines.delay(120L)
+        }
         elapsedAnim.snapTo(0f)
         elapsedAnim.animateTo(
             targetValue = totalMs.toFloat(),

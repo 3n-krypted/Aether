@@ -78,6 +78,7 @@ fun UpdateAvailableSheet(
     AetherModalSheet(
         visible = visible && release != null,
         title = "Update available",
+        dismissible = !isBusy,
         onDismiss = {
             if (!isBusy) onLater()
         }

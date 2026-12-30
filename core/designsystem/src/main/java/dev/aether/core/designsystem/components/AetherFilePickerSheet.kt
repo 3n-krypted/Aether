@@ -151,6 +151,7 @@ fun AetherFilePickerSheet(
     AetherModalSheet(
         visible = visible,
         title = title,
+        dismissible = stagingPath == null,
         onDismiss = { if (stagingPath == null) onDismiss() }
     ) {
         Column(
@@ -352,7 +353,10 @@ fun AetherFilePickerSheet(
                                         scope.launch {
                                             val res = try {
                                                 runCatching { activeBackend.stageToUri(item) }
-                                                    .getOrElse { Result.failure(it) }
+                                                    .getOrElse { err ->
+                                                        if (err is kotlinx.coroutines.CancellationException) throw err
+                                                        Result.failure(err)
+                                                    }
                                             } finally {
                                                 stagingPath = null
                                             }

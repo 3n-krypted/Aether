@@ -530,14 +530,16 @@ internal object WallpaperPaletteExtractor {
     }
 
     /**
-     * Loads the bitmap used for the Studio preview backdrop.
-     * Intentionally returns null whenever a WallpaperService (including HyperOS ImageWallpaper)
-     * is active so FLAG_SHOW_WALLPAPER renders the live system wallpaper without crop mismatch.
+     * Loads the bitmap used for the Studio preview backdrop (up to 1080 px).
+     * Supports active Aether wallpapers, standard WallpaperManager access, HyperOS static
+     * wallpaper files, and optional Shizuku copy fallback. Returns null for true live/video
+     * wallpaper services so the settled FLAG_SHOW_WALLPAPER fallback can show them live.
      */
-    fun loadBackdropBitmap(
+    suspend fun loadBackdropBitmap(
         context: Context,
         activeWallpaperPath: String?,
-        activeWallpaperIsVideo: Boolean
+        activeWallpaperIsVideo: Boolean,
+        onFetchSystemWallpaperFile: (suspend () -> File?)? = null
     ): Bitmap? {
         if (!activeWallpaperPath.isNullOrBlank()) {
             val file = File(activeWallpaperPath)
@@ -549,7 +551,12 @@ internal object WallpaperPaletteExtractor {
                 }
             }
         }
-        return loadSystemWallpaperPreview(context)
+        return loadSystemWallpaperBitmap(
+            context = context,
+            maxDim = 1080,
+            onFetchSystemWallpaperFile = onFetchSystemWallpaperFile,
+            purpose = "backdrop"
+        )
     }
 
     /**
@@ -578,7 +585,20 @@ internal object WallpaperPaletteExtractor {
                 Log.w(TAG, "Active wallpaper path does not exist: ${file.absolutePath}")
             }
         }
+        return loadSystemWallpaperBitmap(
+            context = context,
+            maxDim = 512,
+            onFetchSystemWallpaperFile = onFetchSystemWallpaperFile,
+            purpose = "palette"
+        )
+    }
 
+    private suspend fun loadSystemWallpaperBitmap(
+        context: Context,
+        maxDim: Int,
+        onFetchSystemWallpaperFile: (suspend () -> File?)?,
+        purpose: String
+    ): Bitmap? {
         val wm = runCatching { WallpaperManager.getInstance(context.applicationContext) }
             .onFailure { Log.w(TAG, "WallpaperManager unavailable: ${it.message}") }
             .getOrNull()
@@ -588,53 +608,53 @@ internal object WallpaperPaletteExtractor {
         val staticCandidate = isHyperOsStaticCandidate(wm)
         Log.d(
             TAG,
-            "Resolving system wallpaper palette: component=${info?.component?.flattenToShortString() ?: "null"} " +
+            "Resolving system wallpaper ($purpose, maxDim=$maxDim): component=${info?.component?.flattenToShortString() ?: "null"} " +
                 "staticImage=${isStaticImageWallpaper(wm)} hyperOsStaticCandidate=$staticCandidate"
         )
 
-        loadSystemWallpaperDrawableBitmap(wm, maxDim = 512)?.let {
-            Log.d(TAG, "Loaded palette bitmap via WallpaperManager.drawable (${it.width}x${it.height})")
+        loadSystemWallpaperDrawableBitmap(wm, maxDim = maxDim)?.let {
+            Log.d(TAG, "Loaded $purpose bitmap via WallpaperManager.drawable (${it.width}x${it.height})")
             return it
         }
-        loadSystemWallpaperFileBitmap(wm, maxDim = 512)?.let {
-            Log.d(TAG, "Loaded palette bitmap via WallpaperManager.getWallpaperFile (${it.width}x${it.height})")
+        loadSystemWallpaperFileBitmap(wm, maxDim = maxDim)?.let {
+            Log.d(TAG, "Loaded $purpose bitmap via WallpaperManager.getWallpaperFile (${it.width}x${it.height})")
             return it
         }
 
         // Do not read static home_wallpaper files when a real live/video wallpaper is running.
         if (!staticCandidate) {
-            Log.d(TAG, "Skipping static wallpaper file fallback for live/dynamic wallpaper component")
+            Log.d(TAG, "Skipping static wallpaper file fallback ($purpose) for live/dynamic wallpaper component")
             return null
         }
 
         for (candidate in XIAOMI_HOME_WALLPAPER_CANDIDATES) {
             val file = File(candidate)
             if (file.exists() && file.canRead()) {
-                val decoded = decodePhoto(file, maxDim = 512)
+                val decoded = decodePhoto(file, maxDim = maxDim)
                 if (decoded != null) {
-                    Log.d(TAG, "Loaded palette bitmap via direct read: $candidate (${decoded.width}x${decoded.height})")
+                    Log.d(TAG, "Loaded $purpose bitmap via direct read: $candidate (${decoded.width}x${decoded.height})")
                     return decoded
                 }
                 Log.w(TAG, "Direct read candidate existed and was readable, but decode returned null: $candidate")
             }
         }
-        Log.d(TAG, "No directly readable static wallpaper candidate found; invoking Shizuku fallback")
+        Log.d(TAG, "No directly readable static wallpaper candidate found ($purpose); invoking Shizuku fallback")
 
         val fetchedFile = runCatching { onFetchSystemWallpaperFile?.invoke() }
-            .onFailure { Log.w(TAG, "Shizuku wallpaper fetch threw: ${it.message}") }
+            .onFailure { Log.w(TAG, "Shizuku wallpaper fetch threw ($purpose): ${it.message}") }
             .getOrNull()
         if (fetchedFile != null) {
             return try {
                 if (fetchedFile.exists()) {
-                    val decoded = decodePhoto(fetchedFile, maxDim = 512)
+                    val decoded = decodePhoto(fetchedFile, maxDim = maxDim)
                     if (decoded != null) {
-                        Log.d(TAG, "Loaded palette bitmap via Shizuku copy (${decoded.width}x${decoded.height}, bytes=${fetchedFile.length()})")
+                        Log.d(TAG, "Loaded $purpose bitmap via Shizuku copy (${decoded.width}x${decoded.height}, bytes=${fetchedFile.length()})")
                     } else {
-                        Log.w(TAG, "Shizuku copied wallpaper file failed to decode (bytes=${fetchedFile.length()}): ${fetchedFile.absolutePath}")
+                        Log.w(TAG, "Shizuku copied wallpaper file failed to decode ($purpose, bytes=${fetchedFile.length()}): ${fetchedFile.absolutePath}")
                     }
                     decoded
                 } else {
-                    Log.w(TAG, "Shizuku wallpaper fetch returned non-existent file: ${fetchedFile.absolutePath}")
+                    Log.w(TAG, "Shizuku wallpaper fetch returned non-existent file ($purpose): ${fetchedFile.absolutePath}")
                     null
                 }
             } finally {
@@ -642,16 +662,8 @@ internal object WallpaperPaletteExtractor {
             }
         }
 
-        Log.w(TAG, "All static wallpaper bitmap loaders returned null")
+        Log.w(TAG, "All static wallpaper bitmap loaders returned null ($purpose)")
         return null
-    }
-
-    private fun loadSystemWallpaperPreview(context: Context): Bitmap? {
-        return runCatching {
-            val wm = WallpaperManager.getInstance(context.applicationContext)
-            if (wm.wallpaperInfo != null) return@runCatching null
-            loadSystemWallpaperDrawableBitmap(wm, maxDim = 1080)
-        }.getOrNull()
     }
 
     private fun loadSystemWallpaperDrawableBitmap(wm: WallpaperManager, maxDim: Int): Bitmap? {
