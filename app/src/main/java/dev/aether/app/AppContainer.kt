@@ -13,7 +13,7 @@ import dev.aether.feature.widgets.data.WidgetRepository
 class AppContainer(context: Context) {
     val directories = AppDirectories(context)
     val preferences = PreferencesStore(context)
-    val appearanceStore = AppearanceStore(preferences)
+    val appearanceStore = AppearanceStore(context, preferences)
     val shizuku = ShizukuBridge(
         context = context,
         isDebuggable = BuildConfig.DEBUG,

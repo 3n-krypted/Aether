@@ -56,10 +56,9 @@ fun AetherStatusBanner(
     bottomOffset: Dp = 96.dp
 ) {
     val reducedMotion = rememberReducedMotion()
-    val isDark = AetherColors.IsDark
     val iconColor = when (banner?.tone) {
-        AetherBannerTone.SUCCESS -> if (isDark) AetherColors.Green else MaterialTheme.colorScheme.inversePrimary
-        AetherBannerTone.ERROR -> MaterialTheme.colorScheme.errorContainer
+        AetherBannerTone.SUCCESS -> AetherColors.BannerSuccessIcon
+        AetherBannerTone.ERROR -> AetherColors.BannerErrorIcon
         AetherBannerTone.INFO, null -> MaterialTheme.colorScheme.inverseOnSurface
     }
     val icon = when (banner?.tone) {

@@ -84,12 +84,13 @@ fun <T> AetherConnectedButtonGroup(
                 animationSpec = if (reducedMotion) snap() else AetherMotion.fastEffectsSpring(),
                 label = "connectedBg"
             )
+            val targetFg = if (isSelected) {
+                MaterialTheme.colorScheme.onPrimary
+            } else {
+                MaterialTheme.colorScheme.onSurfaceVariant
+            }
             val fg by animateColorAsState(
-                targetValue = if (isSelected) {
-                    MaterialTheme.colorScheme.onPrimary
-                } else {
-                    MaterialTheme.colorScheme.onSurfaceVariant
-                },
+                targetValue = targetFg,
                 animationSpec = if (reducedMotion) snap() else AetherMotion.fastEffectsSpring(),
                 label = "connectedFg"
             )
@@ -107,7 +108,7 @@ fun <T> AetherConnectedButtonGroup(
                     }
                     .clickable(
                         interactionSource = interactionSource,
-                        indication = ripple(color = fg)
+                        indication = ripple(color = targetFg)
                     ) {
                         if (!isSelected) {
                             haptics.tick()

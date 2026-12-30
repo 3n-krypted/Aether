@@ -61,6 +61,7 @@ class AppUpdateManager(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val checkMutex = Mutex()
+    @Volatile
     private var downloadJob: Job? = null
 
     private val json = Json {
@@ -218,6 +219,8 @@ class AppUpdateManager(
                         val etag = conn.getHeaderField("ETag")?.trim().orEmpty()
                         if (etag.isNotBlank()) {
                             preferences.set(KEY_LAST_ETAG, etag)
+                        } else {
+                            preferences.remove(KEY_LAST_ETAG)
                         }
                         preferences.set(KEY_LAST_RELEASE_JSON, body)
                         body
@@ -305,14 +308,18 @@ class AppUpdateManager(
     }
 
     fun cancelDownload() {
-        downloadJob?.cancel()
+        val previousJob = downloadJob
         downloadJob = null
+        previousJob?.cancel()
         val release = latestRelease
         if (release != null) {
             scope.launch {
-                updatesDir.listFiles()?.forEach { file ->
-                    if (file.isFile && file.name.endsWith(".part")) {
-                        runCatching { file.delete() }
+                previousJob?.join()
+                if (downloadJob == null) {
+                    updatesDir.listFiles()?.forEach { file ->
+                        if (file.isFile && file.name.endsWith(".part")) {
+                            runCatching { file.delete() }
+                        }
                     }
                 }
             }
@@ -528,7 +535,6 @@ class AppUpdateManager(
     private fun verifyApkIdentityAndSignature(apkFile: File): String? {
         val pm = appContext.packageManager
         val archiveInfo = runCatching {
-            @Suppress("DEPRECATION")
             pm.getPackageArchiveInfo(apkFile.absolutePath, PackageManager.GET_SIGNING_CERTIFICATES)
         }.getOrNull() ?: return "Downloaded APK is corrupted or unreadable."
 

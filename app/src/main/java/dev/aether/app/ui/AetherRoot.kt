@@ -18,6 +18,7 @@ import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.MaterialTheme
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.outlined.GridView
 import androidx.compose.material.icons.outlined.Layers
@@ -35,15 +36,20 @@ import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.snapshotFlow
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusProperties
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.vector.ImageVector
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.clearAndSetSemantics
@@ -84,10 +90,13 @@ import dev.aether.feature.wallpapers.ui.WallpapersScreen
 import dev.aether.feature.widgets.model.WidgetBundleRecord
 import dev.aether.feature.widgets.ui.WidgetStudioScreen
 import dev.aether.feature.widgets.ui.WidgetsScreen
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
+import kotlinx.coroutines.withTimeoutOrNull
 import java.io.File
 import kotlin.coroutines.cancellation.CancellationException
 
@@ -111,19 +120,40 @@ private sealed interface PendingOverlayClose {
     data object MtzStudio : PendingOverlayClose
 }
 
-private fun Modifier.predictiveBackLayer(progress: Float, swipeEdge: Int): Modifier =
-    graphicsLayer {
-        val p = progress.coerceIn(0f, 1f)
-        if (p > 0f) {
-            val dir = if (swipeEdge == BackEventCompat.EDGE_LEFT) 1f else -1f
-            translationX = dir * size.width * p
-            val cornerDp = (16f * (p * 5f).coerceAtMost(1f)).dp
-            shape = RoundedCornerShape(cornerDp)
-            clip = true
-            shadowElevation = (20f * (1f - p * 0.4f)).dp.toPx()
-            alpha = 1f
+private val PREDICTIVE_BACK_CORNER_SHAPE = RoundedCornerShape(16.dp)
+
+private fun Modifier.predictiveBackLayer(
+    progressProvider: () -> Float,
+    edgeProvider: () -> Int
+): Modifier = graphicsLayer {
+    val p = progressProvider().coerceIn(0f, 1f)
+    if (p > 0.0001f) {
+        val dir = if (edgeProvider() == BackEventCompat.EDGE_LEFT) 1f else -1f
+        translationX = dir * size.width * p
+        shape = PREDICTIVE_BACK_CORNER_SHAPE
+        clip = true
+        shadowElevation = (20f * (1f - p * 0.4f)).dp.toPx()
+        alpha = 1f
+    } else {
+        translationX = 0f
+        shape = RectangleShape
+        clip = false
+        shadowElevation = 0f
+        alpha = 1f
+    }
+}
+
+// Consumes unconsumed background touches in the Main pass so taps cannot bleed to tabs underneath.
+private fun Modifier.consumeOverlayTouches(): Modifier = pointerInput(Unit) {
+    awaitPointerEventScope {
+        while (true) {
+            val event = awaitPointerEvent(PointerEventPass.Main)
+            event.changes.forEach { change ->
+                if (!change.isConsumed) change.consume()
+            }
         }
     }
+}
 
 @Composable
 fun AetherRoot(
@@ -167,28 +197,37 @@ fun AetherRoot(
     var pendingOverlayClose by remember { mutableStateOf<PendingOverlayClose?>(null) }
     val previewBackProgress = remember { Animatable(0f) }
     var previewBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var previewBackCommitted by remember { mutableStateOf(false) }
     val widgetBackProgress = remember { Animatable(0f) }
     var widgetBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
+    var widgetBackCommitted by remember { mutableStateOf(false) }
     val mtzBackProgress = remember { Animatable(0f) }
     var mtzBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
-    val applyRoute: (Int) -> Unit = { tab ->
-        selectedTabIndex = tab.coerceIn(0, AetherTab.entries.lastIndex)
-        previewWallpaper = null
-        studioWidget = null
-        mtzStudioTarget = null
-        showShizukuSheet = false
-        showSettingsSheet = false
-        showAetherEngineSheet = false
-        isSelectionModeActive = false
-        if (revealSystemWallpaper) {
-            revealSystemWallpaper = false
-            onRevealSystemWallpaperChange(false)
+    var mtzBackCommitted by remember { mutableStateOf(false) }
+    val latestOnRevealWallpaper by rememberUpdatedState(onRevealSystemWallpaperChange)
+    val applyRoute: (Int) -> Unit = remember {
+        { tab ->
+            selectedTabIndex = tab.coerceIn(0, AetherTab.entries.lastIndex)
+            previewWallpaper = null
+            studioWidget = null
+            mtzStudioTarget = null
+            studioDirty = false
+            showShizukuSheet = false
+            showSettingsSheet = false
+            showAetherEngineSheet = false
+            isSelectionModeActive = false
+            if (revealSystemWallpaper) {
+                revealSystemWallpaper = false
+                latestOnRevealWallpaper(false)
+            }
         }
     }
     var banner by remember { mutableStateOf<AetherBannerState?>(null) }
     var bannerSeq by remember { mutableLongStateOf(1L) }
-    val showBanner: (String, AetherBannerTone) -> Unit = { msg, tone ->
-        banner = AetherBannerState(id = bannerSeq++, message = msg, tone = tone)
+    val showBanner: (String, AetherBannerTone) -> Unit = remember {
+        { msg, tone ->
+            banner = AetherBannerState(id = bannerSeq++, message = msg, tone = tone)
+        }
     }
     LaunchedEffect(routeRequestSeq) {
         if (routeRequestSeq > 0L) {
@@ -269,16 +308,22 @@ fun AetherRoot(
         else -> "v${BuildConfig.VERSION_NAME}"
     }
 
-    var isAetherWallpaperLive by remember {
-        mutableStateOf(container.wallpapers.isSystemAetherWallpaperActive())
+    var isAetherWallpaperLive by remember { mutableStateOf(false) }
+
+    LaunchedEffect(Unit) {
+        isAetherWallpaperLive = withContext(Dispatchers.IO) {
+            container.wallpapers.isSystemAetherWallpaperActive()
+        }
     }
 
     // Single lifecycle-scoped update check (deduplicates cold-start double call)
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                isAetherWallpaperLive = container.wallpapers.isSystemAetherWallpaperActive()
                 scope.launch {
+                    isAetherWallpaperLive = withContext(Dispatchers.IO) {
+                        container.wallpapers.isSystemAetherWallpaperActive()
+                    }
                     container.updater.checkForUpdates(manual = false)
                 }
             }
@@ -290,23 +335,28 @@ fun AetherRoot(
     LaunchedEffect(previewWallpaper) {
         if (previewWallpaper != null) {
             isSelectionModeActive = false
+            previewBackCommitted = false
             previewBackProgress.snapTo(0f)
         }
     }
     LaunchedEffect(studioWidget) {
         if (studioWidget != null) {
             isSelectionModeActive = false
+            widgetBackCommitted = false
             widgetBackProgress.snapTo(0f)
         }
     }
     LaunchedEffect(mtzStudioTarget) {
         if (mtzStudioTarget != null) {
             isSelectionModeActive = false
+            mtzBackCommitted = false
             mtzBackProgress.snapTo(0f)
         }
     }
     LaunchedEffect(wallpaperConfig.activeWallpaperId, studioWidget) {
-        isAetherWallpaperLive = container.wallpapers.isSystemAetherWallpaperActive()
+        isAetherWallpaperLive = withContext(Dispatchers.IO) {
+            container.wallpapers.isSystemAetherWallpaperActive()
+        }
         if (studioWidget == null && revealSystemWallpaper) {
             revealSystemWallpaper = false
             onRevealSystemWallpaperChange(false)
@@ -345,25 +395,42 @@ fun AetherRoot(
     }
     val settingsNeedsAttention = hasAvailableUpdate || showShizukuPill
 
-    val handleOpenShizuku: () -> Unit = {
-        container.shizuku.refreshStatus(showToastOnCheck = true)
-        showShizukuSheet = true
+    val openSheetAfterCurrentCloses: (() -> Unit) -> Unit = remember(scope) {
+        { action ->
+            scope.launch {
+                if (AetherModalSheetState.isAnySheetOpen) {
+                    withTimeoutOrNull(350L) {
+                        snapshotFlow { AetherModalSheetState.activeSheetCount }.first { it == 0 }
+                    }
+                }
+                action()
+            }
+        }
     }
 
-    val handleCheckForUpdates: () -> Unit = {
-        if (!container.updater.openUpdateSheetIfAvailable()) {
-            scope.launch {
-                when (val outcome = container.updater.checkForUpdates(manual = true)) {
-                    is UpdateCheckOutcome.UpdateAvailable -> Unit
-                    UpdateCheckOutcome.UpToDate,
-                    UpdateCheckOutcome.NoReleasesYet ->
-                        showBanner(
-                            "Aether v${BuildConfig.VERSION_NAME} is up to date",
-                            AetherBannerTone.SUCCESS
-                        )
-                    is UpdateCheckOutcome.Failed ->
-                        showBanner(outcome.message, AetherBannerTone.ERROR)
-                    UpdateCheckOutcome.SkippedCooldown -> Unit
+    val handleOpenShizuku: () -> Unit = remember(container.shizuku) {
+        {
+            container.shizuku.refreshStatus(showToastOnCheck = true)
+            showShizukuSheet = true
+        }
+    }
+
+    val handleCheckForUpdates: () -> Unit = remember(container.updater, scope) {
+        {
+            if (!container.updater.openUpdateSheetIfAvailable()) {
+                scope.launch {
+                    when (val outcome = container.updater.checkForUpdates(manual = true)) {
+                        is UpdateCheckOutcome.UpdateAvailable -> Unit
+                        UpdateCheckOutcome.UpToDate,
+                        UpdateCheckOutcome.NoReleasesYet ->
+                            showBanner(
+                                "Aether v${BuildConfig.VERSION_NAME} is up to date",
+                                AetherBannerTone.SUCCESS
+                            )
+                        is UpdateCheckOutcome.Failed ->
+                            showBanner(outcome.message, AetherBannerTone.ERROR)
+                        UpdateCheckOutcome.SkippedCooldown -> Unit
+                    }
                 }
             }
         }
@@ -383,17 +450,28 @@ fun AetherRoot(
     val navItems = remember { tabs.map { AetherNavItem(it.label, it.icon, it.selectedIcon) } }
     val hasOpenOverlay = previewWallpaper != null || studioWidget != null || mtzStudioTarget != null
     val showNavChrome = !isSelectionModeActive
-    val activeBackProgress = when {
-        previewWallpaper != null -> previewBackProgress.value
-        studioWidget != null -> widgetBackProgress.value
-        mtzStudioTarget != null -> mtzBackProgress.value
-        else -> 0f
-    }.coerceIn(0f, 1f)
-    val activeBackEdge = when {
-        previewWallpaper != null -> previewBackEdge
-        studioWidget != null -> widgetBackEdge
-        mtzStudioTarget != null -> mtzBackEdge
-        else -> BackEventCompat.EDGE_LEFT
+    val latestPreviewOpen by rememberUpdatedState(previewWallpaper != null)
+    val latestStudioOpen by rememberUpdatedState(studioWidget != null)
+    val latestMtzOpen by rememberUpdatedState(mtzStudioTarget != null)
+    val activeBackProgressProvider: () -> Float = remember {
+        {
+            when {
+                latestPreviewOpen -> previewBackProgress.value
+                latestStudioOpen -> widgetBackProgress.value
+                latestMtzOpen -> mtzBackProgress.value
+                else -> 0f
+            }.coerceIn(0f, 1f)
+        }
+    }
+    val activeBackEdgeProvider: () -> Int = remember {
+        {
+            when {
+                latestPreviewOpen -> previewBackEdge
+                latestStudioOpen -> widgetBackEdge
+                latestMtzOpen -> mtzBackEdge
+                else -> BackEventCompat.EDGE_LEFT
+            }
+        }
     }
 
     Box(modifier = Modifier.fillMaxSize()) {
@@ -433,34 +511,42 @@ fun AetherRoot(
                 )
                 .graphicsLayer {
                     alpha = if (revealSystemWallpaper) 0f else 1f
-                    if (!reducedMotion && hasOpenOverlay && activeBackProgress > 0f) {
-                        if (activeBackEdge == BackEventCompat.EDGE_LEFT) {
-                            translationX = -size.width * 0.16f * (1f - activeBackProgress)
+                    val p = if (!reducedMotion && hasOpenOverlay) activeBackProgressProvider() else 0f
+                    if (p > 0.0001f) {
+                        if (activeBackEdgeProvider() == BackEventCompat.EDGE_LEFT) {
+                            translationX = -size.width * 0.16f * (1f - p)
+                            scaleX = 1f
+                            scaleY = 1f
                         } else {
-                            val s = 0.985f + 0.015f * activeBackProgress
+                            val s = 0.985f + 0.015f * p
+                            translationX = 0f
                             scaleX = s
                             scaleY = s
                         }
+                    } else {
+                        translationX = 0f
+                        scaleX = 1f
+                        scaleY = 1f
                     }
                 }
         ) { navPadding ->
             val bottomPadding = navPadding.calculateBottomPadding()
             AnimatedContent(
                 targetState = tabs[selectedTabIndex],
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(MaterialTheme.colorScheme.surface),
                 transitionSpec = {
                     if (reducedMotion) {
-                        fadeIn() togetherWith fadeOut()
+                        fadeIn(tween(120)) togetherWith fadeOut(tween(80))
                     } else {
+                        // Sequential M3 fade-through avoids overlapping top bars and card ghosting on tab switches.
                         val forward = targetState.ordinal >= initialState.ordinal
                         val enterSlide = slideInHorizontally(AetherMotion.tabSlide()) { w ->
-                            if (forward) (w * 0.05f).toInt() else -(w * 0.05f).toInt()
+                            if (forward) (w * 0.04f).toInt() else -(w * 0.04f).toInt()
                         }
-                        val exitSlide = slideOutHorizontally(AetherMotion.tabSlide()) { w ->
-                            if (forward) -(w * 0.03f).toInt() else (w * 0.03f).toInt()
-                        }
-                        (fadeIn(animationSpec = AetherMotion.tabFadeIn()) + enterSlide) togetherWith
-                            (fadeOut(animationSpec = AetherMotion.tabFadeOut()) + exitSlide)
+                        (fadeIn(animationSpec = tween(durationMillis = 180, delayMillis = 60, easing = FastOutSlowInEasing)) + enterSlide) togetherWith
+                            fadeOut(animationSpec = tween(durationMillis = 90, easing = FastOutSlowInEasing))
                     }
                 },
                 label = "tabContent"
@@ -592,17 +678,21 @@ fun AetherRoot(
             }
         }
 
-        if (!revealSystemWallpaper && hasOpenOverlay && activeBackProgress > 0f && activeBackProgress < 1f) {
+        if (!revealSystemWallpaper && hasOpenOverlay) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .background(Color.Black.copy(alpha = 0.36f * (1f - activeBackProgress)))
+                    .drawBehind {
+                        val p = activeBackProgressProvider()
+                        if (p > 0.0001f && p < 1f) {
+                            drawRect(color = Color.Black.copy(alpha = 0.36f * (1f - p)))
+                        }
+                    }
             )
         }
 
         AnimatedVisibility(
             visible = previewWallpaper != null,
-            modifier = Modifier.pointerInput(Unit) {},
             enter = if (reducedMotion) {
                 fadeIn()
             } else {
@@ -610,12 +700,19 @@ fun AetherRoot(
             },
             exit = if (reducedMotion) {
                 fadeOut()
-            } else if (previewBackProgress.value >= 0.99f) {
+            } else if (previewBackCommitted) {
                 ExitTransition.None
             } else {
                 slideOutHorizontally(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) { it }
             }
         ) {
+            DisposableEffect(Unit) {
+                onDispose {
+                    if (previewWallpaper == null) {
+                        lastPreviewWallpaper = null
+                    }
+                }
+            }
             lastPreviewWallpaper?.let { item ->
                 // Placed before the overlay composable so inner sub-panel BackHandlers sit above it in OnBackPressedDispatcher.
                 PredictiveBackHandler(
@@ -633,6 +730,7 @@ fun AetherRoot(
                                 targetValue = 1f,
                                 animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
                             )
+                            previewBackCommitted = true
                         }
                         previewWallpaper = null
                     } catch (ce: CancellationException) {
@@ -649,7 +747,12 @@ fun AetherRoot(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .predictiveBackLayer(previewBackProgress.value, previewBackEdge)
+                        .predictiveBackLayer(
+                            progressProvider = { previewBackProgress.value },
+                            edgeProvider = { previewBackEdge }
+                        )
+                        .background(MaterialTheme.colorScheme.surface)
+                        .consumeOverlayTouches()
                 ) {
                     WallpaperPreviewScreen(
                         item = item,
@@ -664,7 +767,6 @@ fun AetherRoot(
 
         AnimatedVisibility(
             visible = studioWidget != null,
-            modifier = Modifier.pointerInput(Unit) {},
             enter = if (reducedMotion) {
                 fadeIn()
             } else {
@@ -672,12 +774,19 @@ fun AetherRoot(
             },
             exit = if (reducedMotion) {
                 fadeOut()
-            } else if (widgetBackProgress.value >= 0.99f) {
+            } else if (widgetBackCommitted) {
                 ExitTransition.None
             } else {
                 slideOutHorizontally(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) { it }
             }
         ) {
+            DisposableEffect(Unit) {
+                onDispose {
+                    if (studioWidget == null) {
+                        lastStudioWidget = null
+                    }
+                }
+            }
             lastStudioWidget?.let { bundle ->
                 val appContext = LocalContext.current.applicationContext
                 PredictiveBackHandler(
@@ -706,6 +815,7 @@ fun AetherRoot(
                                     targetValue = 1f,
                                     animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
                                 )
+                                widgetBackCommitted = true
                             }
                             revealSystemWallpaper = false
                             onRevealSystemWallpaperChange(false)
@@ -725,7 +835,14 @@ fun AetherRoot(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .predictiveBackLayer(widgetBackProgress.value, widgetBackEdge)
+                        .predictiveBackLayer(
+                            progressProvider = { widgetBackProgress.value },
+                            edgeProvider = { widgetBackEdge }
+                        )
+                        .background(
+                            if (revealSystemWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface
+                        )
+                        .consumeOverlayTouches()
                 ) {
                     WidgetStudioScreen(
                         bundle = bundle,
@@ -747,65 +864,67 @@ fun AetherRoot(
                         wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
                         filePickerBackend = filePickerBackend,
                         onFetchSystemWallpaperFile = {
-                            if (shizukuState !is ShizukuState.Connected) {
-                                Log.d("AetherWpPalette", "Shizuku not connected; skipping privileged wallpaper copy")
-                                return@WidgetStudioScreen null
-                            }
-                            val cacheRoot = appContext.externalCacheDir ?: return@WidgetStudioScreen null
-                            val tmpOut = File(cacheRoot, "aether_wp_palette_tmp.img")
-                            runCatching { if (tmpOut.exists()) tmpOut.delete() }
-                            // Mirror WallpaperPaletteExtractor.XIAOMI_HOME_WALLPAPER_CANDIDATES
-                            val candidates = listOf(
-                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
-                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.png",
-                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpeg",
-                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp",
-                                "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper",
-                                "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.jpg",
-                                "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.png",
-                                "/data/system/users/0/wallpaper_orig",
-                                "/data/system/users/0/wallpaper"
-                            )
-                            val copyErrors = mutableListOf<String>()
-                            for (src in candidates) {
-                                val res = container.shizuku.copyFile(src, tmpOut.absolutePath)
-                                if (res.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
-                                    Log.d("AetherWpPalette", "Shizuku copyFile succeeded: $src (${tmpOut.length()} B)")
-                                    return@WidgetStudioScreen tmpOut
+                            withContext(Dispatchers.IO) {
+                                if (shizukuState !is ShizukuState.Connected) {
+                                    Log.d("AetherWpPalette", "Shizuku not connected; skipping privileged wallpaper copy")
+                                    return@withContext null
                                 }
-                                if (res.stderr.isNotBlank()) {
-                                    copyErrors.add("$src=${res.stderr.trim().take(80)}")
+                                val cacheRoot = appContext.externalCacheDir ?: return@withContext null
+                                val tmpOut = File(cacheRoot, "aether_wp_palette_tmp.img")
+                                runCatching { if (tmpOut.exists()) tmpOut.delete() }
+                                // Mirror WallpaperPaletteExtractor.XIAOMI_HOME_WALLPAPER_CANDIDATES
+                                val candidates = listOf(
+                                    "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
+                                    "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.png",
+                                    "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpeg",
+                                    "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.webp",
+                                    "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper",
+                                    "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.jpg",
+                                    "/data/system/theme_magic/users/0/wallpaper/home_wallpaper.png",
+                                    "/data/system/users/0/wallpaper_orig",
+                                    "/data/system/users/0/wallpaper"
+                                )
+                                val copyErrors = mutableListOf<String>()
+                                for (src in candidates) {
+                                    val res = container.shizuku.copyFile(src, tmpOut.absolutePath)
+                                    if (res.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
+                                        Log.d("AetherWpPalette", "Shizuku copyFile succeeded: $src (${tmpOut.length()} B)")
+                                        return@withContext tmpOut
+                                    }
+                                    if (res.stderr.isNotBlank()) {
+                                        copyErrors.add("$src=${res.stderr.trim().take(80)}")
+                                    }
                                 }
+                                Log.w(
+                                    "AetherWpPalette",
+                                    "Shizuku copyFile missed all ${candidates.size} candidates; trying shell fallback (${copyErrors.take(3).joinToString("; ")})"
+                                )
+                                val outQuoted = "'" + tmpOut.absolutePath.replace("'", "'\\''") + "'"
+                                val candidateChecks = candidates.joinToString(" ") { path ->
+                                    "'" + path.replace("'", "'\\''") + "'"
+                                }
+                                val script = buildString {
+                                    append("OUT=").append(outQuoted).append("; ")
+                                    append("for f in ").append(candidateChecks)
+                                    append(" /data/system/theme_magic/users/0/wallpaper/image/home_wallpaper*; do ")
+                                    append("if [ -f \"\$f\" ] && [ -s \"\$f\" ]; then ")
+                                    append("cp -f \"\$f\" \"\$OUT\" && chmod 644 \"\$OUT\" && echo \"COPIED:\$f\" && ls -l \"\$OUT\" && exit 0; ")
+                                    append("fi; done; ")
+                                    append("ls -la /data/system/theme_magic/users/0/wallpaper/ /data/system/theme_magic/users/0/wallpaper/image/ /data/system/users/0/wallpaper* 2>&1; ")
+                                    append("exit 1")
+                                }
+                                val shellRes = container.shizuku.execShell(script)
+                                Log.d(
+                                    "AetherWpPalette",
+                                    "Shizuku shell fallback exit=${shellRes.exitCode} size=${tmpOut.length()} " +
+                                        "stdout=${shellRes.stdout.trim().take(400)} stderr=${shellRes.stderr.trim().take(200)}"
+                                )
+                                if (shellRes.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
+                                    return@withContext tmpOut
+                                }
+                                runCatching { tmpOut.delete() }
+                                null
                             }
-                            Log.w(
-                                "AetherWpPalette",
-                                "Shizuku copyFile missed all ${candidates.size} candidates; trying shell fallback (${copyErrors.take(3).joinToString("; ")})"
-                            )
-                            val outQuoted = "'" + tmpOut.absolutePath.replace("'", "'\\''") + "'"
-                            val candidateChecks = candidates.joinToString(" ") { path ->
-                                "'" + path.replace("'", "'\\''") + "'"
-                            }
-                            val script = buildString {
-                                append("OUT=").append(outQuoted).append("; ")
-                                append("for f in ").append(candidateChecks)
-                                append(" /data/system/theme_magic/users/0/wallpaper/image/home_wallpaper*; do ")
-                                append("if [ -f \"\$f\" ] && [ -s \"\$f\" ]; then ")
-                                append("cp -f \"\$f\" \"\$OUT\" && chmod 644 \"\$OUT\" && echo \"COPIED:\$f\" && ls -l \"\$OUT\" && exit 0; ")
-                                append("fi; done; ")
-                                append("ls -la /data/system/theme_magic/users/0/wallpaper/ /data/system/theme_magic/users/0/wallpaper/image/ /data/system/users/0/wallpaper* 2>&1; ")
-                                append("exit 1")
-                            }
-                            val shellRes = container.shizuku.execShell(script)
-                            Log.d(
-                                "AetherWpPalette",
-                                "Shizuku shell fallback exit=${shellRes.exitCode} size=${tmpOut.length()} " +
-                                    "stdout=${shellRes.stdout.trim().take(400)} stderr=${shellRes.stderr.trim().take(200)}"
-                            )
-                            if (shellRes.isSuccess && tmpOut.exists() && tmpOut.length() > 0L) {
-                                return@WidgetStudioScreen tmpOut
-                            }
-                            runCatching { tmpOut.delete() }
-                            null
                         }
                     )
                 }
@@ -814,7 +933,6 @@ fun AetherRoot(
 
         AnimatedVisibility(
             visible = mtzStudioTarget != null,
-            modifier = Modifier.pointerInput(Unit) {},
             enter = if (reducedMotion) {
                 fadeIn()
             } else {
@@ -822,18 +940,22 @@ fun AetherRoot(
             },
             exit = if (reducedMotion) {
                 fadeOut()
-            } else if (mtzBackProgress.value >= 0.99f) {
+            } else if (mtzBackCommitted) {
                 ExitTransition.None
             } else {
                 slideOutHorizontally(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) { it }
             }
         ) {
+            DisposableEffect(Unit) {
+                onDispose {
+                    if (mtzStudioTarget == null) {
+                        lastMtzStudioTarget = null
+                    }
+                }
+            }
             lastMtzStudioTarget?.let { target ->
-                val studioBundles by container.widgets.bundles.collectAsStateWithLifecycle(
-                    initialValue = container.widgets.lastBundles
-                )
-                val attachableWidgets = remember(studioBundles) {
-                    studioBundles.map { b ->
+                val attachableWidgets = remember(widgetBundles) {
+                    widgetBundles.map { b ->
                         val sizePart = "${b.canvasWidth.toInt()}×${b.canvasHeight.toInt()}"
                         val sub = if (!b.groupName.isNullOrBlank()) "${b.groupName} · $sizePart" else sizePart
                         AttachableWidgetOption(id = b.id, name = b.name, subtitle = sub)
@@ -871,6 +993,7 @@ fun AetherRoot(
                                         targetValue = 1f,
                                         animationSpec = tween(durationMillis = 190, easing = FastOutSlowInEasing)
                                     )
+                                    mtzBackCommitted = true
                                 }
                                 mtzStudioTarget = null
                             }
@@ -889,7 +1012,12 @@ fun AetherRoot(
                 Box(
                     modifier = Modifier
                         .fillMaxSize()
-                        .predictiveBackLayer(mtzBackProgress.value, mtzBackEdge)
+                        .predictiveBackLayer(
+                            progressProvider = { mtzBackProgress.value },
+                            edgeProvider = { mtzBackEdge }
+                        )
+                        .background(MaterialTheme.colorScheme.surface)
+                        .consumeOverlayTouches()
                 ) {
                     MtzStudioScreen(
                         sourceTheme = (target as? MtzStudioTarget.Edit)?.theme,
@@ -964,9 +1092,9 @@ fun AetherRoot(
             isCheckingUpdates = isCheckingUpdates,
             onThemeModeChange = onThemeModeChange,
             onColorSourceChange = onColorSourceChange,
-            onOpenShizuku = handleOpenShizuku,
-            onOpenAetherEngine = { showAetherEngineSheet = true },
-            onCheckForUpdates = handleCheckForUpdates,
+            onOpenShizuku = { openSheetAfterCurrentCloses(handleOpenShizuku) },
+            onOpenAetherEngine = { openSheetAfterCurrentCloses { showAetherEngineSheet = true } },
+            onCheckForUpdates = { openSheetAfterCurrentCloses(handleCheckForUpdates) },
             onDismiss = { showSettingsSheet = false }
         )
 

@@ -1,10 +1,13 @@
 package dev.aether.app
 
+import android.app.WallpaperColors
+import android.app.WallpaperManager
 import android.content.Intent
 import android.graphics.Color
 import android.graphics.PixelFormat
 import android.graphics.drawable.ColorDrawable
 import android.net.Uri
+import android.os.Build
 import android.os.Bundle
 import android.service.quicksettings.TileService
 import android.view.WindowManager
@@ -13,7 +16,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.material3.MaterialTheme
-import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -26,7 +29,6 @@ import androidx.lifecycle.lifecycleScope
 import dev.aether.app.ui.AetherRoot
 import dev.aether.app.ui.importBundledThemeExtrasBanner
 import dev.aether.core.designsystem.components.AetherBannerTone
-import dev.aether.core.designsystem.theme.AetherAppearanceConfig
 import dev.aether.core.designsystem.theme.AetherTheme
 import dev.aether.core.designsystem.theme.resolveAetherIsDark
 import kotlinx.coroutines.Dispatchers
@@ -38,7 +40,12 @@ class MainActivity : ComponentActivity() {
     private var routeRequestSeq by mutableLongStateOf(0L)
     private var routeTargetTab by mutableIntStateOf(0)
     private var revealSystemWallpaper by mutableStateOf(false)
-    private var currentWindowBgArgb by mutableIntStateOf(Color.TRANSPARENT)
+    private var currentWindowBgArgb by mutableIntStateOf(DEFAULT_LIGHT_BG_ARGB)
+    private var lastAppliedReveal: Boolean? = null
+    private var lastAppliedBgArgb: Int? = null
+    private var lastAppliedFormat: Int? = null
+    private var lastWallpaperColorSignature: Long? = null
+    private var cachedWindowBgDrawable: ColorDrawable? = null
     private var externalBannerSeq by mutableLongStateOf(0L)
     private var externalBannerMessage by mutableStateOf("")
     private var externalBannerTone by mutableStateOf(AetherBannerTone.INFO)
@@ -49,7 +56,9 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         enableEdgeToEdge()
         super.onCreate(savedInstanceState)
-        window.setFormat(PixelFormat.TRANSLUCENT)
+        // Keep window opaque during normal browsing to avoid alpha-compositing flicker on HyperOS/Pixel.
+        window.setFormat(PixelFormat.OPAQUE)
+        lastAppliedFormat = PixelFormat.OPAQUE
 
         if (savedInstanceState == null) {
             requestNotificationPermissionIfNeeded()
@@ -60,7 +69,7 @@ class MainActivity : ComponentActivity() {
 
         setContent {
             val appearance by container.appearanceStore.appearance.collectAsStateWithLifecycle(
-                initialValue = AetherAppearanceConfig()
+                initialValue = container.appearanceStore.initialAppearance
             )
             val isDark = resolveAetherIsDark(appearance.themeMode)
 
@@ -72,8 +81,7 @@ class MainActivity : ComponentActivity() {
             ) {
                 val windowBgArgb = MaterialTheme.colorScheme.background.toArgb()
 
-                DisposableEffect(revealSystemWallpaper, windowBgArgb, isDark) {
-                    currentWindowBgArgb = windowBgArgb
+                LaunchedEffect(isDark) {
                     enableEdgeToEdge(
                         statusBarStyle = if (isDark) {
                             SystemBarStyle.dark(Color.TRANSPARENT)
@@ -86,8 +94,18 @@ class MainActivity : ComponentActivity() {
                             SystemBarStyle.light(Color.TRANSPARENT, Color.TRANSPARENT)
                         }
                     )
-                    applySystemWallpaperWindow(revealSystemWallpaper, windowBgArgb)
-                    onDispose {}
+                }
+
+                LaunchedEffect(revealSystemWallpaper, windowBgArgb, isDark) {
+                    val safeBg = if (windowBgArgb != Color.TRANSPARENT) {
+                        windowBgArgb
+                    } else if (isDark) {
+                        DEFAULT_DARK_BG_ARGB
+                    } else {
+                        DEFAULT_LIGHT_BG_ARGB
+                    }
+                    currentWindowBgArgb = safeBg
+                    applySystemWallpaperWindow(revealSystemWallpaper, safeBg)
                 }
 
                 AetherRoot(
@@ -129,24 +147,86 @@ class MainActivity : ComponentActivity() {
 
     override fun onResume() {
         super.onResume()
-        wallpaperColorsEpoch++
         val container = (application as AetherApplication).container
         container.shizuku.refreshStatus()
         dev.aether.feature.widgets.media.MediaStateStore.requestRebindIfEnabled(this)
         lifecycleScope.launch {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+                val signature = withContext(Dispatchers.IO) {
+                    readSystemWallpaperColorSignature()
+                }
+                val previous = lastWallpaperColorSignature
+                lastWallpaperColorSignature = signature
+                if (previous != null && signature != null && previous != signature) {
+                    wallpaperColorsEpoch++
+                }
+            }
             container.wallpapers.syncActiveStateWithSystem()
         }
     }
 
+    private fun readSystemWallpaperColorSignature(): Long? {
+        val wm = runCatching { WallpaperManager.getInstance(applicationContext) }.getOrNull()
+            ?: return null
+        val colors: WallpaperColors = runCatching {
+            wm.getWallpaperColors(WallpaperManager.FLAG_SYSTEM)
+        }.getOrNull() ?: return null
+        return computeWallpaperColorSignature(
+            primaryArgb = colors.primaryColor.toArgb(),
+            secondaryArgb = colors.secondaryColor?.toArgb(),
+            tertiaryArgb = colors.tertiaryColor?.toArgb(),
+            colorHints = colors.colorHints
+        )
+    }
+
     private fun applySystemWallpaperWindow(reveal: Boolean, backgroundArgb: Int) {
+        if (lastAppliedReveal == reveal && (reveal || lastAppliedBgArgb == backgroundArgb)) {
+            return
+        }
+        val targetFormat = if (reveal) PixelFormat.TRANSLUCENT else PixelFormat.OPAQUE
         if (reveal) {
-            window.setBackgroundDrawable(ColorDrawable(Color.TRANSPARENT))
+            if (lastAppliedFormat != targetFormat) {
+                window.setFormat(targetFormat)
+                lastAppliedFormat = targetFormat
+            }
+            if (cachedWindowBgDrawable == null || cachedWindowBgDrawable?.color != Color.TRANSPARENT) {
+                cachedWindowBgDrawable = ColorDrawable(Color.TRANSPARENT)
+            }
+            window.setBackgroundDrawable(cachedWindowBgDrawable)
             window.addFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
         } else {
+            val safeBg = if (backgroundArgb != Color.TRANSPARENT) backgroundArgb else DEFAULT_DARK_BG_ARGB
+            if (cachedWindowBgDrawable == null || cachedWindowBgDrawable?.color != safeBg) {
+                cachedWindowBgDrawable = ColorDrawable(safeBg)
+            }
+            window.setBackgroundDrawable(cachedWindowBgDrawable)
             window.clearFlags(WindowManager.LayoutParams.FLAG_SHOW_WALLPAPER)
-            window.setBackgroundDrawable(ColorDrawable(backgroundArgb))
+            if (lastAppliedFormat != targetFormat) {
+                window.setFormat(targetFormat)
+                lastAppliedFormat = targetFormat
+            }
+            lastAppliedBgArgb = safeBg
         }
-        window.decorView.invalidate()
+        lastAppliedReveal = reveal
+    }
+
+    internal companion object {
+        private const val DEFAULT_LIGHT_BG_ARGB = 0xFFFAF9F6.toInt()
+        private const val DEFAULT_DARK_BG_ARGB = 0xFF111114.toInt()
+
+        internal fun computeWallpaperColorSignature(
+            primaryArgb: Int,
+            secondaryArgb: Int?,
+            tertiaryArgb: Int?,
+            colorHints: Int
+        ): Long {
+            var h = 1125899906842597L
+            h = 31L * h + primaryArgb.toLong()
+            h = 31L * h + (secondaryArgb?.toLong() ?: Long.MIN_VALUE)
+            h = 31L * h + (tertiaryArgb?.toLong() ?: Long.MIN_VALUE)
+            h = 31L * h + colorHints.toLong()
+            return h
+        }
     }
 
     private fun showExternalBanner(message: String, tone: AetherBannerTone) {

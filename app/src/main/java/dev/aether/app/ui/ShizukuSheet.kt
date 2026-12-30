@@ -90,8 +90,11 @@ fun ShizukuSheet(
                         onClick = {
                             scope.launch {
                                 runningSetup = true
-                                setupReport = shizuku.runSelfSetup()
-                                runningSetup = false
+                                try {
+                                    setupReport = shizuku.runSelfSetup()
+                                } finally {
+                                    runningSetup = false
+                                }
                             }
                         }
                     )

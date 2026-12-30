@@ -1,6 +1,7 @@
 package dev.aether.core.designsystem.components
 
 import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.core.snap
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.layout.Arrangement
@@ -34,6 +35,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import dev.aether.core.designsystem.theme.AetherMotion
+import dev.aether.core.designsystem.theme.rememberReducedMotion
 import dev.aether.core.designsystem.theme.tactileClick
 import dev.aether.core.designsystem.theme.tactileCombinedClick
 
@@ -51,9 +53,10 @@ fun AetherGroupHeaderRow(
     onLongPressHeader: () -> Unit,
     modifier: Modifier = Modifier
 ) {
+    val reducedMotion = rememberReducedMotion()
     val chevronRotation by animateFloatAsState(
         targetValue = if (isExpanded) 180f else 0f,
-        animationSpec = AetherMotion.standardSpring(),
+        animationSpec = if (reducedMotion) snap() else AetherMotion.standardSpring(),
         label = "aetherGroupChevron"
     )
     val shape = RoundedCornerShape(20.dp)

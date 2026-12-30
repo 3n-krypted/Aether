@@ -18,6 +18,7 @@ import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import rikka.shizuku.Shizuku
+import java.util.concurrent.atomic.AtomicBoolean
 
 class ShizukuBridge(
     context: Context,
@@ -27,6 +28,7 @@ class ShizukuBridge(
     private val appContext = context.applicationContext
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val bindLock = Any()
+    private val initialized = AtomicBoolean(false)
 
     private val _state = MutableStateFlow<ShizukuState>(ShizukuState.Unavailable)
     val state: StateFlow<ShizukuState> = _state.asStateFlow()
@@ -92,12 +94,14 @@ class ShizukuBridge(
                 service = proxy
                 scope.launch {
                     val uid = runCatching { proxy.uid }.getOrDefault(-1)
+                    if (service !== proxy) return@launch
                     if (uid >= 0) {
                         _state.value = ShizukuState.Connected(uid)
                         if (taskMonitoringRequested) {
                             registerTaskVisibilityCallbackInternal(proxy)
                         }
                     } else {
+                        service = null
                         _state.value = ShizukuState.Unavailable
                         onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
                     }
@@ -140,14 +144,17 @@ class ShizukuBridge(
         }
 
     fun initialize() {
+        if (!initialized.compareAndSet(false, true)) return
         runCatching {
             Shizuku.addBinderReceivedListenerSticky(binderReceivedListener)
             Shizuku.addBinderDeadListener(binderDeadListener)
             Shizuku.addRequestPermissionResultListener(permissionResultListener)
         }
-        // Only schedule a passive refresh if binder is already present; sticky listener also handles it.
-        if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
-            scheduleAttachRetry(delayMs = ATTACH_SETTLE_DELAY_MS, resetAttempts = true)
+        // Check binder off main thread; sticky listener also handles arrival.
+        scope.launch {
+            if (runCatching { Shizuku.pingBinder() }.getOrDefault(false)) {
+                scheduleAttachRetry(delayMs = ATTACH_SETTLE_DELAY_MS, resetAttempts = true)
+            }
         }
     }
 
@@ -185,7 +192,9 @@ class ShizukuBridge(
     }
 
     fun refreshStatus(showToastOnCheck: Boolean = false) {
-        refreshStatusInternal(showToastOnCheck = showToastOnCheck, fromRetry = false)
+        scope.launch {
+            refreshStatusInternal(showToastOnCheck = showToastOnCheck, fromRetry = false)
+        }
     }
 
     private fun refreshStatusInternal(showToastOnCheck: Boolean, fromRetry: Boolean) {
@@ -209,7 +218,10 @@ class ShizukuBridge(
                 _state.value = ShizukuState.Connecting
                 scheduleAttachRetry(delayMs = nextDelay)
             } else {
+                service = null
+                resetBindTracking()
                 _state.value = ShizukuState.Unavailable
+                onTaskMonitorModeChanged?.invoke(PrivilegedUserService.MODE_INACTIVE)
                 if (showToastOnCheck) {
                     showToast("Shizuku is still starting. Please try again.")
                 }

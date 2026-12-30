@@ -110,6 +110,8 @@ data class AetherColorPalette(
     val Green: Color,
     val Orange: Color,
     val Red: Color,
+    val BannerSuccessIcon: Color,
+    val BannerErrorIcon: Color,
     val OnError: Color,
     val SwitchOff: Color,
     val FloatingChrome: Color,
@@ -161,6 +163,9 @@ fun aetherPaletteFrom(scheme: ColorScheme, isDark: Boolean): AetherColorPalette 
         Green = if (isDark) Color(0xFF7FD99B) else Color(0xFF1B7A43),
         Orange = if (isDark) Color(0xFFE5B567) else Color(0xFF9A5B00),
         Red = scheme.error,
+        // Contrasting tints for inverseSurface banners (light surface in dark mode, dark surface in light mode).
+        BannerSuccessIcon = if (isDark) Color(0xFF1B7A43) else Color(0xFF7FD99B),
+        BannerErrorIcon = if (isDark) Color(0xFFB3261E) else Color(0xFFF28B82),
         OnError = scheme.onError,
         SwitchOff = scheme.surfaceContainerHighest,
         FloatingChrome = scheme.surfaceContainerHigh.copy(alpha = 0.96f),
@@ -245,6 +250,10 @@ object AetherColors {
         @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.Orange
     val Red: Color
         @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.Red
+    val BannerSuccessIcon: Color
+        @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.BannerSuccessIcon
+    val BannerErrorIcon: Color
+        @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.BannerErrorIcon
     val OnError: Color
         @Composable @ReadOnlyComposable get() = LocalAetherPalette.current.OnError
     val SwitchOff: Color

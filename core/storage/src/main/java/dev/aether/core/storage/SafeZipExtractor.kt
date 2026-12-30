@@ -28,51 +28,74 @@ object SafeZipExtractor {
         }
 
         val canonicalDestRoot = destinationDir.canonicalFile
-        val canonicalPrefix = canonicalDestRoot.path + File.separator
+        val canonicalPrefix = if (canonicalDestRoot.path.endsWith(File.separator)) {
+            canonicalDestRoot.path
+        } else {
+            canonicalDestRoot.path + File.separator
+        }
         val extractedFiles = mutableListOf<File>()
+        var currentTarget: File? = null
 
         var entryCount = 0
         var totalBytesWritten = 0L
         val buffer = ByteArray(BUFFER_SIZE)
 
-        ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                entryCount++
-                if (entryCount > limits.maxEntries) {
-                    throw ZipSecurityException("Archive exceeds maximum entry count (${limits.maxEntries})")
-                }
-
-                val targetFile = File(canonicalDestRoot, entry.name)
-                val canonicalTarget = targetFile.canonicalFile
-                if (!canonicalTarget.path.startsWith(canonicalPrefix) && canonicalTarget != canonicalDestRoot) {
-                    throw ZipSecurityException("Zip Slip blocked: ${entry.name}")
-                }
-
-                if (entry.isDirectory) {
-                    canonicalTarget.mkdirs()
-                } else {
-                    canonicalTarget.parentFile?.mkdirs()
-                    var entryBytes = 0L
-                    FileOutputStream(canonicalTarget).use { fos ->
-                        while (true) {
-                            val read = zis.read(buffer)
-                            if (read == -1) break
-                            entryBytes += read
-                            totalBytesWritten += read
-                            if (entryBytes > limits.maxSingleEntryBytes) {
-                                throw ZipSecurityException("Entry exceeds max size: ${entry.name}")
-                            }
-                            if (totalBytesWritten > limits.maxTotalBytes) {
-                                throw ZipSecurityException("Archive exceeds total uncompressed size limit")
-                            }
-                            fos.write(buffer, 0, read)
-                        }
+        try {
+            ZipInputStream(BufferedInputStream(inputStream)).use { zis ->
+                while (true) {
+                    val entry = zis.nextEntry ?: break
+                    entryCount++
+                    if (entryCount > limits.maxEntries) {
+                        throw ZipSecurityException("Archive exceeds maximum entry count (${limits.maxEntries})")
                     }
-                    extractedFiles.add(canonicalTarget)
+
+                    val rawName = entry.name
+                    if (rawName.isBlank() || rawName.contains('\u0000')) {
+                        throw ZipSecurityException("Invalid archive entry name")
+                    }
+                    val normalizedName = rawName.replace('\\', File.separatorChar)
+                    val targetFile = File(canonicalDestRoot, normalizedName)
+                    val canonicalTarget = targetFile.canonicalFile
+                    if (!canonicalTarget.path.startsWith(canonicalPrefix) && canonicalTarget != canonicalDestRoot) {
+                        throw ZipSecurityException("Zip Slip blocked: $rawName")
+                    }
+
+                    if (entry.isDirectory) {
+                        if (canonicalTarget != canonicalDestRoot) {
+                            canonicalTarget.mkdirs()
+                        }
+                    } else {
+                        if (canonicalTarget == canonicalDestRoot) {
+                            throw ZipSecurityException("Invalid archive file entry: $rawName")
+                        }
+                        canonicalTarget.parentFile?.mkdirs()
+                        currentTarget = canonicalTarget
+                        var entryBytes = 0L
+                        FileOutputStream(canonicalTarget).use { fos ->
+                            while (true) {
+                                val read = zis.read(buffer)
+                                if (read == -1) break
+                                entryBytes += read
+                                totalBytesWritten += read
+                                if (entryBytes > limits.maxSingleEntryBytes) {
+                                    throw ZipSecurityException("Entry exceeds max size: $rawName")
+                                }
+                                if (totalBytesWritten > limits.maxTotalBytes) {
+                                    throw ZipSecurityException("Archive exceeds total uncompressed size limit")
+                                }
+                                fos.write(buffer, 0, read)
+                            }
+                        }
+                        currentTarget = null
+                        extractedFiles.add(canonicalTarget)
+                    }
+                    zis.closeEntry()
                 }
-                zis.closeEntry()
             }
+        } catch (t: Throwable) {
+            currentTarget?.let { runCatching { it.delete() } }
+            extractedFiles.forEach { runCatching { it.delete() } }
+            throw t
         }
         return extractedFiles
     }

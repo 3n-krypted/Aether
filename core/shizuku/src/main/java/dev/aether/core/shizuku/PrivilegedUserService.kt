@@ -14,6 +14,7 @@ import java.io.FileOutputStream
 import java.lang.reflect.Proxy
 import java.util.concurrent.Executors
 import java.util.concurrent.atomic.AtomicBoolean
+import java.util.concurrent.atomic.AtomicReference
 import kotlin.system.exitProcess
 
 @Keep
@@ -48,16 +49,16 @@ class PrivilegedUserService : IPrivilegedService.Stub() {
                 .redirectErrorStream(false)
                 .start()
 
-            var stdout = ""
-            var stderr = ""
+            val stdoutRef = AtomicReference("")
+            val stderrRef = AtomicReference("")
             val stdoutThread = Thread {
                 runCatching {
-                    stdout = process.inputStream.bufferedReader().use { it.readText() }.trimEnd()
+                    stdoutRef.set(process.inputStream.bufferedReader().use { it.readText() }.trimEnd())
                 }
             }
             val stderrThread = Thread {
                 runCatching {
-                    stderr = process.errorStream.bufferedReader().use { it.readText() }.trimEnd()
+                    stderrRef.set(process.errorStream.bufferedReader().use { it.readText() }.trimEnd())
                 }
             }
             stdoutThread.start()
@@ -67,7 +68,7 @@ class PrivilegedUserService : IPrivilegedService.Stub() {
             stdoutThread.join(2000)
             stderrThread.join(2000)
 
-            ShellResult(exitCode = exitCode, stdout = stdout, stderr = stderr)
+            ShellResult(exitCode = exitCode, stdout = stdoutRef.get(), stderr = stderrRef.get())
         } catch (t: Throwable) {
             ShellResult(exitCode = -1, stdout = "", stderr = t.message ?: t.javaClass.simpleName)
         }
@@ -87,11 +88,15 @@ class PrivilegedUserService : IPrivilegedService.Stub() {
         if (sourcePath.isNullOrBlank() || destinationPath.isNullOrBlank()) {
             return ShellResult(-1, "", "Invalid source or destination path")
         }
+        val dst = File(destinationPath)
+        val createdDst = !dst.exists()
         return try {
             val src = File(sourcePath)
-            val dst = File(destinationPath)
             if (!src.exists()) {
                 return ShellResult(1, "", "Source not found: $sourcePath")
+            }
+            if (src.canonicalFile == dst.canonicalFile) {
+                return ShellResult(0, dst.absolutePath, "")
             }
             dst.parentFile?.mkdirs()
             FileInputStream(src).use { input ->
@@ -101,6 +106,9 @@ class PrivilegedUserService : IPrivilegedService.Stub() {
             }
             ShellResult(0, dst.absolutePath, "")
         } catch (t: Throwable) {
+            if (createdDst) {
+                runCatching { dst.delete() }
+            }
             ShellResult(-1, "", t.message ?: t.javaClass.simpleName)
         }
     }

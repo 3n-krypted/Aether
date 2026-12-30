@@ -9,6 +9,7 @@ import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material3.ColorScheme
 import androidx.compose.material3.LocalContentColor
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Shapes
@@ -238,6 +239,40 @@ fun resolveAetherIsDark(themeMode: AetherThemeMode): Boolean = when (themeMode) 
     AetherThemeMode.SYSTEM -> isSystemInDarkTheme()
 }
 
+internal fun areAetherColorSchemesEqual(a: ColorScheme, b: ColorScheme): Boolean =
+    a.primary == b.primary &&
+        a.onPrimary == b.onPrimary &&
+        a.primaryContainer == b.primaryContainer &&
+        a.onPrimaryContainer == b.onPrimaryContainer &&
+        a.secondary == b.secondary &&
+        a.onSecondary == b.onSecondary &&
+        a.secondaryContainer == b.secondaryContainer &&
+        a.onSecondaryContainer == b.onSecondaryContainer &&
+        a.tertiary == b.tertiary &&
+        a.onTertiary == b.onTertiary &&
+        a.tertiaryContainer == b.tertiaryContainer &&
+        a.onTertiaryContainer == b.onTertiaryContainer &&
+        a.background == b.background &&
+        a.onBackground == b.onBackground &&
+        a.surface == b.surface &&
+        a.onSurface == b.onSurface &&
+        a.surfaceVariant == b.surfaceVariant &&
+        a.onSurfaceVariant == b.onSurfaceVariant &&
+        a.surfaceContainerLowest == b.surfaceContainerLowest &&
+        a.surfaceContainerLow == b.surfaceContainerLow &&
+        a.surfaceContainer == b.surfaceContainer &&
+        a.surfaceContainerHigh == b.surfaceContainerHigh &&
+        a.surfaceContainerHighest == b.surfaceContainerHighest &&
+        a.inverseSurface == b.inverseSurface &&
+        a.inverseOnSurface == b.inverseOnSurface &&
+        a.inversePrimary == b.inversePrimary &&
+        a.outline == b.outline &&
+        a.outlineVariant == b.outlineVariant &&
+        a.error == b.error &&
+        a.onError == b.onError &&
+        a.errorContainer == b.errorContainer &&
+        a.onErrorContainer == b.onErrorContainer
+
 @Composable
 fun AetherTheme(
     themeMode: AetherThemeMode = AetherThemeMode.SYSTEM,
@@ -248,6 +283,7 @@ fun AetherTheme(
 ) {
     val context = LocalContext.current
     val isDark = resolveAetherIsDark(themeMode)
+    val reducedMotion = rememberReducedMotionObserver()
     var systemColorsTick by remember { mutableIntStateOf(0) }
 
     DisposableEffect(context, colorSource) {
@@ -274,13 +310,21 @@ fun AetherTheme(
         }
     }
 
+    val lastSchemeRef = remember { arrayOfNulls<ColorScheme>(1) }
     val colorScheme = remember(context, isDark, colorSource, systemColorsTick, colorRefreshKey) {
-        when {
+        val candidate = when {
             colorSource == AetherColorSource.DYNAMIC && Build.VERSION.SDK_INT >= Build.VERSION_CODES.S -> {
                 if (isDark) dynamicDarkColorScheme(context) else dynamicLightColorScheme(context)
             }
             isDark -> AetherMaterialMonoDarkScheme
             else -> AetherMaterialMonoLightScheme
+        }
+        val prev = lastSchemeRef[0]
+        if (prev != null && areAetherColorSchemesEqual(prev, candidate)) {
+            prev
+        } else {
+            lastSchemeRef[0] = candidate
+            candidate
         }
     }
     val palette = remember(colorScheme, isDark) {
@@ -294,6 +338,7 @@ fun AetherTheme(
     ) {
         CompositionLocalProvider(
             LocalAetherPalette provides palette,
+            LocalReducedMotion provides reducedMotion,
             LocalContentColor provides colorScheme.onSurface
         ) {
             Box(

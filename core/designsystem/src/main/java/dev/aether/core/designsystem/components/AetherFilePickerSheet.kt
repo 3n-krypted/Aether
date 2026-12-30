@@ -106,10 +106,15 @@ fun AetherFilePickerSheet(
     var stagingPath by remember { mutableStateOf<String?>(null) }
     var scannedItems by remember { mutableStateOf<List<AetherPickerFileItem>>(emptyList()) }
 
+    LaunchedEffect(visible) {
+        if (visible) {
+            query = ""
+            stagingPath = null
+        }
+    }
+
     LaunchedEffect(visible, normalizedExts, backend, refreshNonce) {
         if (!visible) return@LaunchedEffect
-        query = ""
-        stagingPath = null
         if (backend == null || normalizedExts.isEmpty()) {
             scannedItems = emptyList()
             isScanning = false
@@ -332,7 +337,8 @@ fun AetherFilePickerSheet(
                         ) {
                             items(
                                 items = filteredItems,
-                                key = { it.absolutePath }
+                                key = { it.absolutePath },
+                                contentType = { "file_row" }
                             ) { item ->
                                 val isStagingThis = stagingPath == item.absolutePath
                                 PickerFileRow(
@@ -344,8 +350,12 @@ fun AetherFilePickerSheet(
                                         haptics.confirm()
                                         stagingPath = item.absolutePath
                                         scope.launch {
-                                            val res = activeBackend.stageToUri(item)
-                                            stagingPath = null
+                                            val res = try {
+                                                runCatching { activeBackend.stageToUri(item) }
+                                                    .getOrElse { Result.failure(it) }
+                                            } finally {
+                                                stagingPath = null
+                                            }
                                             res.onSuccess { uri ->
                                                 onFileSelected(uri)
                                                 onDismiss()
@@ -485,6 +495,10 @@ private fun formatPickerSize(bytes: Long): String {
     }
 }
 
+private val PICKER_DATE_FORMAT = object : ThreadLocal<SimpleDateFormat>() {
+    override fun initialValue(): SimpleDateFormat = SimpleDateFormat("MMM d", Locale.US)
+}
+
 private fun formatPickerDate(epochMs: Long): String {
     val diffMs = (System.currentTimeMillis() - epochMs).coerceAtLeast(0L)
     val mins = diffMs / 60_000L
@@ -493,6 +507,6 @@ private fun formatPickerDate(epochMs: Long): String {
         mins < 2L -> "Just now"
         mins < 60L -> "${mins}m ago"
         hours < 24L -> "${hours}h ago"
-        else -> SimpleDateFormat("MMM d", Locale.US).format(Date(epochMs))
+        else -> PICKER_DATE_FORMAT.get()?.format(Date(epochMs)).orEmpty()
     }
 }

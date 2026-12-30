@@ -118,9 +118,9 @@ fun ShizukuStatusPill(
         label = "shizukuIconTint"
     )
     val stateLabel = when (tone) {
-        ShizukuPillTone.Connected -> "Shizuku connected"
-        ShizukuPillTone.Attention -> "Shizuku needs attention"
-        ShizukuPillTone.Offline -> "Shizuku offline"
+        ShizukuPillTone.Connected -> "Connected"
+        ShizukuPillTone.Attention -> "Needs attention"
+        ShizukuPillTone.Offline -> "Offline"
     }
 
     IconButton(

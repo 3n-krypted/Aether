@@ -126,7 +126,7 @@ internal object AetherFileScanner {
         return parsePlainPaths(plainRes.stdout, exts)
     }
 
-    private fun parseStatOutput(stdout: String, exts: Set<String>): List<AetherPickerFileItem> {
+    internal fun parseStatOutput(stdout: String, exts: Set<String>): List<AetherPickerFileItem> {
         if (stdout.isBlank()) return emptyList()
         val items = mutableListOf<AetherPickerFileItem>()
         stdout.lineSequence().forEach { rawLine ->
@@ -153,7 +153,7 @@ internal object AetherFileScanner {
         return items
     }
 
-    private fun parsePlainPaths(stdout: String, exts: Set<String>): List<AetherPickerFileItem> {
+    internal fun parsePlainPaths(stdout: String, exts: Set<String>): List<AetherPickerFileItem> {
         if (stdout.isBlank()) return emptyList()
         val items = mutableListOf<AetherPickerFileItem>()
         stdout.lineSequence().forEach { rawLine ->
@@ -262,19 +262,20 @@ internal object AetherFileScanner {
                 null,
                 "${MediaStore.Downloads.DATE_MODIFIED} DESC"
             )?.use { cursor ->
-                val idCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads._ID)
-                val nameCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DISPLAY_NAME)
-                val sizeCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.SIZE)
-                val modCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.DATE_MODIFIED)
-                val relCol = cursor.getColumnIndexOrThrow(MediaStore.Downloads.RELATIVE_PATH)
+                val idCol = cursor.getColumnIndex(MediaStore.Downloads._ID)
+                val nameCol = cursor.getColumnIndex(MediaStore.Downloads.DISPLAY_NAME)
+                val sizeCol = cursor.getColumnIndex(MediaStore.Downloads.SIZE)
+                val modCol = cursor.getColumnIndex(MediaStore.Downloads.DATE_MODIFIED)
+                val relCol = cursor.getColumnIndex(MediaStore.Downloads.RELATIVE_PATH)
+                if (idCol < 0 || nameCol < 0) return@use
                 while (cursor.moveToNext()) {
                     val id = cursor.getLong(idCol)
                     val name = cursor.getString(nameCol)?.takeIf { it.isNotBlank() } ?: continue
                     val ext = name.substringAfterLast('.', "").lowercase(Locale.US)
                     if (ext !in exts) continue
-                    val size = cursor.getLong(sizeCol)
-                    val modSec = cursor.getLong(modCol)
-                    val rel = cursor.getString(relCol).orEmpty().trim('/')
+                    val size = if (sizeCol >= 0) cursor.getLong(sizeCol) else 0L
+                    val modSec = if (modCol >= 0) cursor.getLong(modCol) else 0L
+                    val rel = if (relCol >= 0) cursor.getString(relCol).orEmpty().trim('/') else ""
                     val abs = if (rel.isNotEmpty()) "$STORAGE_ROOT/$rel/$name" else "$STORAGE_ROOT/Download/$name"
                     val uri = ContentUris.withAppendedId(MediaStore.Downloads.EXTERNAL_CONTENT_URI, id)
                     items += AetherPickerFileItem(
@@ -299,8 +300,9 @@ internal object AetherFileScanner {
     ): Result<Uri> = withContext(Dispatchers.IO) {
         runCatching {
             // 1. MediaStore content URI is already directly readable
-            if (item.contentUri != null) {
-                return@runCatching item.contentUri!!
+            val existingUri = item.contentUri
+            if (existingUri != null) {
+                return@runCatching existingUri
             }
 
             // 2. Direct local File read test (zero-copy when permitted)
@@ -321,12 +323,18 @@ internal object AetherFileScanner {
                 ?: error("External cache unavailable")
             val stageDir = File(cacheRoot, "picker_stage").apply {
                 if (exists()) {
-                    listFiles()?.forEach { runCatching { it.delete() } }
+                    // Only prune stale staged files so concurrent imports are never deleted mid-read.
+                    val cutoffMs = System.currentTimeMillis() - STALE_STAGE_MAX_AGE_MS
+                    listFiles()?.forEach { existing ->
+                        if (existing.isFile && existing.lastModified() < cutoffMs) {
+                            runCatching { existing.delete() }
+                        }
+                    }
                 } else {
                     mkdirs()
                 }
             }
-            val safeName = item.name.replace(Regex("[\\\\/:*?\"<>|]"), "_").ifBlank { "import.${item.extension}" }
+            val safeName = sanitizeStagedFileName(item.name, item.extension)
             val stagedFile = File(stageDir, safeName)
             val copyRes = shizuku.copyFile(item.absolutePath, stagedFile.absolutePath)
             if (!copyRes.isSuccess || !stagedFile.exists() || stagedFile.length() <= 0L) {
@@ -336,12 +344,30 @@ internal object AetherFileScanner {
         }
     }
 
-    private fun shouldSkipPath(path: String): Boolean {
+    private const val STALE_STAGE_MAX_AGE_MS = 10L * 60L * 1000L
+
+    internal fun sanitizeStagedFileName(rawName: String, extension: String): String {
+        val cleanExt = extension.trim().trimStart('.').lowercase(Locale.US)
+            .replace(Regex("[^a-z0-9]"), "")
+            .ifBlank { "bin" }
+        val fallback = "import.$cleanExt"
+        val replaced = rawName
+            .replace(Regex("[\\\\/:*?\"<>|\\u0000]"), "_")
+            .trim()
+            .trimStart('.')
+        if (replaced.isBlank()) return fallback
+        if (replaced.length <= 120) return replaced
+        val suffix = ".$cleanExt"
+        val stemMax = (120 - suffix.length).coerceAtLeast(1)
+        return replaced.substringBeforeLast('.').take(stemMax).trimEnd('.') + suffix
+    }
+
+    internal fun shouldSkipPath(path: String): Boolean {
         val segments = path.split('/')
         return segments.any { it.startsWith(".") && it.length > 1 }
     }
 
-    private fun toParentLabel(absolutePath: String): String {
+    internal fun toParentLabel(absolutePath: String): String {
         val parent = absolutePath.substringBeforeLast('/', "")
         val trimmed = parent.removePrefix(STORAGE_ROOT).trim('/')
         return trimmed.ifBlank { "Internal Storage" }

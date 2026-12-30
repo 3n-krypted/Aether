@@ -1,6 +1,7 @@
 # Shizuku UserService & AIDL IPC
 -keep class dev.aether.core.shizuku.PrivilegedUserService { *; }
 -keep class dev.aether.core.shizuku.IPrivilegedService** { *; }
+-keep class dev.aether.core.shizuku.ITaskVisibilityCallback** { *; }
 -keep class dev.aether.core.shizuku.ShellResult { *; }
 -keep class rikka.shizuku.** { *; }
 

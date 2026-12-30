@@ -41,7 +41,6 @@ import androidx.compose.runtime.CompositionLocalProvider
 import androidx.compose.runtime.compositionLocalOf
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.style.TextOverflow
@@ -181,7 +180,7 @@ fun AetherNavigationScaffold(
             } else {
                 Scaffold(
                     modifier = Modifier.fillMaxSize(),
-                    containerColor = Color.Transparent,
+                    containerColor = MaterialTheme.colorScheme.surface,
                     contentWindowInsets = WindowInsets(0, 0, 0, 0),
                     bottomBar = {
                         AnimatedVisibility(
@@ -242,20 +241,19 @@ fun AetherNavigationScaffold(
                             enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.fastEffectsSpring()) + scaleIn(initialScale = 0.85f, animationSpec = AetherMotion.fastSpatialSpring()),
                             exit = if (reducedMotion) fadeOut() else fadeOut(AetherMotion.fastEffectsSpring()) + scaleOut(targetScale = 0.85f, animationSpec = AetherMotion.fastSpatialSpring())
                         ) {
-                            if (fabIcon != null) {
-                                FloatingActionButton(
-                                    onClick = {
-                                        haptics.tick()
-                                        onFabClick()
-                                    },
-                                    containerColor = MaterialTheme.colorScheme.primaryContainer,
-                                    contentColor = MaterialTheme.colorScheme.onPrimaryContainer
-                                ) {
-                                    Icon(
-                                        imageVector = fabIcon,
-                                        contentDescription = fabContentDescription
-                                    )
-                                }
+                            val icon = fabIcon ?: return@AnimatedVisibility
+                            FloatingActionButton(
+                                onClick = {
+                                    haptics.tick()
+                                    onFabClick()
+                                },
+                                containerColor = MaterialTheme.colorScheme.primaryContainer,
+                                contentColor = MaterialTheme.colorScheme.onPrimaryContainer
+                            ) {
+                                Icon(
+                                    imageVector = icon,
+                                    contentDescription = fabContentDescription
+                                )
                             }
                         }
                     }

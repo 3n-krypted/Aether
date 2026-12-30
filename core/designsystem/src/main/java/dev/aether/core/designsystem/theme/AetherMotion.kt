@@ -20,6 +20,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import androidx.compose.runtime.staticCompositionLocalOf
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.composed
 import androidx.compose.ui.graphics.graphicsLayer
@@ -104,8 +105,10 @@ object AetherMotion {
     )
 }
 
+val LocalReducedMotion = staticCompositionLocalOf<Boolean?> { null }
+
 @Composable
-fun rememberReducedMotion(): Boolean {
+internal fun rememberReducedMotionObserver(): Boolean {
     val context = LocalContext.current
     val lifecycleOwner = LocalLifecycleOwner.current
 
@@ -130,6 +133,11 @@ fun rememberReducedMotion(): Boolean {
     }
 
     return reduced
+}
+
+@Composable
+fun rememberReducedMotion(): Boolean {
+    return LocalReducedMotion.current ?: rememberReducedMotionObserver()
 }
 
 fun Modifier.tactileClick(
