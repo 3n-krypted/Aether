@@ -3,6 +3,7 @@ package dev.aether.feature.wallpapers.ui
 import android.app.Activity
 import android.app.WallpaperManager
 import android.content.ComponentName
+import android.content.ContextWrapper
 import android.content.Intent
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
@@ -59,9 +60,11 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
+import androidx.core.view.WindowCompat
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -113,11 +116,38 @@ fun WallpaperPreviewScreen(
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> }
 ) {
     val context = LocalContext.current
+    val view = LocalView.current
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val haptics = rememberAetherHaptics()
     val reducedMotion = rememberReducedMotion()
     val imageLoader = remember(context) { WallpaperImageLoader.get(context) }
+
+    // Always force light (white) system bar icons over the opaque Color.Black preview stage + scrims,
+    // and restore the prior Light/Dark appearance once the preview exits composition.
+    DisposableEffect(view, context) {
+        val window = generateSequence(view.context) { (it as? ContextWrapper)?.baseContext }
+            .filterIsInstance<Activity>()
+            .firstOrNull()
+            ?.window
+            ?: generateSequence(context) { (it as? ContextWrapper)?.baseContext }
+                .filterIsInstance<Activity>()
+                .firstOrNull()
+                ?.window
+        if (window != null) {
+            val controller = WindowCompat.getInsetsController(window, view)
+            val prevLightStatus = controller.isAppearanceLightStatusBars
+            val prevLightNav = controller.isAppearanceLightNavigationBars
+            controller.isAppearanceLightStatusBars = false
+            controller.isAppearanceLightNavigationBars = false
+            onDispose {
+                controller.isAppearanceLightStatusBars = prevLightStatus
+                controller.isAppearanceLightNavigationBars = prevLightNav
+            }
+        } else {
+            onDispose {}
+        }
+    }
 
     var showSettings by remember(item.id) { mutableStateOf(false) }
     var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
