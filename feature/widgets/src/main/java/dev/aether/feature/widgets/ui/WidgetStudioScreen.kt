@@ -682,9 +682,11 @@ fun WidgetStudioScreen(
         }
         wallpaperPalette = nextPalette
     }
-    val useLiveSystemWallpaper = wallpaperBitmap == null && backdropLoadDone
-    LaunchedEffect(useLiveSystemWallpaper) {
-        onRevealSystemWallpaperChange(useLiveSystemWallpaper)
+    // Keep the Studio stage backed by an opaque Compose surface when no decoded wallpaper bitmap
+    // is available so slide-in/predictive-back transitions never reveal or smear stale framebuffers.
+    val useLiveSystemWallpaper = false
+    LaunchedEffect(Unit) {
+        onRevealSystemWallpaperChange(false)
     }
     DisposableEffect(Unit) {
         onDispose {
@@ -945,7 +947,7 @@ fun WidgetStudioScreen(
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (useLiveSystemWallpaper) Color.Transparent else AetherColors.Canvas)
+            .background(AetherColors.Canvas)
     ) {
         Column(
             modifier = Modifier
@@ -2208,7 +2210,7 @@ private fun WidgetJsonEditorOverlay(
     Column(
         modifier = Modifier
             .fillMaxSize()
-            .background(if (useLiveSystemWallpaper) Color.Transparent else AetherColors.Canvas)
+            .background(AetherColors.Canvas)
             .imePadding()
             .pointerInput(Unit) {}
     ) {
@@ -2503,22 +2505,6 @@ private fun StageBackdropCanvas(
                         Brush.verticalGradient(
                             listOf(
                                 AetherColors.Canvas.copy(alpha = if (AetherColors.IsDark) 0.58f else 0.80f),
-                                Color.Transparent
-                            )
-                        )
-                    )
-            )
-        }
-    } else if (useLiveSystemWallpaper) {
-        Box(modifier = modifier.background(Color.Transparent)) {
-            Box(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .height(108.dp)
-                    .background(
-                        Brush.verticalGradient(
-                            listOf(
-                                AetherColors.Canvas.copy(alpha = if (AetherColors.IsDark) 0.52f else 0.78f),
                                 Color.Transparent
                             )
                         )
