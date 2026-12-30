@@ -45,6 +45,7 @@ import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.launch
@@ -115,16 +116,18 @@ class WidgetRepository(
     var lastBundles: List<WidgetBundleRecord> = emptyList()
         private set
 
-    val bundles: Flow<List<WidgetBundleRecord>> = preferences.dataStore.data.map { prefs ->
-        val raw = prefs[KEY_BUNDLES].orEmpty()
-        if (raw.isBlank()) {
-            emptyList()
-        } else {
-            runCatching { json.decodeFromString<List<WidgetBundleRecord>>(raw) }
-                .getOrDefault(emptyList())
-                .filter { File(it.bundleDirPath, "preset.json").exists() }
+    val bundles: Flow<List<WidgetBundleRecord>> = preferences.dataStore.data
+        .map { prefs -> prefs[KEY_BUNDLES].orEmpty() }
+        .distinctUntilChanged()
+        .map { raw ->
+            if (raw.isBlank()) {
+                emptyList()
+            } else {
+                runCatching { json.decodeFromString<List<WidgetBundleRecord>>(raw) }
+                    .getOrDefault(emptyList())
+                    .filter { File(it.bundleDirPath, "preset.json").exists() }
+            }
         }
-    }
         .onEach { lastBundles = it }
         .flowOn(Dispatchers.IO)
 
@@ -132,15 +135,17 @@ class WidgetRepository(
     var lastConfig: WidgetEngineConfig = WidgetEngineConfig()
         private set
 
-    val config: Flow<WidgetEngineConfig> = preferences.dataStore.data.map { prefs ->
-        val raw = prefs[KEY_CONFIG].orEmpty()
-        if (raw.isBlank()) {
-            WidgetEngineConfig()
-        } else {
-            runCatching { json.decodeFromString<WidgetEngineConfig>(raw) }
-                .getOrDefault(WidgetEngineConfig())
+    val config: Flow<WidgetEngineConfig> = preferences.dataStore.data
+        .map { prefs -> prefs[KEY_CONFIG].orEmpty() }
+        .distinctUntilChanged()
+        .map { raw ->
+            if (raw.isBlank()) {
+                WidgetEngineConfig()
+            } else {
+                runCatching { json.decodeFromString<WidgetEngineConfig>(raw) }
+                    .getOrDefault(WidgetEngineConfig())
+            }
         }
-    }
         .onEach { lastConfig = it }
         .flowOn(Dispatchers.IO)
 
@@ -440,9 +445,11 @@ class WidgetRepository(
             return viaDecoder
         }
 
-        // Fallback: read stream ONCE into memory so single-use content providers never return empty on 2nd open.
+        // Fallback: read stream ONCE into memory (capped) so single-use content providers never return empty on 2nd open.
         val bytes = runCatching {
-            appContext.contentResolver.openInputStream(uri)?.use { it.readBytes() }
+            appContext.contentResolver.openInputStream(uri)?.use { stream ->
+                readBytesLimited(stream, MAX_IMAGE_IMPORT_BYTES)
+            }
         }.getOrNull() ?: return null
         if (bytes.isEmpty()) return null
 
@@ -549,11 +556,10 @@ class WidgetRepository(
     suspend fun downloadBundleArchive(bundleId: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val archiveFile = exportBundleArchive(bundleId).getOrThrow()
-            val bytes = archiveFile.readBytes()
-            saveBytesToDownloads(
+            saveFileToDownloads(
                 subFolder = "Aether/Widgets",
                 fileName = archiveFile.name,
-                bytes = bytes
+                sourceFile = archiveFile
             )
         }
     }
@@ -641,13 +647,15 @@ class WidgetRepository(
                 }
             }
 
-            val bytes = packTemp.readBytes()
-            runCatching { packTemp.delete() }
-            saveBytesToDownloads(
-                subFolder = "Aether/Widgets",
-                fileName = packFileName,
-                bytes = bytes
-            )
+            try {
+                saveFileToDownloads(
+                    subFolder = "Aether/Widgets",
+                    fileName = packFileName,
+                    sourceFile = packTemp
+                )
+            } finally {
+                runCatching { packTemp.delete() }
+            }
         }
     }
 
@@ -682,10 +690,10 @@ class WidgetRepository(
         return candidate
     }
 
-    private fun saveBytesToDownloads(
+    private fun saveFileToDownloads(
         subFolder: String,
         fileName: String,
-        bytes: ByteArray
+        sourceFile: File
     ): String {
         val resolver = appContext.contentResolver
         val cleanSub = subFolder.trim('/')
@@ -718,7 +726,9 @@ class WidgetRepository(
 
         try {
             resolver.openOutputStream(uri, "w")?.use { output ->
-                output.write(bytes)
+                FileInputStream(sourceFile).use { input ->
+                    input.copyTo(output, bufferSize = 32 * 1024)
+                }
                 output.flush()
             } ?: error("Could not write $fileName to Downloads")
 
@@ -1663,13 +1673,7 @@ class WidgetRepository(
             }
         }
 
-    private fun updateJsonTitleField(rawJson: String, newTitle: String): String {
-        val escaped = newTitle.replace("\\", "\\\\").replace("\"", "\\\"")
-        val regex = Regex("(\"name\"\\s*:\\s*\")([^\"]*)(\")")
-        val match = regex.find(rawJson) ?: return rawJson
-        val replacement = "${match.groupValues[1]}$escaped${match.groupValues[3]}"
-        return rawJson.replaceRange(match.range, replacement)
-    }
+        // updateJsonTitleField moved to companion object for JVM testability
 
     suspend fun requestPinToHomeScreen(
         bundle: WidgetBundleRecord,
@@ -1944,6 +1948,9 @@ class WidgetRepository(
         val idSet = bundleIds.toSet()
         val current = bundles.first()
         current.filter { it.id in idSet }.forEach { record ->
+            val presetPath = File(record.bundleDirPath, "preset.json").absolutePath
+            presetCache.remove(presetPath)
+            RemoteViewsDispatcher.invalidatePresetCache(presetPath)
             runCatching { File(directories.widgets, record.id).deleteRecursively() }
         }
         updateBundles { list -> list.filterNot { it.id in idSet } }
@@ -2359,7 +2366,16 @@ class WidgetRepository(
             }
             return updated to linkedCount
         }
+        internal fun updateJsonTitleField(rawJson: String, newTitle: String): String {
+            val escaped = newTitle.replace("\\", "\\\\").replace("\"", "\\\"")
+            val match = JSON_NAME_FIELD_REGEX.find(rawJson) ?: return rawJson
+            val replacement = "${match.groupValues[1]}$escaped${match.groupValues[3]}"
+            return rawJson.replaceRange(match.range, replacement)
+        }
+
+        private val JSON_NAME_FIELD_REGEX = Regex("""("name"\s*:\s*")((?:\\.|[^"\\])*)(")""")
         private const val MAX_IMPORT_BYTES = 100 * 1024 * 1024
+        private const val MAX_IMAGE_IMPORT_BYTES = 20 * 1024 * 1024
         private const val MAX_CANDIDATE_JSON_BYTES = 2L * 1024L * 1024L
         private const val MAX_PACK_NESTING_DEPTH = 3
         private const val MAX_FONT_BYTES = 12 * 1024 * 1024

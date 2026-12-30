@@ -244,9 +244,16 @@ internal fun TokenPickerSheet(
     onDismiss: () -> Unit
 ) {
     val haptics = rememberAetherHaptics()
-    var query by remember(visible) { mutableStateOf("") }
-    var cityDraft by remember(visible, weatherCity) { mutableStateOf(weatherCity) }
-    var showCityEditor by remember(visible) { mutableStateOf(false) }
+    var query by remember { mutableStateOf("") }
+    var cityDraft by remember { mutableStateOf(weatherCity) }
+    var showCityEditor by remember { mutableStateOf(false) }
+    LaunchedEffect(visible) {
+        if (visible) {
+            query = ""
+            cityDraft = weatherCity
+            showCityEditor = false
+        }
+    }
     val trimmed = query.trim()
     val filteredSections = remember(trimmed) {
         if (trimmed.isEmpty()) {
@@ -314,13 +321,19 @@ internal fun TokenPickerSheet(
                     )
                 }
                 if (query.isNotEmpty()) {
-                    AetherIcon(
-                        imageVector = Icons.Rounded.Close,
-                        tint = AetherColors.LabelTertiary,
+                    Box(
                         modifier = Modifier
-                            .size(16.dp)
-                            .tactileClick(pressedScale = 0.88f) { query = "" }
-                    )
+                            .size(32.dp)
+                            .clip(CircleShape)
+                            .tactileClick(pressedScale = 0.88f) { query = "" },
+                        contentAlignment = Alignment.Center
+                    ) {
+                        AetherIcon(
+                            imageVector = Icons.Rounded.Close,
+                            tint = AetherColors.LabelTertiary,
+                            modifier = Modifier.size(16.dp)
+                        )
+                    }
                 }
             }
 

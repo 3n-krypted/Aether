@@ -635,6 +635,11 @@ internal fun BuilderCanvasOverlay(
         }
 
         val palette = LocalAetherPalette.current
+        val boxPath = remember { Path() }
+        val boundaryDash = remember { PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f) }
+        val zoneDash = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f) }
+        val lockDash = remember { PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f) }
+        val multiDash = remember { PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f) }
         Canvas(modifier = Modifier.fillMaxSize()) {
             val pxW = size.width
             val pxH = size.height
@@ -648,7 +653,7 @@ internal fun BuilderCanvasOverlay(
             val boundaryStyle = if (isTransparentBg) {
                 Stroke(
                     width = boundaryStrokeW,
-                    pathEffect = PathEffect.dashPathEffect(floatArrayOf(12f, 8f), 0f)
+                    pathEffect = boundaryDash
                 )
             } else {
                 Stroke(width = boundaryStrokeW)
@@ -693,7 +698,6 @@ internal fun BuilderCanvasOverlay(
 
             // Optional dashed green Touch Zones overlay
             if (showZones && zones.isNotEmpty()) {
-                val dashEffect = PathEffect.dashPathEffect(floatArrayOf(10f, 8f), 0f)
                 val strokeW = 1.2.dp.toPx()
                 zones.forEach { zone ->
                     val tl = toPx(zone.x, zone.y)
@@ -711,7 +715,7 @@ internal fun BuilderCanvasOverlay(
                         color = palette.Green.copy(alpha = 0.90f),
                         topLeft = tl,
                         size = zSize,
-                        style = Stroke(width = strokeW, pathEffect = dashEffect)
+                        style = Stroke(width = strokeW, pathEffect = zoneDash)
                     )
                 }
             }
@@ -742,17 +746,15 @@ internal fun BuilderCanvasOverlay(
                 val bl = toPx(cornersVirt[2].second.x, cornersVirt[2].second.y)
                 val br = toPx(cornersVirt[3].second.x, cornersVirt[3].second.y)
 
-                val boxPath = Path().apply {
-                    moveTo(tl.x, tl.y)
-                    lineTo(tr.x, tr.y)
-                    lineTo(br.x, br.y)
-                    lineTo(bl.x, bl.y)
-                    close()
-                }
+                boxPath.reset()
+                boxPath.moveTo(tl.x, tl.y)
+                boxPath.lineTo(tr.x, tr.y)
+                boxPath.lineTo(br.x, br.y)
+                boxPath.lineTo(bl.x, bl.y)
+                boxPath.close()
 
                 when {
                     targetGeom.isLocked -> {
-                        val lockDash = PathEffect.dashPathEffect(floatArrayOf(8f, 6f), 0f)
                         drawPath(
                             path = boxPath,
                             color = palette.LabelTertiary.copy(alpha = 0.85f),
@@ -768,11 +770,7 @@ internal fun BuilderCanvasOverlay(
                         val innerStrokeColor = palette.CanvasContrastLight.copy(alpha = if (isAllContent) 0.88f else 1f)
                         val handleFill = palette.CanvasContrastLight
                         val handleRim = palette.CanvasContrastDark
-                        val frameEffect = if (isAllContent || isMulti) {
-                            PathEffect.dashPathEffect(floatArrayOf(10f, 6f), 0f)
-                        } else {
-                            null
-                        }
+                        val frameEffect = if (isAllContent || isMulti) multiDash else null
                         drawPath(
                             path = boxPath,
                             color = outerHaloColor,

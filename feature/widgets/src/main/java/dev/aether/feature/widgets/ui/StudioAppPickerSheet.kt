@@ -190,7 +190,11 @@ internal fun StudioAppPickerSheet(
                     }
                     else -> {
                         LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                            items(items = filtered, key = { it.packageName }) { app ->
+                            items(
+                                items = filtered,
+                                key = { it.packageName },
+                                contentType = { "app_row" }
+                            ) { app ->
                                 val isSelected = app.packageName == selectedPackage
                                 val interactionSource = remember { MutableInteractionSource() }
                                 Row(

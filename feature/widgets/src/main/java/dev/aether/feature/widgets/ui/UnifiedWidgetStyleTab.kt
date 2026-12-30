@@ -791,8 +791,7 @@ internal fun StyleSectionCard(
     ) {
         BasicText(
             text = title,
-            style = AetherTypography.MicroLabel.copy(
-            )
+            style = AetherTypography.MicroLabel
         )
         content()
     }

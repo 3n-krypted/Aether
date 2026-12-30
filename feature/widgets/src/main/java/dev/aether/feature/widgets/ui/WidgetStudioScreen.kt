@@ -601,18 +601,32 @@ fun WidgetStudioScreen(
         }
     }
 
-    var wallpaperBitmap by remember(activeWallpaperPath, activeWallpaperIsVideo) { mutableStateOf<Bitmap?>(null) }
-    var backdropLoadDone by remember(activeWallpaperPath, activeWallpaperIsVideo) { mutableStateOf(false) }
+    val initialBackdrop = remember(activeWallpaperPath, activeWallpaperIsVideo) {
+        WallpaperPaletteExtractor.peekCachedBackdrop(activeWallpaperPath, activeWallpaperIsVideo)
+    }
+    var wallpaperBitmap by remember(activeWallpaperPath, activeWallpaperIsVideo) {
+        mutableStateOf(initialBackdrop.second)
+    }
+    var backdropLoadDone by remember(activeWallpaperPath, activeWallpaperIsVideo) {
+        mutableStateOf(initialBackdrop.first)
+    }
     LaunchedEffect(activeWallpaperPath, activeWallpaperIsVideo, wallpaperRefreshTick, wallpaperRefreshKey) {
         val loaded = withContext(Dispatchers.IO) {
-            WallpaperPaletteExtractor.loadBackdropBitmap(
+            val key = WallpaperPaletteExtractor.computeBackdropCacheKey(activeWallpaperPath, activeWallpaperIsVideo)
+            val bmp = WallpaperPaletteExtractor.loadBackdropBitmap(
                 context = context,
                 activeWallpaperPath = activeWallpaperPath,
                 activeWallpaperIsVideo = activeWallpaperIsVideo
             )
+            WallpaperPaletteExtractor.storeCachedBackdrop(key, bmp)
+            bmp
         }
-        wallpaperBitmap = loaded
-        backdropLoadDone = true
+        if (wallpaperBitmap !== loaded) {
+            wallpaperBitmap = loaded
+        }
+        if (!backdropLoadDone) {
+            backdropLoadDone = true
+        }
     }
 
     val colorMatrixKey = remember(activeWallpaperColorMatrix) {
@@ -675,7 +689,6 @@ fun WidgetStudioScreen(
     DisposableEffect(Unit) {
         onDispose {
             onRevealSystemWallpaperChange(false)
-            wallpaperBitmap?.takeUnless { it.isRecycled }?.recycle()
         }
     }
 
@@ -683,9 +696,11 @@ fun WidgetStudioScreen(
         builderState.preset.canvas.width.coerceAtLeast(1f) /
             builderState.preset.canvas.height.coerceAtLeast(1f)
         ).coerceIn(0.45f, 4.2f)
-    var stagePreviewBitmap by remember(bundle.id) { mutableStateOf<Bitmap?>(null) }
+    var stagePreviewBitmap by remember(bundle.id) {
+        mutableStateOf(WidgetCardPreviewCache.peekLatestForBundle(bundle.id)?.bitmap)
+    }
     var stageSnapshot by remember(bundle.id) { mutableStateOf<SystemSnapshot?>(null) }
-    LaunchedEffect(bundle.id, builderState.preset, config.toggleStates, renderTick) {
+    LaunchedEffect(bundle.id, builderState.preset, config.toggleStates, config.cycleStates, renderTick) {
         val p = builderState.preset
         val (snap, next) = withContext(Dispatchers.Default) {
             val captured = repository.tokenResolver.captureSnapshot(
@@ -1141,7 +1156,7 @@ fun WidgetStudioScreen(
                     modifier = Modifier.fillMaxWidth()
                 )
 
-                if (inspectorDetent != InspectorDetent.PEEK && animatedInspectorHeight > 1.dp) {
+                if (animatedInspectorHeight > 1.dp) {
                     val selectedKey = builderState.selectedPath?.joinToString(".")
                     val styleScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
                     val moveScrollState = remember(bundle.id, selectedKey) { ScrollState(0) }
@@ -1769,7 +1784,7 @@ private fun StudioStageSection(
             Box(
                 modifier = Modifier
                     .fillMaxSize()
-                    .pointerInput(Unit) {
+                    .pointerInput(builderState) {
                         detectTransformGestures { _, pan, zoom, _ ->
                             if (zoom != 1f || builderState.canvasZoom > 1.02f) {
                                 val nextZoom = (builderState.canvasZoom * zoom).coerceIn(0.5f, 4.0f)
@@ -1802,8 +1817,9 @@ private fun StudioStageSection(
                 ) {
                     val bmp = stagePreviewBitmap
                     if (bmp != null && !bmp.isRecycled) {
+                        val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                         Image(
-                            bitmap = bmp.asImageBitmap(),
+                            bitmap = imageBitmap,
                             contentDescription = displayName,
                             contentScale = ContentScale.FillBounds,
                             modifier = Modifier.fillMaxSize()
@@ -2180,17 +2196,11 @@ private fun WidgetJsonEditorOverlay(
                     useCachedSnapshot = true
                 )
             }
-            val old = liveBitmap
             liveBitmap = rendered
-            old?.takeUnless { it.isRecycled }?.recycle()
         }.onFailure { err ->
             parsedReport = null
             parseError = err.message?.substringBefore("\n")?.take(110) ?: "Invalid JSON"
         }
-    }
-
-    DisposableEffect(Unit) {
-        onDispose { liveBitmap?.takeUnless { it.isRecycled }?.recycle() }
     }
 
     val canSave = parsedReport != null && !isSaving
@@ -2286,8 +2296,9 @@ private fun WidgetJsonEditorOverlay(
             )
             val bmp = liveBitmap
             if (bmp != null && !bmp.isRecycled) {
+                val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                 Image(
-                    bitmap = bmp.asImageBitmap(),
+                    bitmap = imageBitmap,
                     contentDescription = "Live JSON Preview",
                     contentScale = ContentScale.Fit,
                     modifier = Modifier
@@ -2364,7 +2375,7 @@ private fun WidgetJsonEditorOverlay(
                         onClick = {
                             haptics.tick()
                             val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-                            val clip = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+                            val clip = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
                             val extracted = repository.extractWidgetJson(clip) ?: clip
                             if (extracted.isNotBlank()) {
                                 val pretty = runCatching { PresetJson.prettyPrint(extracted) }.getOrDefault(extracted)
@@ -2436,20 +2447,26 @@ private fun EditorActionPill(
 ) {
     Box(
         modifier = Modifier
-            .clip(shape)
-            .background(AetherColors.SurfaceSecondary)
-            .border(0.5.dp, AetherColors.Hairline, shape)
-            .tactileClick(pressedScale = 0.95f, onClick = onClick)
-            .padding(horizontal = 11.dp, vertical = 6.dp),
+            .heightIn(min = 48.dp)
+            .tactileClick(pressedScale = 0.95f, onClick = onClick),
         contentAlignment = Alignment.Center
     ) {
-        BasicText(
-            text = label,
-            style = AetherTypography.TabLabel.copy(
-                color = AetherColors.LabelPrimary,
-                fontWeight = FontWeight.SemiBold
+        Box(
+            modifier = Modifier
+                .clip(shape)
+                .background(AetherColors.SurfaceSecondary)
+                .border(0.5.dp, AetherColors.Hairline, shape)
+                .padding(horizontal = 11.dp, vertical = 6.dp),
+            contentAlignment = Alignment.Center
+        ) {
+            BasicText(
+                text = label,
+                style = AetherTypography.TabLabel.copy(
+                    color = AetherColors.LabelPrimary,
+                    fontWeight = FontWeight.SemiBold
+                )
             )
-        )
+        }
     }
 }
 
@@ -2470,8 +2487,9 @@ private fun StageBackdropCanvas(
             }
         }
         Box(modifier = modifier.background(AetherColors.Canvas)) {
+            val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
             Image(
-                bitmap = bmp.asImageBitmap(),
+                bitmap = imageBitmap,
                 contentDescription = null,
                 colorFilter = filter,
                 contentScale = ContentScale.Crop,

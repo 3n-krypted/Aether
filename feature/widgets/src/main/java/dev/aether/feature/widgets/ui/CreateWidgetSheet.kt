@@ -71,6 +71,7 @@ import dev.aether.feature.widgets.schema.WidgetStarterTemplate
 import dev.aether.feature.widgets.schema.WidgetTemplates
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.withContext
+import kotlin.math.roundToInt
 
 @Composable
 fun AddWidgetActionSheet(
@@ -132,6 +133,7 @@ fun CreateWidgetSheet(
             selectedSize = WidgetCanvasPreset.SLOT_4X2
             selectedTemplate = WidgetStarterTemplate.MINIMAL_CLOCK
             previewTick = 0L
+            previewBitmap = null
         }
     }
 
@@ -155,11 +157,21 @@ fun CreateWidgetSheet(
         if (!visible) return@LaunchedEffect
         val rendered = withContext(Dispatchers.Default) {
             runCatching {
+                val aspect = (selectedSize.width / selectedSize.height.coerceAtLeast(1f)).coerceIn(0.45f, 4.2f)
+                val targetW: Int
+                val targetH: Int
+                if (aspect >= 1f) {
+                    targetW = 680
+                    targetH = (680f / aspect).roundToInt().coerceIn(160, 680)
+                } else {
+                    targetH = 680
+                    targetW = (680f * aspect).roundToInt().coerceIn(160, 680)
+                }
                 repository.renderer.render(
                     preset = previewPreset,
                     bundleDir = context.cacheDir,
-                    targetWidthPx = 680,
-                    targetHeightPx = 380,
+                    targetWidthPx = targetW,
+                    targetHeightPx = targetH,
                     toggleStates = emptyMap(),
                     useCachedSnapshot = selectedTemplate != WidgetStarterTemplate.LIVE_ANALOG_CLOCK
                 )
@@ -189,8 +201,9 @@ fun CreateWidgetSheet(
             ) {
                 val bmp = previewBitmap
                 if (bmp != null && !bmp.isRecycled) {
+                    val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = imageBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier

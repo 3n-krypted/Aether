@@ -13,6 +13,7 @@ import android.os.Handler
 import android.os.Looper
 import android.provider.AlarmClock
 import android.provider.Settings
+import android.util.Log
 import android.widget.Toast
 import dev.aether.core.storage.AppDirectories
 import dev.aether.core.storage.PreferencesStore
@@ -24,6 +25,7 @@ import dev.aether.feature.widgets.engine.TorchStateStore
 import dev.aether.feature.widgets.media.AetherMediaListenerService
 import dev.aether.feature.widgets.media.MediaStateStore
 import dev.aether.feature.widgets.model.WidgetSlot
+import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -291,6 +293,10 @@ class WidgetActionReceiver : BroadcastReceiver() {
                         }
                     }
                 }
+            } catch (ce: CancellationException) {
+                throw ce
+            } catch (t: Throwable) {
+                Log.e("AetherWidgetAction", "Action ${intent.action} failed", t)
             } finally {
                 pending.finish()
             }
@@ -612,7 +618,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
     }
 
     private fun showToast(context: Context, message: String) {
-        Handler(Looper.getMainLooper()).post {
+        mainHandler.post {
             Toast.makeText(context, message, Toast.LENGTH_SHORT).show()
         }
     }
@@ -666,6 +672,7 @@ class WidgetActionReceiver : BroadcastReceiver() {
     }
 
     companion object {
+        private val mainHandler = Handler(Looper.getMainLooper())
         const val ACTION_REFRESH = "dev.aether.widget.ACTION_REFRESH"
         const val ACTION_TOGGLE_STATE = "dev.aether.widget.ACTION_TOGGLE_STATE"
         const val ACTION_PIN_SUCCESS = "dev.aether.widget.ACTION_PIN_SUCCESS"

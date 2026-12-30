@@ -20,11 +20,11 @@ class WidgetBootReceiver : BroadcastReceiver() {
 
         val pending = goAsync()
         val appContext = context.applicationContext
-        WidgetUpdateScheduler.ensurePeriodicWork(appContext)
         val repo = WidgetRepository(appContext, AppDirectories(appContext), PreferencesStore(appContext))
 
         CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
             try {
+                WidgetUpdateScheduler.ensurePeriodicWork(appContext)
                 val cfg = repo.config.first()
                 repo.refreshAllWidgets(cfg)
                 WidgetUpdateScheduler.syncUpdateEngine(

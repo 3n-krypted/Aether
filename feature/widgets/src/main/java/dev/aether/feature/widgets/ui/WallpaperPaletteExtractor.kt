@@ -58,6 +58,45 @@ private data class SeedSample(
 internal object WallpaperPaletteExtractor {
 
     private const val TAG = "AetherWpPalette"
+    private const val SYSTEM_BACKDROP_KEY = "__system_wallpaper__"
+
+    private val backdropLock = Any()
+    private var cachedBackdropKey: String? = null
+    private var cachedBackdropBitmap: Bitmap? = null
+    private var cachedBackdropLoaded: Boolean = false
+
+    fun computeBackdropCacheKey(activeWallpaperPath: String?, activeWallpaperIsVideo: Boolean): String {
+        if (activeWallpaperPath.isNullOrBlank()) return SYSTEM_BACKDROP_KEY
+        val file = File(activeWallpaperPath)
+        val stamp = if (file.exists()) "${file.lastModified()}:${file.length()}" else "missing"
+        return "$activeWallpaperPath|$activeWallpaperIsVideo|$stamp"
+    }
+
+    /** Returns (hasCachedEntry, cachedBitmap). Safe to call from main thread (no disk stat if [key] matches). */
+    fun peekCachedBackdrop(activeWallpaperPath: String?, activeWallpaperIsVideo: Boolean): Pair<Boolean, Bitmap?> {
+        val targetPrefix = if (activeWallpaperPath.isNullOrBlank()) {
+            SYSTEM_BACKDROP_KEY
+        } else {
+            "$activeWallpaperPath|$activeWallpaperIsVideo|"
+        }
+        return synchronized(backdropLock) {
+            val k = cachedBackdropKey
+            if (cachedBackdropLoaded && k != null && (k == targetPrefix || k.startsWith(targetPrefix))) {
+                val bmp = cachedBackdropBitmap?.takeUnless { it.isRecycled }
+                true to bmp
+            } else {
+                false to null
+            }
+        }
+    }
+
+    fun storeCachedBackdrop(key: String, bitmap: Bitmap?) {
+        synchronized(backdropLock) {
+            cachedBackdropKey = key
+            cachedBackdropBitmap = bitmap?.takeUnless { it.isRecycled }
+            cachedBackdropLoaded = true
+        }
+    }
 
     val XIAOMI_HOME_WALLPAPER_CANDIDATES = listOf(
         "/data/system/theme_magic/users/0/wallpaper/image/home_wallpaper.jpg",
@@ -678,7 +717,8 @@ internal object WallpaperPaletteExtractor {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
-            val largest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            val largest = max(bounds.outWidth, bounds.outHeight)
             var sample = 1
             while (largest / sample > maxDim) {
                 sample *= 2
@@ -688,12 +728,21 @@ internal object WallpaperPaletteExtractor {
         }.getOrNull()
     }
 
-    fun decodeVideoFrame(file: File): Bitmap? {
+    fun decodeVideoFrame(file: File, maxDim: Int = 1280): Bitmap? {
         val retriever = MediaMetadataRetriever()
         return try {
             retriever.setDataSource(file.absolutePath)
-            retriever.getFrameAtTime(500_000L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
-                ?: retriever.getFrameAtTime(0L)
+            retriever.getScaledFrameAtTime(
+                500_000L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                maxDim,
+                maxDim
+            ) ?: retriever.getScaledFrameAtTime(
+                0L,
+                MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                maxDim,
+                maxDim
+            )
         } catch (_: Throwable) {
             null
         } finally {

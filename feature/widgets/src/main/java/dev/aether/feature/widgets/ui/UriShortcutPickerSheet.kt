@@ -521,7 +521,8 @@ internal fun UriShortcutPickerSheet(
                             LazyColumn(modifier = Modifier.fillMaxWidth()) {
                                 itemsIndexed(
                                     items = filteredItems,
-                                    key = { _, item -> item.id }
+                                    key = { _, item -> item.id },
+                                    contentType = { _, _ -> "uri_shortcut_row" }
                                 ) { idx, item ->
                                     val isSelected = !item.isTemplate &&
                                         initialUri.trim().equals(item.targetUri, ignoreCase = true)

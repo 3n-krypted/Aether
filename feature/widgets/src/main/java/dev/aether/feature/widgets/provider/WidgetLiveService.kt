@@ -43,8 +43,8 @@ import java.lang.ref.WeakReference
 class WidgetLiveService : Service() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var tickerJob: Job? = null
-    private var fallbackPollJob: Job? = null
+    @Volatile private var tickerJob: Job? = null
+    @Volatile private var fallbackPollJob: Job? = null
     @Volatile private var cachedConfig: WidgetEngineConfig? = null
     @Volatile private var cachedBundles: List<WidgetBundleRecord>? = null
     @Volatile private var lastPrivilegedRefreshMs: Long = 0L
@@ -99,6 +99,7 @@ class WidgetLiveService : Service() {
 
     override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
         if (intent?.action == ACTION_STOP) {
+            if (activeRef?.get() === this) activeRef = null
             stopAllJobs()
             WidgetLiveState.markRunning(false)
             runCatching {
@@ -129,6 +130,7 @@ class WidgetLiveService : Service() {
 
     private fun handleTimeout(startId: Int, fgsType: Int?) {
         Log.w(TAG, "WidgetLiveService timed out (startId=$startId, fgsType=$fgsType) — stopping cleanly")
+        if (activeRef?.get() === this) activeRef = null
         stopAllJobs()
         WidgetLiveState.markStartRestricted(
             if (fgsType != null) "FGS timeout (fgsType=$fgsType)" else "FGS timeout"

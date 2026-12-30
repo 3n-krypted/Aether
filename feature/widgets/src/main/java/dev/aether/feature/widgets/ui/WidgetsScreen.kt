@@ -15,12 +15,8 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import android.util.LruCache
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.RepeatMode
 import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloat
 import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.infiniteRepeatable
-import androidx.compose.animation.core.rememberInfiniteTransition
 import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
@@ -136,27 +132,51 @@ import dev.aether.feature.widgets.model.WidgetStyleOverride
 import kotlin.math.roundToInt
 import dev.aether.feature.widgets.provider.WidgetUpdateScheduler
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import java.io.File
 
-private enum class WidgetPreviewStage { NONE, DARK, LIGHT }
+internal enum class WidgetPreviewStage { NONE, DARK, LIGHT }
 
-private data class CachedWidgetPreview(
+internal data class CachedWidgetPreview(
     val bitmap: Bitmap,
     val stage: WidgetPreviewStage
 )
 
-private object WidgetCardPreviewCache {
-    private val cache = object : LruCache<String, CachedWidgetPreview>(16 * 1024) {
+internal fun pruneConfirmedGroupOverrides(
+    overlay: Map<String, Boolean>,
+    persisted: Map<String, Boolean>
+): Map<String, Boolean> {
+    if (overlay.isEmpty()) return overlay
+    val next = overlay.filter { (key, value) -> persisted[key] != value }
+    return if (next.size == overlay.size) overlay else next
+}
+
+internal object WidgetCardPreviewCache {
+    private val maxCacheKb: Int = minOf(
+        48 * 1024,
+        (Runtime.getRuntime().maxMemory() / 1024L / 8L).toInt().coerceAtLeast(16 * 1024)
+    )
+    private val cache = object : LruCache<String, CachedWidgetPreview>(maxCacheKb) {
         override fun sizeOf(key: String, value: CachedWidgetPreview): Int =
             (value.bitmap.byteCount / 1024).coerceAtLeast(1)
     }
+    private val latestKeyByBundle = java.util.concurrent.ConcurrentHashMap<String, String>()
 
     fun get(key: String): CachedWidgetPreview? = cache.get(key)?.takeUnless { it.bitmap.isRecycled }
-    fun put(key: String, entry: CachedWidgetPreview) { cache.put(key, entry) }
+
+    fun put(bundleId: String, key: String, entry: CachedWidgetPreview) {
+        cache.put(key, entry)
+        latestKeyByBundle[bundleId] = key
+    }
+
+    fun peekLatestForBundle(bundleId: String): CachedWidgetPreview? {
+        val key = latestKeyByBundle[bundleId] ?: return null
+        return get(key)
+    }
 }
 
 private fun detectWidgetPreviewStage(bmp: Bitmap): WidgetPreviewStage {
@@ -235,17 +255,36 @@ fun WidgetsScreen(
     var mediaAccessEnabled by remember { mutableStateOf(MediaStateStore.isListenerEnabled(context)) }
     var exactAlarmEnabled by remember { mutableStateOf(WidgetUpdateScheduler.canScheduleExactAlarms(context)) }
     val liveState by dev.aether.feature.widgets.provider.WidgetLiveState.state.collectAsStateWithLifecycle()
-    var hasActiveWidgets by remember { mutableStateOf(repository.dispatcher.hasAnyActiveWidgets()) }
+    var hasActiveWidgets by remember { mutableStateOf(false) }
     var hasMusicWidgets by remember { mutableStateOf(false) }
     var hasNotifWidgets by remember { mutableStateOf(false) }
+    val tokenScanCache = remember { mutableMapOf<String, Triple<String, Boolean, Boolean>>() }
+    LaunchedEffect(Unit) {
+        hasActiveWidgets = withContext(Dispatchers.IO) {
+            repository.dispatcher.hasAnyActiveWidgets()
+        }
+    }
     LaunchedEffect(bundles) {
         val (music, notif) = withContext(Dispatchers.IO) {
+            val activeIds = bundles.mapTo(mutableSetOf()) { it.id }
+            tokenScanCache.keys.retainAll(activeIds)
             var foundMusic = false
             var foundNotif = false
             for (b in bundles) {
-                val raw = repository.readPresetJson(b) ?: continue
-                if (!foundMusic && raw.contains("{{media_", ignoreCase = true)) foundMusic = true
-                if (!foundNotif && raw.contains("{{notif_", ignoreCase = true)) foundNotif = true
+                val presetFile = File(b.bundleDirPath, "preset.json")
+                val stamp = "${presetFile.lastModified()}:${presetFile.length()}"
+                val cached = tokenScanCache[b.id]
+                val (bMusic, bNotif) = if (cached != null && cached.first == stamp) {
+                    cached.second to cached.third
+                } else {
+                    val raw = repository.readPresetJson(b)
+                    val m = raw?.contains("{{media_", ignoreCase = true) == true
+                    val n = raw?.contains("{{notif_", ignoreCase = true) == true
+                    tokenScanCache[b.id] = Triple(stamp, m, n)
+                    m to n
+                }
+                if (bMusic) foundMusic = true
+                if (bNotif) foundNotif = true
                 if (foundMusic && foundNotif) break
             }
             foundMusic to foundNotif
@@ -261,10 +300,12 @@ fun WidgetsScreen(
     var groupMenuTarget by remember { mutableStateOf<Pair<String, List<WidgetBundleRecord>>?>(null) }
     var renameGroupTarget by remember { mutableStateOf<String?>(null) }
     var renameGroupDraft by remember { mutableStateOf("") }
+    var resumeRefreshJob by remember { mutableStateOf<Job?>(null) }
 
     LaunchedEffect(config.expandedGroups) {
-        if (expandedGroupsOverlay.isNotEmpty()) {
-            expandedGroupsOverlay = emptyMap()
+        val pruned = pruneConfirmedGroupOverrides(expandedGroupsOverlay, config.expandedGroups)
+        if (pruned !== expandedGroupsOverlay) {
+            expandedGroupsOverlay = pruned
         }
     }
 
@@ -287,7 +328,6 @@ fun WidgetsScreen(
                 val enabledNow = MediaStateStore.isListenerEnabled(context)
                 mediaAccessEnabled = enabledNow
                 exactAlarmEnabled = WidgetUpdateScheduler.canScheduleExactAlarms(context)
-                hasActiveWidgets = repository.dispatcher.hasAnyActiveWidgets()
                 if (enabledNow) {
                     MediaStateStore.requestRebindIfEnabled(context)
                     if (showNotificationAccessSheet) {
@@ -295,11 +335,16 @@ fun WidgetsScreen(
                         onBanner("Notification Access enabled", AetherBannerTone.SUCCESS)
                     }
                 }
-                if (repository.lastConfig.effectiveUpdateMode != dev.aether.feature.widgets.model.WidgetUpdateMode.OFF) {
-                    WidgetUpdateScheduler.syncUpdateEngine(context, repository.lastConfig, hasActiveWidgets)
-                }
                 renderTick++
-                scope.launch {
+                resumeRefreshJob?.cancel()
+                resumeRefreshJob = scope.launch {
+                    val activeNow = withContext(Dispatchers.IO) {
+                        repository.dispatcher.hasAnyActiveWidgets()
+                    }
+                    hasActiveWidgets = activeNow
+                    if (repository.lastConfig.effectiveUpdateMode != dev.aether.feature.widgets.model.WidgetUpdateMode.OFF) {
+                        WidgetUpdateScheduler.syncUpdateEngine(context, repository.lastConfig, activeNow)
+                    }
                     delay(450L)
                     repository.refreshAllWidgets()
                 }
@@ -376,7 +421,7 @@ fun WidgetsScreen(
 
     val pasteFromClipboard: () -> Unit = {
         val cm = context.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager
-        val clipText = cm?.primaryClip?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
+        val clipText = cm?.primaryClip?.takeIf { it.itemCount > 0 }?.getItemAt(0)?.coerceToText(context)?.toString().orEmpty()
         if (clipText.isBlank()) {
             onBanner("Clipboard is empty", AetherBannerTone.ERROR)
         } else {
@@ -656,12 +701,13 @@ fun WidgetsScreen(
                 }
 
                 if (replaceAppWidgetId != null && replaceSlot != null && !selectionMode) {
-                    item(key = "replace_widget_banner") {
+                    item(key = "replace_widget_banner", contentType = "banner") {
                         renderReplaceBanner()
                     }
                 }
+                val pinnedCountsByBundleId = config.instanceBindings.values.groupingBy { it }.eachCount()
                 val renderWidgetCard: @Composable (WidgetBundleRecord, Modifier) -> Unit = { bundle, itemModifier ->
-                    val pinnedCount = config.instanceBindings.values.count { it == bundle.id }
+                    val pinnedCount = pinnedCountsByBundleId[bundle.id] ?: 0
                     val styleOverride = config.styleOverrides[bundle.id] ?: WidgetStyleOverride()
                     val isReplaceMode = replaceAppWidgetId != null && replaceSlot != null
                     val isSelected = bundle.id in selectedIds
@@ -712,7 +758,7 @@ fun WidgetsScreen(
                     val groupIds = groupItems.mapTo(mutableSetOf()) { it.id }
                     val selectedInGroup = groupIds.count { it in selectedIds }
                     val allInGroupSelected = groupIds.isNotEmpty() && selectedInGroup == groupIds.size
-                    val pinnedInGroup = groupItems.count { b -> config.instanceBindings.values.any { it == b.id } }
+                    val pinnedInGroup = groupItems.count { b -> (pinnedCountsByBundleId[b.id] ?: 0) > 0 }
 
                     val countLabel = if (groupItems.size == 1) "1 widget" else "${groupItems.size} widgets"
                     val groupSubtitle = buildString {
@@ -724,7 +770,7 @@ fun WidgetsScreen(
                         }
                     }
 
-                    item(key = "group_header::$groupName") {
+                    item(key = "group_header::$groupName", contentType = "group_header") {
                         AetherGroupHeaderRow(
                             title = groupName,
                             subtitle = groupSubtitle,
@@ -770,7 +816,8 @@ fun WidgetsScreen(
                     if (isExpanded) {
                         items(
                             items = groupItems,
-                            key = { it.id }
+                            key = { it.id },
+                            contentType = { "widget_card" }
                         ) { bundle ->
                             renderWidgetCard(
                                 bundle,
@@ -787,7 +834,8 @@ fun WidgetsScreen(
                 if (ungroupedBundles.isNotEmpty()) {
                     items(
                         items = ungroupedBundles,
-                        key = { it.id }
+                        key = { it.id },
+                        contentType = { "widget_card" }
                     ) { bundle ->
                         renderWidgetCard(
                             bundle,
@@ -1095,32 +1143,29 @@ private fun WidgetLivePreviewCard(
         }
         rawRatio.coerceIn(0.45f, 4.2f)
     }
-    val presetStamp = remember(bundle.id, bundle.name, bundle.canvasWidth, bundle.canvasHeight, renderTick) {
-        runCatching {
-            val f = File(bundle.bundleDirPath, "preset.json")
-            "${f.lastModified()}:${f.length()}"
-        }.getOrDefault("0:0")
-    }
-    val cacheKey = "${bundle.id}|$presetStamp|${recommendedSlot.name}|$ratio|${styleOverride.hashCode()}|${toggleStates.hashCode()}"
-    val initialCached = remember(cacheKey) { WidgetCardPreviewCache.get(cacheKey) }
+    val initialCached = remember(bundle.id) { WidgetCardPreviewCache.peekLatestForBundle(bundle.id) }
     var renderedPreview by remember(bundle.id) { mutableStateOf(initialCached) }
-    var lastRenderedKey by remember(bundle.id) { mutableStateOf(if (initialCached != null) "$cacheKey|$renderTick" else null) }
-    val renderKey = "$cacheKey|$renderTick"
-    LaunchedEffect(cacheKey) {
-        if (initialCached != null) {
-            renderedPreview = initialCached
-        }
-    }
+    var lastRenderedKey by remember(bundle.id) { mutableStateOf<String?>(null) }
+    val hasInitialPreview = remember(bundle.id) { initialCached != null }
     val imageAlpha by animateFloatAsState(
         targetValue = if (renderedPreview != null) 1f else 0f,
-        animationSpec = tween(durationMillis = if (initialCached != null) 0 else 160),
+        animationSpec = tween(durationMillis = if (hasInitialPreview) 0 else 140),
         label = "widgetCardAlpha"
     )
 
-    LaunchedEffect(bundle.id, cacheKey, toggleStates, styleOverride, renderTick, ratio) {
-        if (initialCached != null && lastRenderedKey == renderKey && !initialCached.bitmap.isRecycled) {
-            renderedPreview = initialCached
-            return@LaunchedEffect
+    val toggleHash = remember(toggleStates) { toggleStates.hashCode() }
+    val styleHash = remember(styleOverride) { styleOverride.hashCode() }
+    LaunchedEffect(bundle.id, bundle.bundleDirPath, recommendedSlot, ratio, styleHash, toggleHash, renderTick) {
+        val (cacheKey, renderKey, cachedHit) = withContext(Dispatchers.IO) {
+            val f = File(bundle.bundleDirPath, "preset.json")
+            val stamp = "${f.lastModified()}:${f.length()}"
+            val cKey = "${bundle.id}|$stamp|${recommendedSlot.name}|$ratio|$styleHash|$toggleHash"
+            val rKey = "$cKey|$renderTick"
+            Triple(cKey, rKey, WidgetCardPreviewCache.get(cKey))
+        }
+        if (cachedHit != null) {
+            renderedPreview = cachedHit
+            if (lastRenderedKey == renderKey) return@LaunchedEffect
         }
         val next = withContext(Dispatchers.Default) {
             val preset = repository.loadPreset(bundle) ?: return@withContext null
@@ -1139,29 +1184,13 @@ private fun WidgetLivePreviewCard(
             CachedWidgetPreview(bmp, detectWidgetPreviewStage(bmp))
         }
         if (next != null) {
-            WidgetCardPreviewCache.put(cacheKey, next)
+            WidgetCardPreviewCache.put(bundle.id, cacheKey, next)
             renderedPreview = next
             lastRenderedKey = renderKey
         }
     }
 
     val shape = RoundedCornerShape(20.dp)
-    val reducedMotion = rememberReducedMotion()
-    val placeholderAlpha = if (renderedPreview == null && !reducedMotion) {
-        val pulseTransition = rememberInfiniteTransition(label = "widgetCardPlaceholder")
-        val animated by pulseTransition.animateFloat(
-            initialValue = 0.35f,
-            targetValue = 0.72f,
-            animationSpec = infiniteRepeatable(
-                animation = tween(durationMillis = 850),
-                repeatMode = RepeatMode.Reverse
-            ),
-            label = "widgetCardPlaceholderAlpha"
-        )
-        animated
-    } else {
-        0.45f
-    }
     val isPinned = pinnedCount > 0
     val subtitle = when {
         pinnedCount > 1 -> "${recommendedSlot.label} · Pinned ×$pinnedCount"
@@ -1180,7 +1209,7 @@ private fun WidgetLivePreviewCard(
                     Modifier
                 }
             )
-            .semantics(mergeDescendants = true) { role = Role.Button }
+            .semantics { role = Role.Button }
             .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick),
         shape = shape,
         color = MaterialTheme.colorScheme.surfaceContainerLow
@@ -1215,8 +1244,9 @@ private fun WidgetLivePreviewCard(
             ) {
                 val bmp = renderedPreview?.bitmap
                 if (bmp != null && !bmp.isRecycled) {
+                    val imageBitmap = remember(bmp) { bmp.asImageBitmap() }
                     Image(
-                        bitmap = bmp.asImageBitmap(),
+                        bitmap = imageBitmap,
                         contentDescription = null,
                         contentScale = ContentScale.Fit,
                         modifier = Modifier
@@ -1227,7 +1257,7 @@ private fun WidgetLivePreviewCard(
                     Box(
                         modifier = Modifier
                             .fillMaxSize()
-                            .graphicsLayer { alpha = if (reducedMotion) 0.45f else placeholderAlpha }
+                            .clip(RoundedCornerShape(14.dp))
                             .background(MaterialTheme.colorScheme.surfaceContainerHigh)
                     )
                 }

@@ -114,6 +114,32 @@ internal data class ParsedSvgSnippet(
     val viewBoxH: Float
 )
 
+private val SVG_VIEWBOX_REGEX = Regex("""viewBox\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+private val SVG_NUM_SPLIT_REGEX = Regex("[\\s,]+")
+private val SVG_WIDTH_REGEX = Regex("""\bwidth\s*=\s*["'](\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+private val SVG_HEIGHT_REGEX = Regex("""\bheight\s*=\s*["'](\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE)
+private val SVG_PATH_D_REGEX = Regex("""\bd\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
+private val SPLIT_TIME_TOKEN_REGEX = Regex("""\{\{\s*time:([^}]+)\s*\}\}""", RegexOption.IGNORE_CASE)
+private val SPLIT_TIME_SEGMENT_REGEX = Regex("""(HH|hh|H|h|mm|m|ss|s|a|A|[^A-Za-z]+)""")
+private val SPLIT_WORD_TOKEN_REGEX = Regex("""(\{\{[^}]+\}\}|\$[^$]+\$|\s+|[^\s{$]+)""")
+
+internal fun remapHiddenChildCache(
+    entries: Map<String, Float>,
+    transform: (List<Int>) -> List<Int>?
+): Map<String, Float> {
+    if (entries.isEmpty()) return emptyMap()
+    val out = LinkedHashMap<String, Float>(entries.size)
+    for ((key, value) in entries) {
+        val parsed = key.split('.').mapNotNull { it.toIntOrNull() }
+        if (parsed.isEmpty()) continue
+        val next = transform(parsed) ?: continue
+        if (next.size >= 2) {
+            out[next.joinToString(".")] = value
+        }
+    }
+    return out
+}
+
 internal fun parseSvgSnippet(raw: String): ParsedSvgSnippet? {
     val trimmed = raw.trim()
     if (trimmed.isBlank()) return null
@@ -121,15 +147,15 @@ internal fun parseSvgSnippet(raw: String): ParsedSvgSnippet? {
     if (trimmed.contains("<svg", ignoreCase = true) || trimmed.contains("<path", ignoreCase = true)) {
         var vw = 24f
         var vh = 24f
-        Regex("""viewBox\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE).find(trimmed)?.let { m ->
-            val nums = m.groupValues[1].trim().split(Regex("[\\s,]+")).mapNotNull { it.toFloatOrNull() }
+        SVG_VIEWBOX_REGEX.find(trimmed)?.let { m ->
+            val nums = m.groupValues[1].trim().split(SVG_NUM_SPLIT_REGEX).mapNotNull { it.toFloatOrNull() }
             if (nums.size >= 4 && nums[2] > 0f && nums[3] > 0f) {
                 vw = nums[2]
                 vh = nums[3]
             }
         } ?: run {
-            val wMatch = Regex("""\bwidth\s*=\s*["'](\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(trimmed)
-            val hMatch = Regex("""\bheight\s*=\s*["'](\d+(?:\.\d+)?)""", RegexOption.IGNORE_CASE).find(trimmed)
+            val wMatch = SVG_WIDTH_REGEX.find(trimmed)
+            val hMatch = SVG_HEIGHT_REGEX.find(trimmed)
             val w = wMatch?.groupValues?.getOrNull(1)?.toFloatOrNull()
             val h = hMatch?.groupValues?.getOrNull(1)?.toFloatOrNull()
             if (w != null && h != null && w > 0f && h > 0f) {
@@ -137,8 +163,7 @@ internal fun parseSvgSnippet(raw: String): ParsedSvgSnippet? {
                 vh = h
             }
         }
-        val dRegex = Regex("""\bd\s*=\s*["']([^"']+)["']""", RegexOption.IGNORE_CASE)
-        val paths = dRegex.findAll(trimmed).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
+        val paths = SVG_PATH_D_REGEX.findAll(trimmed).map { it.groupValues[1].trim() }.filter { it.isNotEmpty() }.toList()
         if (paths.isEmpty()) return null
         return ParsedSvgSnippet(paths.joinToString(" "), vw, vh)
     }
@@ -568,6 +593,14 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             hiddenAlphaCache.putAll(newHidden)
             linkedZoneIds.clear()
             linkedZoneIds.putAll(newLinked)
+            applyHiddenChildRemap { p ->
+                val oldRoot = p[0]
+                if (oldRoot in indexSet) return@applyHiddenChildRemap null
+                val removedBefore = indices.count { it < oldRoot }
+                val afterRemove = oldRoot - removedBefore
+                val newRoot = if (afterRemove >= safeInsert) afterRemove + 1 else afterRemove
+                listOf(newRoot) + p.drop(1)
+            }
 
             preset = preset.copy(
                 layers = remaining,
@@ -639,6 +672,13 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 hiddenAlphaCache.putAll(newHidden)
                 linkedZoneIds.clear()
                 linkedZoneIds.putAll(newLinked)
+                applyHiddenChildRemap { p ->
+                    when {
+                        p[0] < idx -> p
+                        p[0] > idx -> listOf(p[0] + delta) + p.drop(1)
+                        else -> null
+                    }
+                }
 
                 preset = preset.copy(
                     layers = mutable,
@@ -658,6 +698,8 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     parent.copy(children = mutableChildren)
                 }
                 updated = LayerTransformEngine.applyAncestorLayouts(updated, path)
+                val delta = restored.size - 1
+                shiftHiddenChildSiblingsAfterReplace(parentPath, childIdx, delta)
                 preset = updated.copy(
                     touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
                 )
@@ -961,16 +1003,15 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
     internal fun smartSplitTextParts(raw: String): List<String> {
         val text = raw.trim()
         if (text.isEmpty()) return emptyList()
-        val timeTokenRegex = Regex("""\{\{\s*time:([^}]+)\s*\}\}""", RegexOption.IGNORE_CASE)
-        if (timeTokenRegex.containsMatchIn(text)) {
+        if (SPLIT_TIME_TOKEN_REGEX.containsMatchIn(text)) {
             val out = mutableListOf<String>()
             var pos = 0
-            for (match in timeTokenRegex.findAll(text)) {
+            for (match in SPLIT_TIME_TOKEN_REGEX.findAll(text)) {
                 if (match.range.first > pos) {
                     out += text.substring(pos, match.range.first)
                 }
                 val pattern = match.groupValues[1].trim()
-                val segments = Regex("""(HH|hh|H|h|mm|m|ss|s|a|A|[^A-Za-z]+)""")
+                val segments = SPLIT_TIME_SEGMENT_REGEX
                     .findAll(pattern)
                     .map { it.value }
                     .filter { it.isNotEmpty() }
@@ -988,7 +1029,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             if (out.count { it.isNotBlank() } >= 2) return out
         }
 
-        val wordAndTokenParts = Regex("""(\{\{[^}]+\}\}|\$[^$]+\$|\s+|[^\s{$]+)""")
+        val wordAndTokenParts = SPLIT_WORD_TOKEN_REGEX
             .findAll(text)
             .map { it.value }
             .filter { it.isNotEmpty() }
@@ -1191,6 +1232,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 preset = updated.copy(
                     touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
                 )
+                swapHiddenChildSiblings(parentPath, childIdx, target)
                 selectedPath = parentPath + target
                 multiSelectedIndices = emptySet()
             }
@@ -1205,6 +1247,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             mutable[target] = item
             swapMapEntries(hiddenAlphaCache, index, target)
             swapMapEntries(linkedZoneIds, index, target)
+            swapHiddenChildRoots(index, target)
             preset = preset.copy(layers = mutable)
             selectedPath = selectedPath?.let { current ->
                 when (current.firstOrNull()) {
@@ -1238,6 +1281,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 preset = updated.copy(
                     touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
                 )
+                swapHiddenChildSiblings(parentPath, childIdx, target)
                 selectedPath = parentPath + target
                 multiSelectedIndices = emptySet()
             }
@@ -1252,6 +1296,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             mutable[target] = item
             swapMapEntries(hiddenAlphaCache, index, target)
             swapMapEntries(linkedZoneIds, index, target)
+            swapHiddenChildRoots(index, target)
             preset = preset.copy(layers = mutable)
             selectedPath = selectedPath?.let { current ->
                 when (current.firstOrNull()) {
@@ -1290,6 +1335,12 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 preset = updated.copy(
                     touchZones = syncAllLinkedZones(updated.layers, updated.touchZones)
                 )
+                val srcChildKey = path.joinToString(".")
+                val srcChildAlpha = hiddenChildAlphaCache[srcChildKey]
+                shiftHiddenChildSiblingsUp(parentPath, insertAt)
+                if (srcChildAlpha != null) {
+                    hiddenChildAlphaCache[(parentPath + insertAt).joinToString(".")] = srcChildAlpha
+                }
                 selectedPath = parentPath + insertAt
                 multiSelectedIndices = emptySet()
             }
@@ -1312,6 +1363,13 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             shiftIndicesUp(hiddenAlphaCache, insertAt)
             shiftIndicesUp(linkedZoneIds, insertAt)
             hiddenAlphaCache[index]?.let { hiddenAlphaCache[insertAt] = it }
+            val duplicatedSubEntries = hiddenChildAlphaCache.entries
+                .filter { it.key.startsWith("$index.") }
+                .map { it.key.substringAfter('.') to it.value }
+            shiftHiddenChildRootsUp(insertAt)
+            duplicatedSubEntries.forEach { (suffix, alpha) ->
+                hiddenChildAlphaCache["$insertAt.$suffix"] = alpha
+            }
 
             preset = preset.copy(layers = mutable)
             selectedPath = listOf(insertAt)
@@ -1415,6 +1473,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                             if (grp is GroupLayer) grp.copy(children = mutableChildren) else grp
                         }
                         currentPreset = LayerTransformEngine.applyAncestorLayouts(currentPreset, removePath)
+                        shiftHiddenChildSiblingsAfterReplace(parentPath, childIdx, -1)
                         preset = currentPreset.copy(
                             touchZones = syncAllLinkedZones(currentPreset.layers, currentPreset.touchZones)
                         )
@@ -1436,6 +1495,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     hiddenAlphaCache.remove(rootIdx)
                     shiftIndicesDown(hiddenAlphaCache, rootIdx)
                     shiftIndicesDown(linkedZoneIds, rootIdx)
+                    shiftHiddenChildRootsDown(rootIdx)
                     val nextZones = if (removedZoneId != null) {
                         currentPreset.touchZones.filterNot { it.id == removedZoneId }
                     } else {
@@ -1463,6 +1523,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             hiddenAlphaCache.remove(index)
             shiftIndicesDown(hiddenAlphaCache, index)
             shiftIndicesDown(linkedZoneIds, index)
+            shiftHiddenChildRootsDown(index)
 
             val nextZones = if (removedZoneId != null) {
                 preset.touchZones.filterNot { it.id == removedZoneId }
@@ -1535,6 +1596,11 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 insertAt--
             }
             val sourceHidden = indices.associateWith { hiddenAlphaCache[it] }
+            val sourceHiddenChildren = indices.associateWith { rootIdx ->
+                hiddenChildAlphaCache.entries
+                    .filter { it.key.startsWith("$rootIdx.") }
+                    .map { it.key.substringAfter('.') to it.value }
+            }
             val newSelected = mutableSetOf<Int>()
             val cw = preset.canvas.width
             val ch = preset.canvas.height
@@ -1550,8 +1616,12 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 val newIdx = insertAt++
                 shiftIndicesUp(hiddenAlphaCache, newIdx)
                 shiftIndicesUp(linkedZoneIds, newIdx)
+                shiftHiddenChildRootsUp(newIdx)
                 mutable.add(newIdx, copy)
                 sourceHidden[idx]?.let { hiddenAlphaCache[newIdx] = it }
+                sourceHiddenChildren[idx]?.forEach { (suffix, alpha) ->
+                    hiddenChildAlphaCache["$newIdx.$suffix"] = alpha
+                }
                 newSelected.add(newIdx)
             }
             preset = preset.copy(
@@ -1622,6 +1692,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                 hiddenAlphaCache.remove(idx)
                 shiftIndicesDown(hiddenAlphaCache, idx)
                 shiftIndicesDown(linkedZoneIds, idx)
+                shiftHiddenChildRootsDown(idx)
             }
             val nextZones = if (removedZoneIds.isNotEmpty()) {
                 preset.touchZones.filterNot { it.id in removedZoneIds }
@@ -1708,6 +1779,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     hiddenAlphaCache.remove(idx)
                     shiftIndicesDown(hiddenAlphaCache, idx)
                     shiftIndicesDown(linkedZoneIds, idx)
+                    shiftHiddenChildRootsDown(idx)
                     multiSelectedIndices = shiftSetIndicesDown(multiSelectedIndices, idx)
                     selectedPath = selectedPath?.let { cur ->
                         val root = cur.firstOrNull() ?: return@let null
@@ -1764,6 +1836,7 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
                     hiddenAlphaCache.remove(dupIdx)
                     shiftIndicesDown(hiddenAlphaCache, dupIdx)
                     shiftIndicesDown(linkedZoneIds, dupIdx)
+                    shiftHiddenChildRootsDown(dupIdx)
                     multiSelectedIndices = shiftSetIndicesDown(multiSelectedIndices, dupIdx)
                     selectedPath = selectedPath?.let { cur ->
                         val root = cur.firstOrNull() ?: return@let null
@@ -3373,6 +3446,84 @@ internal class WidgetBuilderState(initialPreset: WidgetPreset) {
             .map { (k, v) -> (if (k > removedIndex) k - 1 else k) to v }
         map.clear()
         shifted.forEach { (k, v) -> map[k] = v }
+    }
+
+    private fun applyHiddenChildRemap(transform: (List<Int>) -> List<Int>?) {
+        if (hiddenChildAlphaCache.isEmpty()) return
+        val next = remapHiddenChildCache(hiddenChildAlphaCache, transform)
+        hiddenChildAlphaCache.clear()
+        hiddenChildAlphaCache.putAll(next)
+    }
+
+    private fun swapHiddenChildRoots(a: Int, b: Int) {
+        applyHiddenChildRemap { p ->
+            when (p[0]) {
+                a -> listOf(b) + p.drop(1)
+                b -> listOf(a) + p.drop(1)
+                else -> p
+            }
+        }
+    }
+
+    private fun shiftHiddenChildRootsUp(fromIndex: Int) {
+        applyHiddenChildRemap { p ->
+            if (p[0] >= fromIndex) listOf(p[0] + 1) + p.drop(1) else p
+        }
+    }
+
+    private fun shiftHiddenChildRootsDown(removedIndex: Int) {
+        applyHiddenChildRemap { p ->
+            when {
+                p[0] == removedIndex -> null
+                p[0] > removedIndex -> listOf(p[0] - 1) + p.drop(1)
+                else -> p
+            }
+        }
+    }
+
+    private fun swapHiddenChildSiblings(parentPath: List<Int>, a: Int, b: Int) {
+        val depth = parentPath.size
+        applyHiddenChildRemap { p ->
+            if (p.size > depth && p.subList(0, depth) == parentPath) {
+                val nextIdx = when (p[depth]) {
+                    a -> b
+                    b -> a
+                    else -> return@applyHiddenChildRemap p
+                }
+                p.toMutableList().also { it[depth] = nextIdx }
+            } else {
+                p
+            }
+        }
+    }
+
+    private fun shiftHiddenChildSiblingsUp(parentPath: List<Int>, fromIndex: Int) {
+        val depth = parentPath.size
+        applyHiddenChildRemap { p ->
+            if (p.size > depth && p.subList(0, depth) == parentPath && p[depth] >= fromIndex) {
+                p.toMutableList().also { it[depth] = it[depth] + 1 }
+            } else {
+                p
+            }
+        }
+    }
+
+    private fun shiftHiddenChildSiblingsAfterReplace(parentPath: List<Int>, childIdx: Int, delta: Int) {
+        val depth = parentPath.size
+        applyHiddenChildRemap { p ->
+            if (p.size > depth && p.subList(0, depth) == parentPath) {
+                when {
+                    p[depth] == childIdx -> null
+                    p[depth] > childIdx -> {
+                        val shifted = p[depth] + delta
+                        if (shifted >= 0) p.toMutableList().also { it[depth] = shifted } else null
+                    }
+                    else -> p
+                }
+            } else {
+                p
+            }
+        }
     }
 
     private fun roundHalf(value: Float): Float = LayerTransformEngine.roundHalf(value)

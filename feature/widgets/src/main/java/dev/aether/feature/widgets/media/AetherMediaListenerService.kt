@@ -28,7 +28,8 @@ import java.util.concurrent.CopyOnWriteArrayList
 class AetherMediaListenerService : NotificationListenerService() {
 
     private val serviceScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
-    private var refreshDebounceJob: Job? = null
+    @Volatile private var mediaDebounceJob: Job? = null
+    @Volatile private var nonMediaDebounceJob: Job? = null
     private var mediaSessionManager: MediaSessionManager? = null
     private val attachedControllers = CopyOnWriteArrayList<MediaController>()
 
@@ -129,41 +130,43 @@ class AetherMediaListenerService : NotificationListenerService() {
     }
 
     private fun updateNotificationStats() {
-        runCatching {
-            val active = activeNotifications ?: return
-            val filtered = active.filter { sbn ->
-                val n = sbn.notification ?: return@filter false
-                if (isMediaNotification(n)) return@filter false
-                if (sbn.isOngoing) return@filter false
-                if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return@filter false
-                if (sbn.packageName == applicationContext.packageName) return@filter false
-                true
-            }.sortedByDescending { it.postTime }
+        serviceScope.launch {
+            runCatching {
+                val active = activeNotifications ?: return@launch
+                val filtered = active.filter { sbn ->
+                    val n = sbn.notification ?: return@filter false
+                    if (isMediaNotification(n)) return@filter false
+                    if (sbn.isOngoing) return@filter false
+                    if ((n.flags and Notification.FLAG_GROUP_SUMMARY) != 0) return@filter false
+                    if (sbn.packageName == applicationContext.packageName) return@filter false
+                    true
+                }.sortedByDescending { it.postTime }
 
-            val latest = filtered.firstOrNull()
-            val latestTitle = latest?.notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)
-                ?.toString().orEmpty().trim()
-            val latestApp = latest?.packageName?.let { pkg ->
-                runCatching {
-                    val info = applicationContext.packageManager.getApplicationInfo(pkg, 0)
-                    applicationContext.packageManager.getApplicationLabel(info).toString()
-                }.getOrDefault(pkg)
-            }.orEmpty()
+                val latest = filtered.firstOrNull()
+                val latestTitle = latest?.notification?.extras?.getCharSequence(Notification.EXTRA_TITLE)
+                    ?.toString().orEmpty().trim()
+                val latestApp = latest?.packageName?.let { pkg ->
+                    runCatching {
+                        val info = applicationContext.packageManager.getApplicationInfo(pkg, 0)
+                        applicationContext.packageManager.getApplicationLabel(info).toString()
+                    }.getOrDefault(pkg)
+                }.orEmpty()
 
-            MediaStateStore.saveNotificationSnapshot(
-                applicationContext,
-                NotificationSnapshot(
-                    count = filtered.size,
-                    latestTitle = latestTitle,
-                    latestApp = latestApp
+                MediaStateStore.saveNotificationSnapshot(
+                    applicationContext,
+                    NotificationSnapshot(
+                        count = filtered.size,
+                        latestTitle = latestTitle,
+                        latestApp = latestApp
+                    )
                 )
-            )
+            }
         }
     }
 
     private fun scheduleNonMediaRefresh() {
-        refreshDebounceJob?.cancel()
-        refreshDebounceJob = serviceScope.launch {
+        nonMediaDebounceJob?.cancel()
+        nonMediaDebounceJob = serviceScope.launch {
             delay(400L)
             repository.refreshAllWidgets()
         }
@@ -246,13 +249,12 @@ class AetherMediaListenerService : NotificationListenerService() {
     }
 
     private fun syncAndScheduleRefresh(debounceMs: Long = 100L) {
-        val attached = attachedControllers.toList()
-        val best = MediaStateStore.pickBestController(attached)
-            ?: MediaStateStore.pickBestController(queryFreshControllers())
-        MediaStateStore.updateFromController(applicationContext, best)
-
-        refreshDebounceJob?.cancel()
-        refreshDebounceJob = serviceScope.launch {
+        mediaDebounceJob?.cancel()
+        mediaDebounceJob = serviceScope.launch {
+            val attached = attachedControllers.toList()
+            val best = MediaStateStore.pickBestController(attached)
+                ?: MediaStateStore.pickBestController(queryFreshControllers())
+            MediaStateStore.updateFromController(applicationContext, best)
             if (debounceMs > 0L) delay(debounceMs)
             repository.refreshMediaWidgets()
             dev.aether.feature.widgets.provider.WidgetLiveService.notifyMediaStateChanged()

@@ -18,8 +18,10 @@ import android.provider.Settings
 import android.service.notification.NotificationListenerService
 import android.view.KeyEvent
 import dev.aether.core.storage.AppDirectories
+import java.io.ByteArrayOutputStream
 import java.io.File
 import java.io.FileOutputStream
+import java.io.InputStream
 import java.net.HttpURLConnection
 import java.net.URL
 import java.util.concurrent.atomic.AtomicLong
@@ -577,6 +579,33 @@ object MediaStateStore {
         return existingPath?.takeIf { lastArtSignature.startsWith(trackKey) }
     }
 
+    private fun decodeBoundedBytes(bytes: ByteArray, maxDimPx: Int = 840): Bitmap? {
+        if (bytes.isEmpty()) return null
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
+        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return null
+        var sample = 1
+        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= maxDimPx) {
+            sample *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sample }
+        return BitmapFactory.decodeByteArray(bytes, 0, bytes.size, opts)
+    }
+
+    private fun readStreamCapped(input: InputStream, maxBytes: Int = 8 * 1024 * 1024): ByteArray? {
+        val out = ByteArrayOutputStream()
+        val buf = ByteArray(16 * 1024)
+        var total = 0
+        while (true) {
+            val read = input.read(buf)
+            if (read <= 0) break
+            total += read
+            if (total > maxBytes) return null
+            out.write(buf, 0, read)
+        }
+        return out.toByteArray()
+    }
+
     private fun loadBitmapFromUri(context: Context, uriString: String): Bitmap? {
         return runCatching {
             val uri = Uri.parse(uriString)
@@ -584,11 +613,20 @@ object MediaStateStore {
             when (scheme) {
                 "content", "android.resource" -> {
                     context.contentResolver.openInputStream(uri)?.use { input ->
-                        BitmapFactory.decodeStream(input)
+                        readStreamCapped(input)?.let { decodeBoundedBytes(it) }
                     }
                 }
                 "file" -> {
-                    uri.path?.let { BitmapFactory.decodeFile(it) }
+                    uri.path?.let { path ->
+                        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                        BitmapFactory.decodeFile(path, bounds)
+                        if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@let null
+                        var sample = 1
+                        while (max(bounds.outWidth, bounds.outHeight) / (sample * 2) >= 840) {
+                            sample *= 2
+                        }
+                        BitmapFactory.decodeFile(path, BitmapFactory.Options().apply { inSampleSize = sample })
+                    }
                 }
                 "http", "https" -> {
                     if (Looper.myLooper() == Looper.getMainLooper()) return@runCatching null
@@ -599,7 +637,7 @@ object MediaStateStore {
                     }
                     try {
                         if (conn.responseCode in 200..299) {
-                            conn.inputStream.use { BitmapFactory.decodeStream(it) }
+                            conn.inputStream.use { readStreamCapped(it)?.let { bytes -> decodeBoundedBytes(bytes) } }
                         } else {
                             null
                         }
@@ -642,6 +680,7 @@ object MediaStateStore {
         }.getOrNull()
     }
 
+    @Synchronized
     private fun ensureLoadedFromDisk(context: Context) {
         if (loadedFromDisk) return
         loadedFromDisk = true

@@ -19,7 +19,6 @@ import android.util.Log
 import android.util.SizeF
 import android.util.TypedValue
 import android.view.View
-import java.nio.ByteBuffer
 import java.util.concurrent.ConcurrentHashMap
 import java.util.concurrent.atomic.AtomicLong
 import java.util.zip.CRC32
@@ -416,9 +415,30 @@ class RemoteViewsDispatcher(
     }
 
     private fun pixelHash(bitmap: Bitmap): Long {
-        val buffer = ByteBuffer.allocate(bitmap.byteCount)
-        bitmap.copyPixelsToBuffer(buffer)
-        return CRC32().apply { update(buffer.array()) }.value
+        val w = bitmap.width
+        val h = bitmap.height
+        if (w <= 0 || h <= 0 || bitmap.isRecycled) return 0L
+        val stripRows = minOf(h, 16)
+        val rowPixels = IntArray(w * stripRows)
+        val rowBytes = ByteArray(w * stripRows * 4)
+        val crc = CRC32()
+        var y = 0
+        while (y < h) {
+            val rows = minOf(stripRows, h - y)
+            bitmap.getPixels(rowPixels, 0, w, 0, y, w, rows)
+            val count = w * rows
+            var bi = 0
+            for (i in 0 until count) {
+                val p = rowPixels[i]
+                rowBytes[bi++] = (p ushr 24).toByte()
+                rowBytes[bi++] = (p ushr 16).toByte()
+                rowBytes[bi++] = (p ushr 8).toByte()
+                rowBytes[bi++] = p.toByte()
+            }
+            crc.update(rowBytes, 0, bi)
+            y += rows
+        }
+        return crc.value
     }
 
     fun updateSingleWidget(
@@ -2092,6 +2112,8 @@ class RemoteViewsDispatcher(
             lastRoiLayoutKeys.remove(id)
             optimisticHoldUntilMs.remove(id)
             lastVitalFingerprints.remove(id)
+            widgetLocks.remove(id)
+            animGenerations.remove(id)
         }
 
         /** Clears both in-memory and persisted layout/touch signatures for deleted widget instances. */

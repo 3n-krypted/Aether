@@ -63,7 +63,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
     @Volatile
     private var cachedCycleStates: Map<String, Int> = emptyMap()
     private data class PendingMask(val path: Path, val invert: Boolean)
-    private var pendingClipNext: PendingMask? = null
+    // Mask state is scoped inside render() so concurrent UI preview and RemoteViews renders never clobber each other.
 
     private fun getSnapshot(
         toggleStates: Map<String, Boolean>,
@@ -229,6 +229,7 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
         }
 
         var clipAllSaves = 0
+        var pendingClipNext: PendingMask? = null
         var seenNonBackdrop = false
         var matchedOuterBorder: ShapeLayer? = null
 
@@ -1522,7 +1523,13 @@ class WidgetCanvasRenderer(private val tokenResolver: TokenResolver) {
 
         val scaled = Bitmap.createScaledBitmap(source, w, h, true)
         val pixels = IntArray(w * h)
-        scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        try {
+            scaled.getPixels(pixels, 0, w, 0, 0, w, h)
+        } finally {
+            if (scaled !== source && !scaled.isRecycled) {
+                scaled.recycle()
+            }
+        }
         val radius = if (blur > 0f) (sourceRadius / shrink).roundToInt().coerceAtLeast(1) else 0
         ImageFx.process(pixels, w, h, radius, dim, layer.grayscale)
 

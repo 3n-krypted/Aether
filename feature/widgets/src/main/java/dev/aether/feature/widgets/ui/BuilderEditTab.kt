@@ -300,9 +300,10 @@ internal fun BuilderEditTab(
         }
     }
 
+    val recordRecentColor = remember(state) { { hex: String -> state.recordRecentColor(hex) } }
     CompositionLocalProvider(
         LocalBuilderQuickColors provides mergedQuickColors,
-        LocalRecordRecentColor provides { hex -> state.recordRecentColor(hex) }
+        LocalRecordRecentColor provides recordRecentColor
     ) {
     Column(
         modifier = modifier.fillMaxWidth(),

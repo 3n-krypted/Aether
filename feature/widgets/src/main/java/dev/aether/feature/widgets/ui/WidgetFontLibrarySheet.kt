@@ -1,6 +1,8 @@
 package dev.aether.feature.widgets.ui
 
+import android.graphics.Typeface
 import android.net.Uri
+import android.util.LruCache
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.horizontalScroll
@@ -108,6 +110,8 @@ internal fun WidgetFontLibrarySheet(
     var isScanningLocal by remember { mutableStateOf(false) }
     var stagingLocalPath by remember { mutableStateOf<String?>(null) }
     var localItems by remember { mutableStateOf<List<AetherPickerFileItem>>(emptyList()) }
+    var cachedGoogleFontKeys by remember { mutableStateOf<Set<String>>(emptySet()) }
+    var isCustomQueryCached by remember { mutableStateOf(false) }
 
     val isBusy = downloadingFamily != null || stagingLocalPath != null
     val fontExts = remember { setOf("ttf", "otf") }
@@ -152,6 +156,28 @@ internal fun WidgetFontLibrarySheet(
         }
     }
     val showCustomFetchCard = normalizedCustomQuery.isNotEmpty() && exactCuratedMatch == null
+
+    LaunchedEffect(visible, selectedWeight, cacheRefreshNonce, filteredGoogleFonts, normalizedCustomQuery, showCustomFetchCard) {
+        if (!visible) return@LaunchedEffect
+        val (cachedKeys, customCached) = withContext(Dispatchers.IO) {
+            val keys = HashSet<String>(filteredGoogleFonts.size)
+            for (entry in filteredGoogleFonts) {
+                val eff = when {
+                    selectedWeight in entry.weights -> selectedWeight
+                    400 in entry.weights -> 400
+                    else -> entry.weights.first()
+                }
+                if (GoogleFontFetcher.isCached(context, entry.family, eff)) {
+                    keys.add("${entry.family}|$eff")
+                }
+            }
+            val customHit = showCustomFetchCard &&
+                GoogleFontFetcher.isCached(context, normalizedCustomQuery, selectedWeight)
+            keys to customHit
+        }
+        cachedGoogleFontKeys = cachedKeys
+        isCustomQueryCached = customCached
+    }
 
     // When a single curated font is highlighted/matched, restrict weight chips to its supported weights.
     val availableWeights = remember(exactCuratedMatch, filteredGoogleFonts, showCustomFetchCard) {
@@ -337,9 +363,7 @@ internal fun WidgetFontLibrarySheet(
                 // Custom font fetch card (any font from fonts.google.com)
                 if (showCustomFetchCard) {
                     val isFetchingCustom = downloadingFamily.equals(normalizedCustomQuery, ignoreCase = true)
-                    val isCustomCached = remember(normalizedCustomQuery, selectedWeight, cacheRefreshNonce) {
-                        GoogleFontFetcher.isCached(context, normalizedCustomQuery, selectedWeight)
-                    }
+                    val isCustomCached = isCustomQueryCached
                     Row(
                         modifier = Modifier
                             .fillMaxWidth()
@@ -438,16 +462,15 @@ internal fun WidgetFontLibrarySheet(
                         ) {
                             items(
                                 items = filteredGoogleFonts,
-                                key = { it.family }
+                                key = { it.family },
+                                contentType = { "google_font_row" }
                             ) { entry ->
                                 val effectiveWeight = when {
                                     selectedWeight in entry.weights -> selectedWeight
                                     400 in entry.weights -> 400
                                     else -> entry.weights.first()
                                 }
-                                val isCached = remember(entry.family, effectiveWeight, cacheRefreshNonce) {
-                                    GoogleFontFetcher.isCached(context, entry.family, effectiveWeight)
-                                }
+                                val isCached = "${entry.family}|$effectiveWeight" in cachedGoogleFontKeys
                                 val isRowDownloading = downloadingFamily == entry.family
                                 GoogleFontRow(
                                     entry = entry,
@@ -618,7 +641,8 @@ internal fun WidgetFontLibrarySheet(
                             ) {
                                 items(
                                     items = filteredLocalItems,
-                                    key = { it.absolutePath }
+                                    key = { it.absolutePath },
+                                    contentType = { "local_font_row" }
                                 ) { item ->
                                     val isStaging = stagingLocalPath == item.absolutePath
                                     LocalFontFileRow(
@@ -882,6 +906,14 @@ private fun GoogleFontRow(
     }
 }
 
+private object LocalFontTypefaceCache {
+    private val cache = LruCache<String, Typeface>(24)
+    fun get(path: String): Typeface? = cache.get(path)
+    fun put(path: String, typeface: Typeface) {
+        cache.put(path, typeface)
+    }
+}
+
 @Composable
 private fun LocalFontFileRow(
     item: AetherPickerFileItem,
@@ -889,13 +921,19 @@ private fun LocalFontFileRow(
     enabled: Boolean,
     onClick: () -> Unit
 ) {
-    var previewFamily by remember(item.absolutePath) { mutableStateOf<FontFamily?>(null) }
+    var previewFamily by remember(item.absolutePath) {
+        mutableStateOf(LocalFontTypefaceCache.get(item.absolutePath)?.let(::FontFamily))
+    }
 
     LaunchedEffect(item.absolutePath) {
+        if (previewFamily != null) return@LaunchedEffect
         val loaded = withContext(Dispatchers.IO) {
+            LocalFontTypefaceCache.get(item.absolutePath)?.let { return@withContext it }
             val file = File(item.absolutePath)
             if (file.isFile && file.canRead() && file.length() in 1L..(12L * 1024 * 1024)) {
-                runCatching { android.graphics.Typeface.createFromFile(file) }.getOrNull()
+                runCatching { Typeface.createFromFile(file) }.getOrNull()?.also {
+                    LocalFontTypefaceCache.put(item.absolutePath, it)
+                }
             } else {
                 null
             }
