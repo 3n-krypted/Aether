@@ -130,18 +130,24 @@ fun ShizukuStatusPill(
             .semantics { stateDescription = stateLabel }
     ) {
         Box(
-            modifier = Modifier
-                .size(34.dp)
-                .clip(CircleShape)
-                .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+            modifier = Modifier.size(34.dp),
             contentAlignment = Alignment.Center
         ) {
-            Icon(
-                imageVector = ShizukuHexBadgeIcon,
-                tint = iconTint,
-                contentDescription = "Shizuku",
-                modifier = Modifier.size(18.dp)
-            )
+            Box(
+                modifier = Modifier
+                    .matchParentSize()
+                    .clip(CircleShape)
+                    .background(MaterialTheme.colorScheme.surfaceContainerHigh),
+                contentAlignment = Alignment.Center
+            ) {
+                Icon(
+                    imageVector = ShizukuHexBadgeIcon,
+                    tint = iconTint,
+                    contentDescription = "Shizuku",
+                    modifier = Modifier.size(18.dp)
+                )
+            }
+            // Place status dot outside the clipped circle so the full badge ring stays crisp.
             Box(
                 modifier = Modifier
                     .align(Alignment.BottomEnd)
