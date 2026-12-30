@@ -150,7 +150,60 @@ object MtzStudioEngine {
 
     private const val MAX_ENTRIES = 12_000
     private const val MAX_XML_BYTES = 256 * 1024
+    private const val MAX_ICON_ENTRY_BYTES = 16L * 1024L * 1024L
     private const val DEFAULT_DRAWABLE_DIR = "res/drawable-xxhdpi"
+
+    private val iconsZipLock = Any()
+    private var cachedIconsZipPath: String? = null
+    private var cachedIconsZipStamp: Long = -1L
+    private var cachedIconsZip: ZipFile? = null
+
+    fun releaseZip(file: File? = null) {
+        synchronized(iconsZipLock) {
+            if (file == null || cachedIconsZipPath == file.absolutePath) {
+                runCatching { cachedIconsZip?.close() }
+                cachedIconsZip = null
+                cachedIconsZipPath = null
+                cachedIconsZipStamp = -1L
+            }
+        }
+    }
+
+    private fun <T> withCachedIconsZip(file: File, block: (ZipFile) -> T): T {
+        synchronized(iconsZipLock) {
+            val path = file.absolutePath
+            val stamp = file.lastModified()
+            val existing = cachedIconsZip
+            val zip = if (existing != null && cachedIconsZipPath == path && cachedIconsZipStamp == stamp) {
+                existing
+            } else {
+                runCatching { existing?.close() }
+                ZipFile(file).also {
+                    cachedIconsZip = it
+                    cachedIconsZipPath = path
+                    cachedIconsZipStamp = stamp
+                }
+            }
+            return block(zip)
+        }
+    }
+
+    private fun readEntryBytesLimited(zip: ZipFile, entry: ZipEntry, maxBytes: Long = MAX_ICON_ENTRY_BYTES): ByteArray? {
+        if (entry.size > maxBytes) return null
+        return zip.getInputStream(entry).use { input ->
+            val baos = ByteArrayOutputStream()
+            val buf = ByteArray(16 * 1024)
+            var total = 0L
+            while (true) {
+                val n = input.read(buf)
+                if (n < 0) break
+                total += n
+                if (total > maxBytes) return null
+                baos.write(buf, 0, n)
+            }
+            baos.toByteArray()
+        }
+    }
 
     // Matched to Material Mono icon_pattern.png (avg err 0.68 px @ 512px) and
     // icon_folder.png (avg err 0.95 px @ 900px) using Apple G2 continuous-curvature corners.
@@ -266,7 +319,7 @@ object MtzStudioEngine {
             val nestedZipKeys = hashSetOf<String>()
 
             ZipFile(mtzFile).use { zip ->
-                val entries = zip.entries().asSequence().toList()
+                val entries = zip.entries().asSequence().take(MAX_ENTRIES + 1).toList()
                 require(entries.size <= MAX_ENTRIES) { "Archive exceeds safe entry limit" }
 
                 var bestPreviewEntry: ZipEntry? = null
@@ -386,7 +439,7 @@ object MtzStudioEngine {
 
             if (sourceIconsZipFile != null && sourceIconsZipFile.isFile) {
                 ZipFile(sourceIconsZipFile).use { izip ->
-                    val iEntries = izip.entries().asSequence().toList()
+                    val iEntries = izip.entries().asSequence().take(MAX_ENTRIES + 1).toList()
                     require(iEntries.size <= MAX_ENTRIES) { "Icons module exceeds safe entry limit" }
 
                     val dirCounts = mutableMapOf<String, Int>()
@@ -457,7 +510,12 @@ object MtzStudioEngine {
             val allPathsByPkg = appIconEntries.map { it.first }
             val icons = appIconEntries
                 .map { (path, size) ->
-                    val pkgKey = path.substringAfterLast('/').removeSuffix(".png")
+                    val fileName = path.substringAfterLast('/')
+                    val pkgKey = if (fileName.endsWith(".png", ignoreCase = true)) {
+                        fileName.dropLast(4)
+                    } else {
+                        fileName
+                    }
                     val related = allPathsByPkg.filter { other ->
                         other != path && other.substringAfterLast('/').startsWith("$pkgKey.")
                     }
@@ -605,9 +663,9 @@ object MtzStudioEngine {
             decodeFileDownsampled(File(icon.overrideFilePath), maxDimPx)
         } else if (sourceIconsZipFile != null && sourceIconsZipFile.isFile) {
             runCatching {
-                ZipFile(sourceIconsZipFile).use { zip ->
-                    val entry = zip.getEntry(icon.entryPath) ?: return@use null
-                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
+                withCachedIconsZip(sourceIconsZipFile) { zip ->
+                    val entry = zip.getEntry(icon.entryPath) ?: return@withCachedIconsZip null
+                    val bytes = readEntryBytesLimited(zip, entry) ?: return@withCachedIconsZip null
                     decodeBytesDownsampled(bytes, maxDimPx)
                 }
             }.getOrNull()
@@ -635,18 +693,45 @@ object MtzStudioEngine {
         packageKey: String,
         sourceDir: String? = null
     ): String? = withContext(Dispatchers.IO) {
+        if (!isSafePathSegment(packageKey)) return@withContext null
         if (sourceIconsZipFile == null || !sourceIconsZipFile.isFile) return@withContext null
-        val dirs = listOfNotNull(sourceDir, "fancy_icons", "layer_animating_icons").distinct()
+        val dirs = listOfNotNull(sourceDir?.takeIf { isSafePathSegment(it) }, "fancy_icons", "layer_animating_icons").distinct()
         runCatching {
-            ZipFile(sourceIconsZipFile).use { zip ->
+            withCachedIconsZip(sourceIconsZipFile) { zip ->
                 for (dir in dirs) {
                     val entry = zip.getEntry("$dir/$packageKey/manifest.xml") ?: continue
-                    return@use readEntryLimitedUtf8(zip, entry, MAX_XML_BYTES)
+                    return@withCachedIconsZip readEntryLimitedUtf8(zip, entry, MAX_XML_BYTES)
                 }
                 null
             }
         }.getOrNull()
     }
+
+    private fun animLayerCacheKey(
+        sourceIconsZipFile: File?,
+        packageKey: String,
+        layerFileName: String,
+        overridePath: String?,
+        sourceDir: String?,
+        maxDimPx: Int
+    ): String {
+        if (!overridePath.isNullOrBlank()) {
+            val file = File(overridePath)
+            return "layer_ovr:${file.absolutePath}:${file.lastModified()}:$maxDimPx"
+        }
+        return "layer:${sourceIconsZipFile?.absolutePath}:$packageKey:$layerFileName:${sourceDir.orEmpty()}:$maxDimPx"
+    }
+
+    fun peekAnimLayerThumb(
+        sourceIconsZipFile: File?,
+        packageKey: String,
+        layerFileName: String,
+        overridePath: String? = null,
+        sourceDir: String? = null,
+        maxDimPx: Int = 256
+    ): Bitmap? = MtzIconThumbCache.get(
+        animLayerCacheKey(sourceIconsZipFile, packageKey, layerFileName, overridePath, sourceDir, maxDimPx)
+    )
 
     suspend fun loadAnimLayerThumb(
         sourceIconsZipFile: File?,
@@ -656,17 +741,24 @@ object MtzStudioEngine {
         sourceDir: String? = null,
         maxDimPx: Int = 256
     ): Bitmap? = withContext(Dispatchers.IO) {
+        val cacheKey = animLayerCacheKey(sourceIconsZipFile, packageKey, layerFileName, overridePath, sourceDir, maxDimPx)
+        MtzIconThumbCache.get(cacheKey)?.let { return@withContext it }
         if (!overridePath.isNullOrBlank()) {
-            return@withContext decodeFileDownsampled(File(overridePath), maxDimPx)
+            return@withContext decodeFileDownsampled(File(overridePath), maxDimPx)?.also {
+                MtzIconThumbCache.put(cacheKey, it)
+            }
         }
+        if (!isSafePathSegment(packageKey) || !isSafePathSegment(layerFileName)) return@withContext null
         if (sourceIconsZipFile == null || !sourceIconsZipFile.isFile) return@withContext null
-        val dirs = listOfNotNull(sourceDir, "fancy_icons", "layer_animating_icons").distinct()
+        val dirs = listOfNotNull(sourceDir?.takeIf { isSafePathSegment(it) }, "fancy_icons", "layer_animating_icons").distinct()
         runCatching {
-            ZipFile(sourceIconsZipFile).use { zip ->
+            withCachedIconsZip(sourceIconsZipFile) { zip ->
                 for (dir in dirs) {
                     val entry = zip.getEntry("$dir/$packageKey/$layerFileName") ?: continue
-                    val bytes = zip.getInputStream(entry).use { it.readBytes() }
-                    return@use decodeBytesDownsampled(bytes, maxDimPx)
+                    val bytes = readEntryBytesLimited(zip, entry) ?: return@withCachedIconsZip null
+                    return@withCachedIconsZip decodeBytesDownsampled(bytes, maxDimPx)?.also {
+                        MtzIconThumbCache.put(cacheKey, it)
+                    }
                 }
                 null
             }
@@ -825,7 +917,14 @@ object MtzStudioEngine {
             onProgress("Building .mtz archive…")
             outputFile.parentFile?.mkdirs()
             val writtenNames = hashSetOf<String>()
+            val sourceZipCache = mutableMapOf<String, ZipFile>()
 
+            fun cachedZip(file: File): ZipFile {
+                val key = file.canonicalPath
+                return sourceZipCache.getOrPut(key) { ZipFile(file) }
+            }
+
+            try {
             ZipOutputStream(BufferedOutputStream(FileOutputStream(tempOut), 64 * 1024)).use { zos ->
                 zos.putStoredFile("description.xml", descFile)
                 writtenNames.add("description.xml")
@@ -837,13 +936,10 @@ object MtzStudioEngine {
                         writtenNames.add("preview/preview_launcher_0.jpg")
                     }
                 } else if (!workspace.previewCleared && !workspace.previewModified && workspace.sourceTheme != null) {
-                    copyEntriesMatchingPrefix(
-                        File(workspace.sourceTheme.filePath),
-                        "preview/",
-                        zos,
-                        tempStreamFile,
-                        writtenNames
-                    )
+                    val srcFile = File(workspace.sourceTheme.filePath)
+                    if (srcFile.isFile) {
+                        copyEntriesMatchingPrefix(cachedZip(srcFile), "preview/", zos, tempStreamFile, writtenNames)
+                    }
                 }
 
                 val wallpaperMod = workspace.modules.firstOrNull { it.key == "wallpaper" }
@@ -851,7 +947,10 @@ object MtzStudioEngine {
                 if (includeWallpapers) {
                     val wpExternal = wallpaperMod?.externalSourceMtzPath
                     if (!wpExternal.isNullOrBlank() && !workspace.homeWallpaperModified && !workspace.lockWallpaperModified) {
-                        copyEntriesMatchingPrefix(File(wpExternal), "wallpaper/", zos, tempStreamFile, writtenNames)
+                        val extFile = File(wpExternal)
+                        if (extFile.isFile) {
+                            copyEntriesMatchingPrefix(cachedZip(extFile), "wallpaper/", zos, tempStreamFile, writtenNames)
+                        }
                     } else {
                         if (!workspace.homeWallpaperCleared && !workspace.homeWallpaperFilePath.isNullOrBlank()) {
                             val hw = File(workspace.homeWallpaperFilePath)
@@ -878,10 +977,15 @@ object MtzStudioEngine {
                         }
                         iconsImportedExternally -> {
                             val extFile = File(iconsModule!!.externalSourceMtzPath!!)
-                            copyModuleFromMtz(extFile, "icons", zos, tempStreamFile, writtenNames)
+                            if (extFile.isFile) {
+                                copyModuleFromMtz(cachedZip(extFile), "icons", zos, tempStreamFile, writtenNames)
+                            }
                         }
                         workspace.sourceTheme != null -> {
-                            copyModuleFromMtz(File(workspace.sourceTheme.filePath), "icons", zos, tempStreamFile, writtenNames)
+                            val srcFile = File(workspace.sourceTheme.filePath)
+                            if (srcFile.isFile) {
+                                copyModuleFromMtz(cachedZip(srcFile), "icons", zos, tempStreamFile, writtenNames)
+                            }
                         }
                     }
                 }
@@ -899,7 +1003,7 @@ object MtzStudioEngine {
                         ?: workspace.sourceTheme?.let { File(it.filePath) }
                         ?: continue
                     if (srcMtz.isFile) {
-                        copyModuleFromMtz(srcMtz, mod.key, zos, tempStreamFile, writtenNames)
+                        copyModuleFromMtz(cachedZip(srcMtz), mod.key, zos, tempStreamFile, writtenNames)
                     }
                 }
 
@@ -910,7 +1014,7 @@ object MtzStudioEngine {
                         ?: workspace.sourceTheme?.let { File(it.filePath) }
                     if (widgetsMod != null && srcMtz != null && srcMtz.isFile) {
                         onProgress("Copying Aether Widgets…")
-                        copyBundledPrefixFromMtz(srcMtz, "aether_widgets/", zos, tempStreamFile, writtenNames)
+                        copyBundledPrefixFromMtz(cachedZip(srcMtz), "aether_widgets/", zos, tempStreamFile, writtenNames)
                     }
                     if (workspace.attachedWidgetArchives.isNotEmpty()) {
                         onProgress("Bundling attached widgets…")
@@ -944,9 +1048,12 @@ object MtzStudioEngine {
                         ?: workspace.sourceTheme?.let { File(it.filePath) }
                     if (srcMtz != null && srcMtz.isFile) {
                         onProgress("Copying Aether Wallpapers…")
-                        copyBundledPrefixFromMtz(srcMtz, "aether_wallpapers/", zos, tempStreamFile, writtenNames)
+                        copyBundledPrefixFromMtz(cachedZip(srcMtz), "aether_wallpapers/", zos, tempStreamFile, writtenNames)
                     }
                 }
+            }
+            } finally {
+                sourceZipCache.values.forEach { runCatching { it.close() } }
             }
 
             onProgress("Verifying archive integrity…")
@@ -956,12 +1063,22 @@ object MtzStudioEngine {
                 check(verifyZip.getEntry("description.xml") != null) { "Missing description.xml in built .mtz" }
             }
 
-            if (outputFile.exists()) {
-                outputFile.delete()
-            }
             if (!tempOut.renameTo(outputFile)) {
-                tempOut.copyTo(outputFile, overwrite = true)
-                tempOut.delete()
+                val backup = if (outputFile.exists()) File(outputFile.parentFile, "${outputFile.name}.bak") else null
+                if (backup != null) {
+                    if (backup.exists()) backup.delete()
+                    outputFile.renameTo(backup)
+                }
+                try {
+                    tempOut.copyTo(outputFile, overwrite = true)
+                    tempOut.delete()
+                    backup?.delete()
+                } catch (t: Throwable) {
+                    if (backup != null && !outputFile.exists() && backup.exists()) {
+                        backup.renameTo(outputFile)
+                    }
+                    throw t
+                }
             }
 
             Result.success(outputFile)
@@ -1161,18 +1278,19 @@ object MtzStudioEngine {
         zos: ZipOutputStream,
         written: MutableSet<String>
     ) {
+        if (!isSafePathSegment(pkg)) return
         val size = anim.canvasSize.coerceIn(128, 1024)
         val prefix = "fancy_icons/$pkg"
 
         val baseOverrideBytes = anim.baseFilePath?.let { File(it).takeIf(File::isFile)?.readBytes() }
         val glyphOverrideBytes = anim.glyphFilePath?.let { File(it).takeIf(File::isFile)?.readBytes() }
 
-        val srcDir = anim.sourcePackageDir
+        val srcDir = anim.sourcePackageDir?.takeIf { isSafePathSegment(it) }
         val existingBaseBytes = if (baseOverrideBytes == null && anim.layered && srcZip != null && srcDir != null) {
-            srcZip.getEntry("$srcDir/$pkg/1.png")?.let { e -> srcZip.getInputStream(e).use { it.readBytes() } }
+            srcZip.getEntry("$srcDir/$pkg/1.png")?.let { e -> readEntryBytesLimited(srcZip, e) }
         } else null
         val existingGlyphBytes = if (glyphOverrideBytes == null && anim.layered && srcZip != null && srcDir != null) {
-            srcZip.getEntry("$srcDir/$pkg/2.png")?.let { e -> srcZip.getInputStream(e).use { it.readBytes() } }
+            srcZip.getEntry("$srcDir/$pkg/2.png")?.let { e -> readEntryBytesLimited(srcZip, e) }
         } else null
 
         val finalBaseBytes = baseOverrideBytes ?: existingBaseBytes
@@ -1236,7 +1354,7 @@ object MtzStudioEngine {
             val staticBytes = when {
                 !icon.overrideFilePath.isNullOrBlank() -> File(icon.overrideFilePath).takeIf(File::isFile)?.readBytes()
                 srcZip != null -> srcZip.getEntry(icon.entryPath)?.let { e ->
-                    srcZip.getInputStream(e).use { it.readBytes() }
+                    readEntryBytesLimited(srcZip, e)
                 }
                 else -> null
             } ?: return
@@ -1317,61 +1435,57 @@ object MtzStudioEngine {
     }
 
     private fun copyModuleFromMtz(
-        srcMtzFile: File,
+        zip: ZipFile,
         moduleKey: String,
         zos: ZipOutputStream,
         tempCopyFile: File,
         writtenNames: MutableSet<String>
     ) {
-        ZipFile(srcMtzFile).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (entry.isDirectory) continue
-                val norm = normalizeSafePath(entry.name) ?: continue
-                val top = norm.substringBefore('/')
-                if (top != moduleKey) continue
-                if (norm in writtenNames) continue
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            if (entry.isDirectory) continue
+            val norm = normalizeSafePath(entry.name) ?: continue
+            val top = norm.substringBefore('/')
+            if (top != moduleKey) continue
+            if (norm in writtenNames) continue
 
-                val forceStored = entry.method == ZipEntry.STORED ||
-                    norm.lowercase(Locale.US).endsWith("bootanimation.zip") ||
-                    norm == "icons"
+            val forceStored = entry.method == ZipEntry.STORED ||
+                norm.lowercase(Locale.US).endsWith("bootanimation.zip") ||
+                norm == "icons"
 
-                if (forceStored) {
-                    copyEntryToFile(zip, entry, tempCopyFile)
-                    zos.putStoredFile(norm, tempCopyFile)
-                } else {
-                    zos.putNextEntry(ZipEntry(norm).apply { method = ZipEntry.DEFLATED })
-                    zip.getInputStream(entry).use { input ->
-                        input.copyTo(zos, 64 * 1024)
-                    }
-                    zos.closeEntry()
+            if (forceStored) {
+                copyEntryToFile(zip, entry, tempCopyFile)
+                zos.putStoredFile(norm, tempCopyFile)
+            } else {
+                zos.putNextEntry(ZipEntry(norm).apply { method = ZipEntry.DEFLATED })
+                zip.getInputStream(entry).use { input ->
+                    input.copyTo(zos, 64 * 1024)
                 }
-                writtenNames.add(norm)
+                zos.closeEntry()
             }
+            writtenNames.add(norm)
         }
     }
 
     private fun copyEntriesMatchingPrefix(
-        srcMtzFile: File,
+        zip: ZipFile,
         prefix: String,
         zos: ZipOutputStream,
         tempCopyFile: File,
         writtenNames: MutableSet<String>
     ) {
-        if (!srcMtzFile.isFile) return
-        ZipFile(srcMtzFile).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (entry.isDirectory) continue
-                val norm = normalizeSafePath(entry.name) ?: continue
-                if (!norm.lowercase(Locale.US).startsWith(prefix.lowercase(Locale.US))) continue
-                if (norm in writtenNames) continue
-                copyEntryToFile(zip, entry, tempCopyFile)
-                zos.putStoredFile(norm, tempCopyFile)
-                writtenNames.add(norm)
-            }
+        val lowerPrefix = prefix.lowercase(Locale.US)
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            if (entry.isDirectory) continue
+            val norm = normalizeSafePath(entry.name) ?: continue
+            if (!norm.lowercase(Locale.US).startsWith(lowerPrefix)) continue
+            if (norm in writtenNames) continue
+            copyEntryToFile(zip, entry, tempCopyFile)
+            zos.putStoredFile(norm, tempCopyFile)
+            writtenNames.add(norm)
         }
     }
 
@@ -1412,34 +1526,31 @@ object MtzStudioEngine {
     }
 
     private fun copyBundledPrefixFromMtz(
-        srcMtzFile: File,
+        zip: ZipFile,
         prefix: String,
         zos: ZipOutputStream,
         tempCopyFile: File,
         writtenNames: MutableSet<String>
     ) {
-        if (!srcMtzFile.isFile) return
         val lowerPrefix = prefix.lowercase(Locale.US)
-        ZipFile(srcMtzFile).use { zip ->
-            val entries = zip.entries()
-            while (entries.hasMoreElements()) {
-                val entry = entries.nextElement()
-                if (entry.isDirectory) continue
-                val norm = normalizeSafePath(entry.name) ?: continue
-                if (!norm.lowercase(Locale.US).startsWith(lowerPrefix)) continue
-                if (norm in writtenNames) continue
-                if (entry.method == ZipEntry.STORED) {
-                    copyEntryToFile(zip, entry, tempCopyFile)
-                    zos.putStoredFile(norm, tempCopyFile)
-                } else {
-                    zos.putNextEntry(ZipEntry(norm).apply { method = ZipEntry.DEFLATED })
-                    zip.getInputStream(entry).use { input ->
-                        input.copyTo(zos, 64 * 1024)
-                    }
-                    zos.closeEntry()
+        val entries = zip.entries()
+        while (entries.hasMoreElements()) {
+            val entry = entries.nextElement()
+            if (entry.isDirectory) continue
+            val norm = normalizeSafePath(entry.name) ?: continue
+            if (!norm.lowercase(Locale.US).startsWith(lowerPrefix)) continue
+            if (norm in writtenNames) continue
+            if (entry.method == ZipEntry.STORED) {
+                copyEntryToFile(zip, entry, tempCopyFile)
+                zos.putStoredFile(norm, tempCopyFile)
+            } else {
+                zos.putNextEntry(ZipEntry(norm).apply { method = ZipEntry.DEFLATED })
+                zip.getInputStream(entry).use { input ->
+                    input.copyTo(zos, 64 * 1024)
                 }
-                writtenNames.add(norm)
+                zos.closeEntry()
             }
+            writtenNames.add(norm)
         }
     }
 
@@ -1845,7 +1956,8 @@ object MtzStudioEngine {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeFile(file.absolutePath, bounds)
-            val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            val longest = max(bounds.outWidth, bounds.outHeight)
             var sample = 1
             while (longest / sample > maxDim * 2) sample *= 2
             val opts = BitmapFactory.Options().apply {
@@ -1861,7 +1973,8 @@ object MtzStudioEngine {
         return runCatching {
             val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
             BitmapFactory.decodeByteArray(bytes, 0, bytes.size, bounds)
-            val longest = max(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+            if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+            val longest = max(bounds.outWidth, bounds.outHeight)
             var sample = 1
             while (longest / sample > maxDim * 2) sample *= 2
             val opts = BitmapFactory.Options().apply {
@@ -1922,9 +2035,17 @@ object MtzStudioEngine {
         return baos.toString(Charsets.UTF_8.name())
     }
 
+    internal fun isSafePathSegment(value: String): Boolean =
+        value.isNotBlank() &&
+            !value.contains('/') &&
+            !value.contains('\\') &&
+            !value.contains("..") &&
+            !value.contains('\u0000') &&
+            value != "."
+
     private fun normalizeSafePath(raw: String): String? {
         val cleaned = raw.replace('\\', '/').trimStart('/')
-        if (cleaned.isEmpty() || cleaned.contains("..") || cleaned.startsWith("/")) return null
+        if (cleaned.isEmpty() || cleaned.contains("..") || cleaned.contains('\u0000') || cleaned.startsWith("/")) return null
         val lower = cleaned.lowercase(Locale.US)
         if (lower.startsWith("__macosx/") || lower.contains("/__macosx/")) return null
         return cleaned

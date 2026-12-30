@@ -275,4 +275,29 @@ class IconAnimModelsTest {
         assertTrue(MamlIconGenerator.validateManifestXml("<Root width=\"512\" height=\"512\" />").isFailure)
         assertTrue(MamlIconGenerator.validateManifestXml("<Icon width=\"0\" height=\"512\" />").isFailure)
     }
+
+    @Test
+    fun atomicPresetStoreWritesLeaveNoTempOrBackupFiles() {
+        val dir = java.nio.file.Files.createTempDirectory("aether_preset_store_").toFile()
+        val presetsFile = File(dir, "icon_anim_presets.json")
+        val stateFile = File(dir, "icon_anim_editor_state.json")
+        try {
+            val custom = BuiltInIconAnimPresets.DEFAULT.copy(
+                id = "custom-rise",
+                name = "Custom Rise",
+                isBuiltIn = false
+            )
+            val saved = IconAnimPresetStore.saveCustomPreset(presetsFile, custom)
+            assertTrue(saved.any { it.id == "custom-rise" })
+            val afterDelete = IconAnimPresetStore.deleteCustomPreset(presetsFile, "custom-rise")
+            assertFalse(afterDelete.any { it.id == "custom-rise" })
+            IconAnimPresetStore.saveEditorState(stateFile, IconAnimEditorState(lastPreset = custom))
+            assertFalse(File(dir, "icon_anim_presets.json.tmp").exists())
+            assertFalse(File(dir, "icon_anim_presets.json.bak").exists())
+            assertFalse(File(dir, "icon_anim_editor_state.json.tmp").exists())
+            assertFalse(File(dir, "icon_anim_editor_state.json.bak").exists())
+        } finally {
+            dir.deleteRecursively()
+        }
+    }
 }

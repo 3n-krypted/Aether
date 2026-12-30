@@ -21,6 +21,8 @@ object IconAnimPresetStore {
     private const val FILE_NAME = "icon_anim_presets.json"
     private const val EDITOR_STATE_FILE_NAME = "icon_anim_editor_state.json"
 
+    private val fileLock = Any()
+
     private val json = Json {
         ignoreUnknownKeys = true
         prettyPrint = true
@@ -41,8 +43,9 @@ object IconAnimPresetStore {
 
     fun saveEditorState(file: File, state: IconAnimEditorState) {
         val cleaned = state.copy(lastPreset = state.lastPreset?.sanitized())
-        file.parentFile?.mkdirs()
-        file.writeText(json.encodeToString(cleaned), Charsets.UTF_8)
+        synchronized(fileLock) {
+            writeTextAtomically(file, json.encodeToString(cleaned))
+        }
     }
 
     fun loadCustomPresets(file: File): List<IconAnimPreset> {
@@ -56,20 +59,20 @@ object IconAnimPresetStore {
     fun loadAllPresets(file: File): List<IconAnimPreset> =
         BuiltInIconAnimPresets.ALL + loadCustomPresets(file)
 
-    fun saveCustomPreset(file: File, preset: IconAnimPreset): List<IconAnimPreset> {
+    fun saveCustomPreset(file: File, preset: IconAnimPreset): List<IconAnimPreset> = synchronized(fileLock) {
         val cleaned = preset.sanitized().copy(isBuiltIn = false)
         val safeId = ensureUniqueCustomId(cleaned.id)
         val normalized = cleaned.copy(id = safeId)
         val existing = loadCustomPresets(file).filterNot { it.id == safeId }
         val updated = existing + normalized
         writePresets(file, updated)
-        return BuiltInIconAnimPresets.ALL + updated
+        BuiltInIconAnimPresets.ALL + updated
     }
 
-    fun deleteCustomPreset(file: File, presetId: String): List<IconAnimPreset> {
+    fun deleteCustomPreset(file: File, presetId: String): List<IconAnimPreset> = synchronized(fileLock) {
         val updated = loadCustomPresets(file).filterNot { it.id == presetId }
         writePresets(file, updated)
-        return BuiltInIconAnimPresets.ALL + updated
+        BuiltInIconAnimPresets.ALL + updated
     }
 
     fun encodePresetsJson(presets: List<IconAnimPreset>): String =
@@ -97,7 +100,31 @@ object IconAnimPresetStore {
     }
 
     private fun writePresets(file: File, presets: List<IconAnimPreset>) {
-        file.parentFile?.mkdirs()
-        file.writeText(encodePresetsJson(presets), Charsets.UTF_8)
+        writeTextAtomically(file, encodePresetsJson(presets))
+    }
+
+    private fun writeTextAtomically(file: File, text: String) {
+        val parent = file.parentFile
+        parent?.mkdirs()
+        val tmp = File(parent, "${file.name}.tmp")
+        tmp.writeText(text, Charsets.UTF_8)
+        if (!tmp.renameTo(file)) {
+            val backup = if (file.exists()) File(parent, "${file.name}.bak") else null
+            if (backup != null) {
+                if (backup.exists()) backup.delete()
+                file.renameTo(backup)
+            }
+            try {
+                tmp.copyTo(file, overwrite = true)
+                tmp.delete()
+                backup?.delete()
+            } catch (t: Throwable) {
+                if (backup != null && !file.exists() && backup.exists()) {
+                    backup.renameTo(file)
+                }
+                tmp.delete()
+                throw t
+            }
+        }
     }
 }

@@ -106,6 +106,7 @@ import dev.aether.feature.themes.data.ThemeRepository
 import dev.aether.feature.themes.guard.ThemeGuardState
 import dev.aether.feature.themes.model.ThemeEngineConfig
 import dev.aether.feature.themes.model.ThemePackage
+import dev.aether.feature.themes.parser.MtzInspector
 import kotlinx.coroutines.flow.SharedFlow
 import kotlinx.coroutines.launch
 import java.io.File
@@ -227,8 +228,7 @@ fun ThemesScreen(
     var showDeleteConfirm by remember { mutableStateOf(false) }
 
     LaunchedEffect(themes.size) {
-        if (themes.isNotEmpty()) {
-            repository.backfillMissingPreviews()
+        if (themes.isNotEmpty() && repository.backfillMissingPreviews()) {
             ThemePreviewBitmapCache.invalidateAll()
         }
     }
@@ -437,10 +437,15 @@ fun ThemesScreen(
                 verticalArrangement = Arrangement.spacedBy(12.dp)
             ) {
                 if (!guardState.isActive && !selectionMode) {
-                    item(key = "theme_guard_banner") {
+                    item(key = "theme_guard_banner", contentType = "guard_banner") {
                         Surface(
                             modifier = Modifier
                                 .fillMaxWidth()
+                                .animateItem(
+                                    fadeInSpec = AetherMotion.standardSpring(),
+                                    placementSpec = AetherMotion.offsetSpring(),
+                                    fadeOutSpec = AetherMotion.standardSpring()
+                                )
                                 .clip(RoundedCornerShape(20.dp))
                                 .tactileClick(enabled = !isGuardToggling) {
                                     handleToggleGuard(true)
@@ -495,7 +500,8 @@ fun ThemesScreen(
                 }
                 items(
                     items = themes,
-                    key = { it.id }
+                    key = { it.id },
+                    contentType = { "theme_card" }
                 ) { theme ->
                     val isSelected = theme.id in selectedIds
                     ThemePreviewCard(
@@ -901,17 +907,7 @@ private fun ThemePreviewCard(
 
         if (theme.modules.isNotEmpty()) {
             val sortedModules = remember(theme.modules) {
-                val order = listOf(
-                    "Icons", "Wallpaper", "Live", "Lockscreen", "Widgets", "Clock",
-                    "SystemUI", "Launcher", "Fonts", "Settings", "Dialer",
-                    "Messages", "Framework", "Boot"
-                )
-                theme.modules.sortedWith(
-                    compareBy<String> {
-                        val idx = order.indexOf(it)
-                        if (idx >= 0) idx else order.size
-                    }.thenBy { it }
-                )
+                MtzInspector.sortModules(theme.modules)
             }
             Text(
                 text = sortedModules.joinToString(" · "),

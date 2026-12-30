@@ -30,8 +30,12 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.withContext
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -456,10 +460,16 @@ fun IconAnimBulkSheet(
                 IconAnimQuickTweaks(
                     preset = draftPreset,
                     showRecoilToggle = true,
-                    onPresetChange = {
-                        draftPreset = it
-                        onEditorStateChange?.invoke(it)
-                        replayTick++
+                    onPresetChange = { next ->
+                        val discreteChange = next.id != draftPreset.id ||
+                            next.direction != draftPreset.direction ||
+                            next.easing != draftPreset.easing ||
+                            next.baseRecoil != draftPreset.baseRecoil
+                        draftPreset = next
+                        onEditorStateChange?.invoke(next)
+                        if (discreteChange) {
+                            replayTick++
+                        }
                     },
                     modifier = Modifier.padding(14.dp)
                 )
@@ -576,7 +586,18 @@ fun MamlRawXmlEditorSheet(
     onDismiss: () -> Unit
 ) {
     var xmlDraft by remember(visible, initialXml) { mutableStateOf(initialXml) }
-    val validation = remember(xmlDraft) { MamlIconGenerator.validateManifestXml(xmlDraft) }
+    val validation by produceState<Result<Int>?>(
+        initialValue = null,
+        key1 = xmlDraft,
+        key2 = visible
+    ) {
+        if (!visible) return@produceState
+        value = null
+        if (xmlDraft != initialXml) delay(120L)
+        value = withContext(Dispatchers.Default) {
+            MamlIconGenerator.validateManifestXml(xmlDraft)
+        }
+    }
 
     AetherModalSheet(
         visible = visible,
@@ -587,15 +608,22 @@ fun MamlRawXmlEditorSheet(
             modifier = Modifier.fillMaxWidth(),
             verticalArrangement = Arrangement.spacedBy(12.dp)
         ) {
-            val statusText = if (validation.isSuccess) {
-                "Valid MAML <Icon> · canvas ${validation.getOrNull()}×${validation.getOrNull()}"
-            } else {
-                "XML error: ${validation.exceptionOrNull()?.message ?: "Invalid syntax"}"
+            val resolvedValidation = validation
+            val isValid = resolvedValidation?.isSuccess == true
+            val isError = resolvedValidation?.isFailure == true
+            val statusText = when {
+                resolvedValidation == null -> "Validating MAML XML…"
+                isValid -> "Valid MAML <Icon> · canvas ${resolvedValidation.getOrNull()}×${resolvedValidation.getOrNull()}"
+                else -> "XML error: ${resolvedValidation.exceptionOrNull()?.message ?: "Invalid syntax"}"
             }
             BasicText(
                 text = statusText,
                 style = AetherTypography.TabLabel.copy(
-                    color = if (validation.isSuccess) AetherColors.Green else AetherColors.Red
+                    color = when {
+                        isValid -> AetherColors.Green
+                        isError -> AetherColors.Red
+                        else -> AetherColors.LabelSecondary
+                    }
                 )
             )
 
@@ -607,7 +635,7 @@ fun MamlRawXmlEditorSheet(
                     .background(AetherColors.SurfaceLowest)
                     .border(
                         width = 0.5.dp,
-                        color = if (validation.isSuccess) AetherColors.Hairline else AetherColors.Red,
+                        color = if (isError) AetherColors.Red else AetherColors.Hairline,
                         shape = RoundedCornerShape(16.dp)
                     )
                     .verticalScroll(rememberScrollState())
@@ -638,7 +666,7 @@ fun MamlRawXmlEditorSheet(
                 AetherButton(
                     label = "Save XML",
                     style = AetherButtonStyle.FILLED,
-                    enabled = validation.isSuccess,
+                    enabled = isValid,
                     onClick = {
                         onSaveXml(xmlDraft)
                         onDismiss()

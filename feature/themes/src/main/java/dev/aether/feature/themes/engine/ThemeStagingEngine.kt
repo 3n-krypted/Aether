@@ -94,7 +94,10 @@ class ThemeStagingEngine(
         }
         if (!ensureShizukuConnected()) return@withContext
 
-        _isBusy.value = true
+        if (!_isBusy.compareAndSet(false, true)) {
+            log("[warn] Another staging operation is already running", ConsoleLevel.INFO)
+            return@withContext
+        }
         try {
             val uid = (shizuku.state.value as? ShizukuState.Connected)?.uid ?: -1
             log("[info] Shizuku UID=$uid", ConsoleLevel.INFO)
@@ -121,7 +124,9 @@ class ThemeStagingEngine(
                 return@withContext StagingResult(false, "Shizuku is not connected")
             }
 
-            _isBusy.value = true
+            if (!_isBusy.compareAndSet(false, true)) {
+                return@withContext StagingResult(false, "Another staging operation is already running.")
+            }
             try {
                 val roots = resolveCandidateDataRoots(config.targetStagingPath)
                 var removedCount = 0
@@ -151,7 +156,9 @@ class ThemeStagingEngine(
                 return@withContext StagingResult(false, err)
             }
 
-            _isBusy.value = true
+            if (!_isBusy.compareAndSet(false, true)) {
+                return@withContext StagingResult(false, "Another staging operation is already running.")
+            }
             val stageRoot = resolveShizukuReadableStageDir()
             val workDir = File(stageRoot, theme.id)
             val extractedDir = File(workDir, "extracted")
@@ -557,7 +564,7 @@ class ThemeStagingEngine(
                 val subObj = subArr.optJSONObject(i) ?: continue
                 val rc = subObj.optString("resourceCode", "").trim()
                 val subId = subObj.optString("localId", "").trim()
-                if (rc !in COMPANION_RESOURCE_CODES || subId.isBlank() || result.containsKey(rc)) continue
+                if (rc !in COMPANION_RESOURCE_CODES || !StoreThemeExtractor.isSafePathSegment(subId) || result.containsKey(rc)) continue
 
                 val remoteMrc = "$dataRoot/content/$rc/$subId.mrc"
                 val tempCopy = File(workDir, "companion_a_${rc}.mrc")
@@ -593,6 +600,7 @@ class ThemeStagingEngine(
                 if (mrmHash !in APPLY_ME_VALID_HASHES) continue
 
                 val subId = json.optString("localId", subMrm.nameWithoutExtension).trim()
+                if (!StoreThemeExtractor.isSafePathSegment(subId)) continue
                 val remoteMrc = "$dataRoot/content/$rc/$subId.mrc"
                 val tempCopy = File(workDir, "companion_b_${rc}.mrc")
                 val cpRes = shizuku.execShell(
@@ -806,7 +814,7 @@ class ThemeStagingEngine(
 
         // 2. Scan meta/theme/*.mrm owned by dev.aether.app and remove matching themes + their sub-modules
         val stageRoot = resolveShizukuReadableStageDir()
-        val scanDir = File(stageRoot, "clean_scan_${System.currentTimeMillis()}").apply { mkdirs() }
+        val scanDir = File(stageRoot, "clean_scan_${System.currentTimeMillis()}_${System.nanoTime()}").apply { mkdirs() }
         var removedThemes = 0
         try {
             val metaThemeDir = "$dataRoot/meta/theme"
@@ -833,11 +841,12 @@ class ThemeStagingEngine(
                     )
                 if (!shouldRemove) continue
 
+                if (!StoreThemeExtractor.isSafePathSegment(localId)) continue
                 val deleteTargets = mutableListOf<String>()
                 deleteTargets.add("$dataRoot/meta/theme/$localId.mrm")
                 deleteTargets.add("$dataRoot/content/theme/$localId.mrc")
                 deleteTargets.add("$dataRoot/preview/theme/$localId")
-                if (themeHash.isNotBlank() && themeHash != APPLY_ME_BASE_HASH) {
+                if (StoreThemeExtractor.isSafePathSegment(themeHash) && themeHash != APPLY_ME_BASE_HASH) {
                     deleteTargets.add("$dataRoot/rights/theme/$themeHash.mra")
                 }
 
@@ -845,9 +854,12 @@ class ThemeStagingEngine(
                 if (subArr != null) {
                     for (i in 0 until subArr.length()) {
                         val subObj = subArr.optJSONObject(i) ?: continue
-                        val subId = subObj.optString("localId", "")
-                        val subRc = subObj.optString("resourceCode", "")
-                        if (subId.isNotBlank() && subRc.isNotBlank() && subRc != "theme") {
+                        val subId = subObj.optString("localId", "").trim()
+                        val subRc = subObj.optString("resourceCode", "").trim()
+                        if (StoreThemeExtractor.isSafePathSegment(subId) &&
+                            StoreThemeExtractor.isSafePathSegment(subRc) &&
+                            subRc != "theme"
+                        ) {
                             deleteTargets.add("$dataRoot/meta/$subRc/$subId.mrm")
                             deleteTargets.add("$dataRoot/content/$subRc/$subId.mrc")
                         }
@@ -943,7 +955,7 @@ class ThemeStagingEngine(
                 md.update(buf, 0, read)
             }
         }
-        return md.digest().joinToString("") { "%02x".format(it) }
+        return md.digest().joinToString("") { "%02x".format(Locale.US, it) }
     }
 
     private suspend fun openXiaomiThemesSection(): Boolean {

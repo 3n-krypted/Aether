@@ -215,10 +215,23 @@ object StoreThemeExtractor {
                 zos.flush()
             }
 
-            if (destMtzFile.exists()) destMtzFile.delete()
             if (!tmpMtz.renameTo(destMtzFile)) {
-                tmpMtz.copyTo(destMtzFile, overwrite = true)
-                tmpMtz.delete()
+                val backup = File(destMtzFile.parentFile, "${destMtzFile.name}.bak")
+                if (destMtzFile.exists()) {
+                    if (backup.exists()) backup.delete()
+                    destMtzFile.renameTo(backup)
+                }
+                try {
+                    tmpMtz.copyTo(destMtzFile, overwrite = true)
+                    tmpMtz.delete()
+                    backup.delete()
+                } catch (t: Throwable) {
+                    if (!destMtzFile.exists() && backup.exists()) {
+                        backup.renameTo(destMtzFile)
+                    }
+                    tmpMtz.delete()
+                    throw t
+                }
             }
 
             StoreExtractReport(
@@ -242,6 +255,7 @@ object StoreThemeExtractor {
         } ?: return@runCatching null
 
         val localId = obj.optString("localId", fallbackId).ifBlank { fallbackId }
+        if (!isSafePathSegment(localId)) return@runCatching null
         val title = pickLocalized(obj.optJSONObject("titles")).ifBlank { localId }
         val author = pickLocalized(obj.optJSONObject("authors")).ifBlank { "Theme Store" }
         val designer = pickLocalized(obj.optJSONObject("designers")).ifBlank { author }
@@ -257,7 +271,7 @@ object StoreThemeExtractor {
                 val sub = subArr.optJSONObject(i) ?: continue
                 val resCode = sub.optString("resourceCode", "").trim()
                 val subLocalId = sub.optString("localId", "").trim()
-                if (resCode.isBlank() || subLocalId.isBlank()) continue
+                if (!isSafePathSegment(resCode) || !isSafePathSegment(subLocalId)) continue
                 modules.add(
                     StoreThemeModule(
                         resourceCode = resCode,
@@ -275,8 +289,8 @@ object StoreThemeExtractor {
             for (i in 0 until prevArr.length()) {
                 val p = prevArr.optJSONObject(i) ?: continue
                 val lp = p.optString("localPath", "").trim()
-                if (lp.isNotBlank() && !lp.equals("null", ignoreCase = true)) {
-                    previewPaths.add("$dataRoot/preview/theme/$localId/$lp")
+                if (lp.isNotBlank() && !lp.equals("null", ignoreCase = true) && isSafeRelativePath(lp)) {
+                    previewPaths.add("$dataRoot/preview/theme/$localId/${lp.trimStart('/')}")
                 }
             }
         }
@@ -382,6 +396,21 @@ object StoreThemeExtractor {
         .replace(">", "&gt;")
         .replace("\"", "&quot;")
         .replace("'", "&apos;")
+
+    internal fun isSafePathSegment(value: String): Boolean =
+        value.isNotBlank() &&
+            !value.contains('/') &&
+            !value.contains('\\') &&
+            !value.contains("..") &&
+            !value.contains('\u0000') &&
+            value != "."
+
+    internal fun isSafeRelativePath(value: String): Boolean {
+        val norm = value.replace('\\', '/').trimStart('/')
+        return norm.isNotBlank() &&
+            !norm.contains('\u0000') &&
+            norm.split('/').none { it == ".." || it.isEmpty() }
+    }
 
     private fun shellQuote(path: String): String =
         "'${path.replace("'", "'\\''")}'"

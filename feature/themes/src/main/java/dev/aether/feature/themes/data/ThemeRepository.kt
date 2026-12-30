@@ -19,10 +19,14 @@ import dev.aether.feature.themes.guard.ThemeGuardToggleResult
 import dev.aether.feature.themes.model.ThemeEngineConfig
 import dev.aether.feature.themes.model.ThemePackage
 import dev.aether.feature.themes.parser.MtzInspector
+import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.distinctUntilChanged
 import kotlinx.coroutines.flow.first
 import kotlinx.coroutines.flow.map
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.encodeToString
 import kotlinx.serialization.json.Json
@@ -42,6 +46,7 @@ class ThemeRepository(
     private val shizuku: ShizukuBridge
 ) {
     private val appContext = context.applicationContext
+    private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
     private val json = Json {
         ignoreUnknownKeys = true
         encodeDefaults = true
@@ -53,16 +58,19 @@ class ThemeRepository(
     var lastThemes: List<ThemePackage> = emptyList()
         private set
 
-    val themes: Flow<List<ThemePackage>> = preferences.dataStore.data.map { prefs ->
-        val raw = prefs[KEY_THEMES].orEmpty()
-        if (raw.isBlank()) {
-            emptyList()
-        } else {
-            runCatching { json.decodeFromString<List<ThemePackage>>(raw) }
-                .getOrDefault(emptyList())
-                .filter { File(it.filePath).exists() }
+    val themes: Flow<List<ThemePackage>> = preferences.dataStore.data
+        .map { prefs -> prefs[KEY_THEMES].orEmpty() }
+        .distinctUntilChanged()
+        .map { raw ->
+            if (raw.isBlank()) {
+                emptyList()
+            } else {
+                runCatching { json.decodeFromString<List<ThemePackage>>(raw) }
+                    .getOrDefault(emptyList())
+                    .filter { File(it.filePath).exists() }
+            }
         }
-    }
+        .distinctUntilChanged()
         .onEach { lastThemes = it }
         .flowOn(Dispatchers.IO)
 
@@ -70,16 +78,19 @@ class ThemeRepository(
     var lastConfig: ThemeEngineConfig = ThemeEngineConfig()
         private set
 
-    val config: Flow<ThemeEngineConfig> = preferences.dataStore.data.map { prefs ->
-        val raw = prefs[KEY_CONFIG].orEmpty()
-        val parsed = if (raw.isBlank()) {
-            ThemeEngineConfig()
-        } else {
-            runCatching { json.decodeFromString<ThemeEngineConfig>(raw) }
-                .getOrDefault(ThemeEngineConfig())
+    val config: Flow<ThemeEngineConfig> = preferences.dataStore.data
+        .map { prefs -> prefs[KEY_CONFIG].orEmpty() }
+        .distinctUntilChanged()
+        .map { raw ->
+            val parsed = if (raw.isBlank()) {
+                ThemeEngineConfig()
+            } else {
+                runCatching { json.decodeFromString<ThemeEngineConfig>(raw) }
+                    .getOrDefault(ThemeEngineConfig())
+            }
+            if (parsed.dryRun) parsed.copy(dryRun = false) else parsed
         }
-        if (parsed.dryRun) parsed.copy(dryRun = false) else parsed
-    }
+        .distinctUntilChanged()
         .onEach { lastConfig = it }
         .flowOn(Dispatchers.IO)
 
@@ -113,11 +124,7 @@ class ThemeRepository(
             }
 
             val inspected = MtzInspector.inspect(destFile, displayName)
-            val previews = MtzInspector.extractPreviews(destFile, previewDir)
-            if (previews.isEmpty()) {
-                previewDir.mkdirs()
-                File(previewDir, NO_PREVIEW_MARKER).createNewFile()
-            }
+            val previews = extractAndMarkPreviews(destFile, previewDir)
 
             val pkg = ThemePackage(
                 id = id,
@@ -171,11 +178,7 @@ class ThemeRepository(
                 .ifBlank { "Store_Theme" } + ".mtz"
 
             val inspected = MtzInspector.inspect(destFile, safeName)
-            val previews = MtzInspector.extractPreviews(destFile, previewDir)
-            if (previews.isEmpty()) {
-                previewDir.mkdirs()
-                File(previewDir, NO_PREVIEW_MARKER).createNewFile()
-            }
+            val previews = extractAndMarkPreviews(destFile, previewDir)
 
             val pkg = ThemePackage(
                 id = id,
@@ -200,7 +203,12 @@ class ThemeRepository(
         }
     }
 
-    suspend fun backfillMissingPreviews() = withContext(Dispatchers.IO) {
+    /**
+     * Ensures every library theme has `.preview_v2` (ARGB_8888) extracted previews when available.
+     * Returns `true` only when one or more themes were newly backfilled, upgraded from pre-v2,
+     * or restored from disk so callers avoid wiping the bitmap cache on every tab open.
+     */
+    suspend fun backfillMissingPreviews(): Boolean = withContext(Dispatchers.IO) {
         val current = themes.first()
         val extractedMap = mutableMapOf<String, List<String>>()
 
@@ -228,6 +236,7 @@ class ThemeRepository(
 
             val extracted = MtzInspector.extractPreviews(mtzFile, previewDir)
             if (extracted.isNotEmpty()) {
+                runCatching { File(previewDir, NO_PREVIEW_MARKER).delete() }
                 runCatching { File(previewDir, PREVIEW_QUALITY_MARKER).createNewFile() }
                 extractedMap[pkg.id] = extracted
             } else if (validExisting.isEmpty()) {
@@ -243,7 +252,23 @@ class ThemeRepository(
                     if (found != null) pkg.copy(previewPaths = found) else pkg
                 }
             }
+            true
+        } else {
+            false
         }
+    }
+
+    private fun extractAndMarkPreviews(mtzFile: File, previewDir: File): List<String> {
+        val previews = MtzInspector.extractPreviews(mtzFile, previewDir)
+        previewDir.mkdirs()
+        if (previews.isNotEmpty()) {
+            runCatching { File(previewDir, NO_PREVIEW_MARKER).delete() }
+            runCatching { File(previewDir, PREVIEW_QUALITY_MARKER).createNewFile() }
+        } else {
+            runCatching { File(previewDir, PREVIEW_QUALITY_MARKER).delete() }
+            runCatching { File(previewDir, NO_PREVIEW_MARKER).createNewFile() }
+        }
+        return previews
     }
 
     suspend fun delete(themeId: String) {
@@ -282,7 +307,10 @@ class ThemeRepository(
             }
         }
         runCatching { dev.aether.feature.themes.studio.MtzIconThumbCache.clear() }
-        runCatching { dev.aether.feature.themes.ui.ThemePreviewBitmapCache.invalidateAll() }
+        idSet.forEach { id ->
+            val previewDir = File(directories.themePreviews, id)
+            runCatching { dev.aether.feature.themes.ui.ThemePreviewBitmapCache.invalidatePrefix(previewDir.absolutePath) }
+        }
         updateThemes { list -> list.filterNot { it.id in idSet } }
     }
 
@@ -300,11 +328,13 @@ class ThemeRepository(
         val root = File(appContext.cacheDir, "mtz_studio_work")
         val now = System.currentTimeMillis()
         val staleCutoffMs = 24L * 60L * 60L * 1000L
-        if (root.isDirectory) {
-            runCatching {
-                root.listFiles()?.forEach { child ->
-                    if (now - child.lastModified() > staleCutoffMs) {
-                        child.deleteRecursively()
+        cleanupScope.launch {
+            if (root.isDirectory) {
+                runCatching {
+                    root.listFiles()?.forEach { child ->
+                        if (now - child.lastModified() > staleCutoffMs) {
+                            child.deleteRecursively()
+                        }
                     }
                 }
             }
@@ -313,6 +343,18 @@ class ThemeRepository(
         val dir = File(root, "${cleanTag}_$now")
         dir.mkdirs()
         return dir
+    }
+
+    fun scheduleDeleteDir(dir: File) {
+        cleanupScope.launch {
+            runCatching {
+                val root = File(appContext.cacheDir, "mtz_studio_work").canonicalPath
+                val target = dir.canonicalFile
+                if (target.path.startsWith("$root${File.separator}")) {
+                    target.deleteRecursively()
+                }
+            }
+        }
     }
 
     private fun sanitizeStudioTag(tag: String): String =
@@ -342,19 +384,29 @@ class ThemeRepository(
             val previewDir = File(directories.themePreviews, targetId)
 
             builtFile.copyTo(tempFile, overwrite = true)
-            if (destFile.exists()) destFile.delete()
             if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
+                val backupFile = File(directories.themes, "$targetId.bak")
+                if (destFile.exists()) {
+                    if (backupFile.exists()) backupFile.delete()
+                    destFile.renameTo(backupFile)
+                }
+                try {
+                    tempFile.copyTo(destFile, overwrite = true)
+                    tempFile.delete()
+                    backupFile.delete()
+                } catch (t: Throwable) {
+                    if (!destFile.exists() && backupFile.exists()) {
+                        backupFile.renameTo(destFile)
+                    }
+                    tempFile.delete()
+                    throw t
+                }
             }
 
             if (previewDir.exists()) previewDir.deleteRecursively()
             val inspected = MtzInspector.inspect(destFile, displayName)
-            val previews = MtzInspector.extractPreviews(destFile, previewDir)
-            if (previews.isEmpty()) {
-                previewDir.mkdirs()
-                File(previewDir, NO_PREVIEW_MARKER).createNewFile()
-            }
+            val previews = extractAndMarkPreviews(destFile, previewDir)
+            runCatching { dev.aether.feature.themes.ui.ThemePreviewBitmapCache.invalidatePrefix(previewDir.absolutePath) }
 
             val updatedPkg = ThemePackage(
                 id = targetId,
@@ -384,51 +436,18 @@ class ThemeRepository(
     suspend fun downloadMtzFile(mtzFile: File, titleHint: String): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             require(mtzFile.isFile && mtzFile.length() > 0L) { "MTZ file not found" }
-            val safeBase = titleHint.trim()
-                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
-                .replace(Regex("\\s+"), "_")
-                .ifBlank { "Aether_Theme" }
+            val safeBase = sanitizeDownloadSegment(titleHint, "Aether_Theme")
             val fileName = if (safeBase.endsWith(".mtz", ignoreCase = true)) safeBase else "$safeBase.mtz"
             val relPath = "${Environment.DIRECTORY_DOWNLOADS}/Aether/"
-            val resolver = appContext.contentResolver
-
-            runCatching {
-                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
-                resolver.delete(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    selection,
-                    arrayOf(fileName, relPath, relPath.trimEnd('/'))
-                )
-            }
-
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "application/octet-stream")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Could not save $fileName to Downloads")
-
-            try {
-                resolver.openOutputStream(uri, "w")?.use { output ->
-                    FileInputStream(mtzFile).use { input ->
-                        input.copyTo(output, bufferSize = 64 * 1024)
-                    }
-                    output.flush()
-                } ?: error("Could not write $fileName to Downloads")
-
-                val done = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
+            val savedName = writeToDownloads(
+                relPath = relPath,
+                fileName = fileName,
+                mimeType = "application/octet-stream"
+            ) { output ->
+                FileInputStream(mtzFile).use { input ->
+                    input.copyTo(output, bufferSize = 64 * 1024)
                 }
-                resolver.update(uri, done, null, null)
-            } catch (t: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
-                throw t
             }
-
-            val savedName = queryDisplayName(uri) ?: fileName
             "Downloads/Aether/$savedName"
         }
     }
@@ -439,56 +458,70 @@ class ThemeRepository(
         writeBytes: (OutputStream) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
-            val safeTheme = themeTitle.trim()
-                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
-                .replace(Regex("\\s+"), "_")
-                .trim('_', '.')
-                .ifBlank { "Aether_Theme" }
-            val safeBase = fileName.trim()
-                .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
-                .replace(Regex("\\s+"), "_")
-                .ifBlank { "icon.png" }
+            val safeTheme = sanitizeDownloadSegment(themeTitle, "Aether_Theme").trim('_', '.').ifBlank { "Aether_Theme" }
+            val safeBase = sanitizeDownloadSegment(fileName, "icon.png")
             val safeFileName = if (safeBase.endsWith(".png", ignoreCase = true)) safeBase else "$safeBase.png"
             val relPath = "${Environment.DIRECTORY_DOWNLOADS}/Aether/$safeTheme/"
-            val resolver = appContext.contentResolver
-
-            runCatching {
-                val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
-                resolver.delete(
-                    MediaStore.Downloads.EXTERNAL_CONTENT_URI,
-                    selection,
-                    arrayOf(safeFileName, relPath, relPath.trimEnd('/'))
-                )
-            }
-
-            val values = ContentValues().apply {
-                put(MediaStore.MediaColumns.DISPLAY_NAME, safeFileName)
-                put(MediaStore.MediaColumns.MIME_TYPE, "image/png")
-                put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
-                put(MediaStore.MediaColumns.IS_PENDING, 1)
-            }
-
-            val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
-                ?: error("Could not save $safeFileName to Downloads")
-
-            try {
-                resolver.openOutputStream(uri, "w")?.use { output ->
-                    writeBytes(output)
-                    output.flush()
-                } ?: error("Could not write $safeFileName to Downloads")
-
-                val done = ContentValues().apply {
-                    put(MediaStore.MediaColumns.IS_PENDING, 0)
-                }
-                resolver.update(uri, done, null, null)
-            } catch (t: Throwable) {
-                runCatching { resolver.delete(uri, null, null) }
-                throw t
-            }
-
-            val savedName = queryDisplayName(uri) ?: safeFileName
+            val savedName = writeToDownloads(
+                relPath = relPath,
+                fileName = safeFileName,
+                mimeType = "image/png",
+                writeBytes = writeBytes
+            )
             "Downloads/Aether/$safeTheme/$savedName"
         }
+    }
+
+    private fun sanitizeDownloadSegment(raw: String, fallback: String): String =
+        raw.trim()
+            .replace("..", "_")
+            .replace(Regex("[^a-zA-Z0-9._ -]"), "_")
+            .replace(Regex("\\s+"), "_")
+            .trim('.')
+            .ifBlank { fallback }
+
+    private fun writeToDownloads(
+        relPath: String,
+        fileName: String,
+        mimeType: String,
+        writeBytes: (OutputStream) -> Unit
+    ): String {
+        val resolver = appContext.contentResolver
+        runCatching {
+            val selection = "${MediaStore.MediaColumns.DISPLAY_NAME} = ? AND (${MediaStore.MediaColumns.RELATIVE_PATH} = ? OR ${MediaStore.MediaColumns.RELATIVE_PATH} = ?)"
+            resolver.delete(
+                MediaStore.Downloads.EXTERNAL_CONTENT_URI,
+                selection,
+                arrayOf(fileName, relPath, relPath.trimEnd('/'))
+            )
+        }
+
+        val values = ContentValues().apply {
+            put(MediaStore.MediaColumns.DISPLAY_NAME, fileName)
+            put(MediaStore.MediaColumns.MIME_TYPE, mimeType)
+            put(MediaStore.MediaColumns.RELATIVE_PATH, relPath)
+            put(MediaStore.MediaColumns.IS_PENDING, 1)
+        }
+
+        val uri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("Could not save $fileName to Downloads")
+
+        try {
+            resolver.openOutputStream(uri, "w")?.use { output ->
+                writeBytes(output)
+                output.flush()
+            } ?: error("Could not write $fileName to Downloads")
+
+            val done = ContentValues().apply {
+                put(MediaStore.MediaColumns.IS_PENDING, 0)
+            }
+            resolver.update(uri, done, null, null)
+        } catch (t: Throwable) {
+            runCatching { resolver.delete(uri, null, null) }
+            throw t
+        }
+
+        return queryDisplayName(uri) ?: fileName
     }
 
     private suspend fun updateThemes(transform: (List<ThemePackage>) -> List<ThemePackage>) {

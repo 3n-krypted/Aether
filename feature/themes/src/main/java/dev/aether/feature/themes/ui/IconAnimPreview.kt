@@ -24,6 +24,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
@@ -109,8 +110,26 @@ fun IconAnimPreviewBox(
     }
 
     val elapsedAnim = remember { Animatable(totalMs.toFloat()) }
+    var lastContinuousKey by remember {
+        mutableStateOf(Triple(preset.durationMs, preset.delayMs, preset.intensity))
+    }
 
-    LaunchedEffect(preset, replayToken, localReplay, totalMs) {
+    // Instant replay on preset swap, discrete controls, or explicit replay tap.
+    LaunchedEffect(preset.id, preset.direction, preset.easing, preset.baseRecoil, replayToken, localReplay) {
+        lastContinuousKey = Triple(preset.durationMs, preset.delayMs, preset.intensity)
+        elapsedAnim.snapTo(0f)
+        elapsedAnim.animateTo(
+            targetValue = totalMs.toFloat(),
+            animationSpec = tween(durationMillis = totalMs, easing = LinearEasing)
+        )
+    }
+
+    // Debounce continuous slider tweaks so icons never strobe at frame 0 (e.g. alpha=0).
+    LaunchedEffect(preset.durationMs, preset.delayMs, preset.intensity) {
+        val currentKey = Triple(preset.durationMs, preset.delayMs, preset.intensity)
+        if (currentKey == lastContinuousKey) return@LaunchedEffect
+        lastContinuousKey = currentKey
+        kotlinx.coroutines.delay(120L)
         elapsedAnim.snapTo(0f)
         elapsedAnim.animateTo(
             targetValue = totalMs.toFloat(),

@@ -48,6 +48,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.GridItemSpan
+import androidx.compose.foundation.lazy.grid.LazyGridState
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
 import androidx.compose.foundation.lazy.grid.rememberLazyGridState
@@ -76,6 +77,7 @@ import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
 import androidx.compose.material.icons.rounded.WarningAmber
+import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
@@ -189,13 +191,20 @@ private enum class SpecialAssetTarget {
     ICON_FOLDER
 }
 
+private data class GlyphColorPreset(val label: String, val hex: String) {
+    val color: Color by lazy { Color(android.graphics.Color.parseColor(hex)) }
+}
+
 private val GLYPH_COLOR_PRESETS = listOf(
-    "White" to "#FFFFFFFF",
-    "Warm Ivory" to "#FFE1E0DC",
-    "Ash" to "#FFB8B7B2",
-    "Slate" to "#FF636368",
-    "Black" to "#FF000000"
+    GlyphColorPreset("White", "#FFFFFFFF"),
+    GlyphColorPreset("Warm Ivory", "#FFE1E0DC"),
+    GlyphColorPreset("Ash", "#FFB8B7B2"),
+    GlyphColorPreset("Slate", "#FF636368"),
+    GlyphColorPreset("Black", "#FF000000")
 )
+
+private fun sanitizeStageKey(raw: String): String =
+    raw.replace(Regex("[^A-Za-z0-9._-]"), "_").ifBlank { "icon" }
 
 private class AppleG2SquircleShape(
     private val radiusRatio: Float,
@@ -243,13 +252,19 @@ fun MtzStudioScreen(
     val context = LocalContext.current
     val scope = rememberCoroutineScope()
     val haptics = rememberAetherHaptics()
-    val allThemes by repository.themes.collectAsStateWithLifecycle(initialValue = emptyList())
-    val engineConfig by repository.config.collectAsStateWithLifecycle(initialValue = ThemeEngineConfig())
+    val allThemes by repository.themes.collectAsStateWithLifecycle(initialValue = repository.lastThemes)
+    val engineConfig by repository.config.collectAsStateWithLifecycle(initialValue = repository.lastConfig)
 
     var workspace by remember(sourceTheme?.id) { mutableStateOf<MtzStudioWorkspace?>(null) }
+    val updateWorkspace: ((MtzStudioWorkspace) -> MtzStudioWorkspace) -> Unit = { transform ->
+        workspace?.let { cur ->
+            workspace = transform(cur)
+        }
+    }
     var loadError by remember(sourceTheme?.id) { mutableStateOf<String?>(null) }
     var hasChanges by remember(sourceTheme?.id) { mutableStateOf(sourceTheme == null) }
     var activeTab by remember(sourceTheme?.id) { mutableStateOf(MtzStudioTab.ICONS) }
+    val iconsGridState = rememberLazyGridState()
     // An untouched new pack has nothing to lose, so remember how it started
     var blankWorkspace by remember(sourceTheme?.id) { mutableStateOf<MtzStudioWorkspace?>(null) }
     var showDiscard by remember(sourceTheme?.id) { mutableStateOf(false) }
@@ -274,17 +289,29 @@ fun MtzStudioScreen(
     var iconQuery by remember { mutableStateOf("") }
     var iconAnimFilter by remember { mutableStateOf(IconAnimFilter.ALL) }
     val animPresetsFile = remember(context) { IconAnimPresetStore.presetsFile(context) }
-    var animPresets by remember(animPresetsFile) { mutableStateOf(IconAnimPresetStore.loadAllPresets(animPresetsFile)) }
+    var animPresets by remember(animPresetsFile) { mutableStateOf(BuiltInIconAnimPresets.ALL) }
     val animEditorStateFile = remember(context) { IconAnimPresetStore.editorStateFile(context) }
     var animEditorState by remember(animEditorStateFile) {
-        mutableStateOf(IconAnimPresetStore.loadEditorState(animEditorStateFile))
+        mutableStateOf(IconAnimEditorState())
     }
     var animEditorDirty by remember(animEditorStateFile) { mutableStateOf(false) }
+    LaunchedEffect(animPresetsFile, animEditorStateFile) {
+        val (loadedPresets, loadedState) = withContext(Dispatchers.IO) {
+            IconAnimPresetStore.loadAllPresets(animPresetsFile) to
+                IconAnimPresetStore.loadEditorState(animEditorStateFile)
+        }
+        animPresets = loadedPresets
+        if (!animEditorDirty && animEditorState.lastPreset == null && loadedState.lastPreset != null) {
+            animEditorState = loadedState
+        }
+    }
     val commitAnimEditorState: (IconAnimPreset?) -> Unit = { preset ->
         val next = IconAnimEditorState(lastPreset = preset)
         animEditorState = next
         animEditorDirty = false
-        IconAnimPresetStore.saveEditorState(animEditorStateFile, next)
+        scope.launch(Dispatchers.IO + kotlinx.coroutines.NonCancellable) {
+            IconAnimPresetStore.saveEditorState(animEditorStateFile, next)
+        }
     }
     LaunchedEffect(animEditorState, animEditorDirty) {
         if (!animEditorDirty) return@LaunchedEffect
@@ -346,8 +373,9 @@ fun MtzStudioScreen(
 
     DisposableEffect(workDir) {
         onDispose {
+            MtzStudioEngine.releaseZip()
             MtzIconThumbCache.clear()
-            runCatching { workDir.deleteRecursively() }
+            repository.scheduleDeleteDir(workDir)
         }
     }
 
@@ -358,7 +386,8 @@ fun MtzStudioScreen(
                 val stamp = System.currentTimeMillis()
                 when (target) {
                     is PendingImageTarget.ReplaceOrAddIcon -> {
-                        val outFile = File(ws.workDir, "staged_icon_${target.packageKey}_$stamp.png")
+                        val safeKey = sanitizeStageKey(target.packageKey)
+                        val outFile = File(ws.workDir, "staged_icon_${safeKey}_$stamp.png")
                         val res = MtzStudioEngine.prepareIconPng(
                             context = context,
                             sourceUri = uri,
@@ -556,7 +585,8 @@ fun MtzStudioScreen(
                     }
 
                     is PendingImageTarget.AnimBaseLayer -> {
-                        val outFile = File(ws.workDir, "staged_anim_base_${target.packageKey}_$stamp.png")
+                        val safeKey = sanitizeStageKey(target.packageKey)
+                        val outFile = File(ws.workDir, "staged_anim_base_${safeKey}_$stamp.png")
                         val res = MtzStudioEngine.prepareIconPng(
                             context = context,
                             sourceUri = uri,
@@ -591,7 +621,8 @@ fun MtzStudioScreen(
                     }
 
                     is PendingImageTarget.AnimGlyphLayer -> {
-                        val outFile = File(ws.workDir, "staged_anim_glyph_${target.packageKey}_$stamp.png")
+                        val safeKey = sanitizeStageKey(target.packageKey)
+                        val outFile = File(ws.workDir, "staged_anim_glyph_${safeKey}_$stamp.png")
                         val res = MtzStudioEngine.prepareIconPng(
                             context = context,
                             sourceUri = uri,
@@ -705,7 +736,6 @@ fun MtzStudioScreen(
             )
             runCatching { tempTarget.delete() }
             saveRes.onSuccess { savedPkg ->
-                ThemePreviewBitmapCache.invalidateAll()
                 hasChanges = false
                 haptics.confirm()
                 if (applyAfterSave && isShizukuConnected) {
@@ -885,11 +915,17 @@ fun MtzStudioScreen(
                     }
 
                     ws == null -> {
-                        BasicText(
-                            text = "Inspecting .mtz structure…",
-                            style = AetherTypography.Caption,
-                            modifier = Modifier.align(Alignment.Center)
-                        )
+                        Column(
+                            modifier = Modifier.align(Alignment.Center),
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(12.dp)
+                        ) {
+                            CircularProgressIndicator(modifier = Modifier.size(28.dp), strokeWidth = 3.dp)
+                            BasicText(
+                                text = if (sourceTheme == null) "Preparing workspace…" else "Inspecting .mtz structure…",
+                                style = AetherTypography.Caption
+                            )
+                        }
                     }
 
                     else -> {
@@ -903,6 +939,7 @@ fun MtzStudioScreen(
                             when (tab) {
                                 MtzStudioTab.ICONS -> MtzIconsTab(
                                     workspace = ws,
+                                    gridState = iconsGridState,
                                     query = iconQuery,
                                     onQueryChange = { iconQuery = it },
                                     animFilter = iconAnimFilter,
@@ -916,7 +953,9 @@ fun MtzStudioScreen(
                                     onReplacePattern = { selectedSpecialAsset = SpecialAssetTarget.ICON_PATTERN },
                                     onReplaceFolder = { selectedSpecialAsset = SpecialAssetTarget.ICON_FOLDER },
                                     onTransformChange = { nextCfg ->
-                                        workspace = ws.copy(transformConfig = nextCfg.copy(isModified = true))
+                                        updateWorkspace { cur ->
+                                            cur.copy(transformConfig = nextCfg.copy(isModified = true))
+                                        }
                                         hasChanges = true
                                     }
                                 )
@@ -926,11 +965,13 @@ fun MtzStudioScreen(
                                     canMixFromLibrary = allThemes.any { it.id != ws.sourceTheme?.id },
                                     canAttachWidgets = availableWidgets.isNotEmpty() && onExportWidgetsForAttach != null,
                                     onToggleModule = { modKey, included ->
-                                        workspace = ws.copy(
-                                            modules = ws.modules.map {
-                                                if (it.key == modKey) it.copy(included = included) else it
-                                            }
-                                        )
+                                        updateWorkspace { cur ->
+                                            cur.copy(
+                                                modules = cur.modules.map {
+                                                    if (it.key == modKey) it.copy(included = included) else it
+                                                }
+                                            )
+                                        }
                                         hasChanges = true
                                     },
                                     onOpenMixPicker = { showMixThemePicker = true },
@@ -944,43 +985,49 @@ fun MtzStudioScreen(
                                     workspace = ws,
                                     imageVersionTick = imageVersionTick,
                                     onMetadataChange = { nextMeta ->
-                                        workspace = ws.copy(metadata = nextMeta)
+                                        updateWorkspace { cur -> cur.copy(metadata = nextMeta) }
                                         hasChanges = true
                                     },
                                     onReplacePreview = { launchImagePick(PendingImageTarget.PreviewLauncher) },
                                     onClearPreview = {
-                                        workspace = ws.copy(
-                                            previewFilePath = null,
-                                            previewModified = true,
-                                            previewCleared = true
-                                        )
+                                        updateWorkspace { cur ->
+                                            cur.copy(
+                                                previewFilePath = null,
+                                                previewModified = true,
+                                                previewCleared = true
+                                            )
+                                        }
                                         hasChanges = true
                                         onBanner("Launcher preview removed", AetherBannerTone.INFO)
                                     },
                                     onReplaceHomeWp = { launchImagePick(PendingImageTarget.HomeWallpaper) },
                                     onReplaceLockWp = { launchImagePick(PendingImageTarget.LockWallpaper) },
                                     onMatchLockToHome = {
-                                        val homePath = ws.homeWallpaperFilePath
+                                        val homePath = workspace?.homeWallpaperFilePath
                                         if (!homePath.isNullOrBlank()) {
-                                            workspace = ws.copy(
-                                                lockWallpaperFilePath = homePath,
-                                                lockWallpaperModified = true,
-                                                lockWallpaperCleared = false
-                                            )
+                                            updateWorkspace { cur ->
+                                                cur.copy(
+                                                    lockWallpaperFilePath = homePath,
+                                                    lockWallpaperModified = true,
+                                                    lockWallpaperCleared = false
+                                                )
+                                            }
                                             hasChanges = true
                                             imageVersionTick++
                                             onBanner("Lock wallpaper matched to Home", AetherBannerTone.INFO)
                                         }
                                     },
                                     onClearWallpapers = {
-                                        workspace = ws.copy(
-                                            homeWallpaperFilePath = null,
-                                            homeWallpaperModified = true,
-                                            homeWallpaperCleared = true,
-                                            lockWallpaperFilePath = null,
-                                            lockWallpaperModified = true,
-                                            lockWallpaperCleared = true
-                                        )
+                                        updateWorkspace { cur ->
+                                            cur.copy(
+                                                homeWallpaperFilePath = null,
+                                                homeWallpaperModified = true,
+                                                homeWallpaperCleared = true,
+                                                lockWallpaperFilePath = null,
+                                                lockWallpaperModified = true,
+                                                lockWallpaperCleared = true
+                                            )
+                                        }
                                         hasChanges = true
                                         onBanner("Bundled wallpapers removed", AetherBannerTone.INFO)
                                     }
@@ -1075,41 +1122,57 @@ fun MtzStudioScreen(
                 applySquircle = applySquircleOnPick,
                 onApplySquircleChange = { applySquircleOnPick = it },
                 onToggleUpdateVariants = { enabled ->
-                    workspace = ws.copy(
-                        icons = ws.icons.map {
-                            if (it.entryPath == displayIcon.entryPath) it.copy(updateRelatedActivities = enabled) else it
-                        }
-                    )
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map {
+                                if (it.entryPath == displayIcon.entryPath) it.copy(updateRelatedActivities = enabled) else it
+                            }
+                        )
+                    }
                     hasChanges = true
                 },
                 onToggleRemoveAnimated = { enabled ->
-                    workspace = ws.copy(
-                        icons = ws.icons.map {
-                            if (it.entryPath == displayIcon.entryPath) it.copy(removeAnimatedConflict = enabled) else it
-                        }
-                    )
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map {
+                                if (it.entryPath == displayIcon.entryPath) it.copy(removeAnimatedConflict = enabled) else it
+                            }
+                        )
+                    }
                     hasChanges = true
                 },
                 onUpdateAnimation = { nextEdit ->
-                    workspace = ws.copy(
-                        icons = ws.icons.map {
-                            if (it.entryPath == displayIcon.entryPath) it.copy(animation = nextEdit) else it
-                        },
-                        animModified = true
-                    )
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map {
+                                if (it.entryPath == displayIcon.entryPath) it.copy(animation = nextEdit) else it
+                            },
+                            animModified = true
+                        )
+                    }
                     hasChanges = true
                 },
                 onSaveCustomPreset = { custom ->
-                    animPresets = IconAnimPresetStore.saveCustomPreset(animPresetsFile, custom)
-                    haptics.confirm()
-                    onBanner("Saved preset \"${custom.name}\"", AetherBannerTone.SUCCESS)
+                    scope.launch {
+                        val updated = withContext(Dispatchers.IO) {
+                            IconAnimPresetStore.saveCustomPreset(animPresetsFile, custom)
+                        }
+                        animPresets = updated
+                        haptics.confirm()
+                        onBanner("Saved preset \"${custom.name}\"", AetherBannerTone.SUCCESS)
+                    }
                 },
                 onDeleteCustomPreset = { custom ->
-                    animPresets = IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
-                    if (animEditorState.lastPreset?.id == custom.id) {
-                        commitAnimEditorState(BuiltInIconAnimPresets.DEFAULT)
+                    scope.launch {
+                        val updated = withContext(Dispatchers.IO) {
+                            IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
+                        }
+                        animPresets = updated
+                        if (animEditorState.lastPreset?.id == custom.id) {
+                            commitAnimEditorState(BuiltInIconAnimPresets.DEFAULT)
+                        }
+                        onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
                     }
-                    onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
                 },
                 onPickBaseLayer = {
                     val path = displayIcon.entryPath
@@ -1172,11 +1235,13 @@ fun MtzStudioScreen(
                     }
                 },
                 onDeleteIcon = {
-                    workspace = ws.copy(
-                        icons = ws.icons.map {
-                            if (it.entryPath == displayIcon.entryPath) it.copy(deleted = true) else it
-                        }
-                    )
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map {
+                                if (it.entryPath == displayIcon.entryPath) it.copy(deleted = true) else it
+                            }
+                        )
+                    }
                     hasChanges = true
                     selectedIconKey = null
                     onBanner("Marked ${displayIcon.packageKey}.png for removal", AetherBannerTone.INFO)
@@ -1196,18 +1261,40 @@ fun MtzStudioScreen(
             val staticCount = iconSummary.first - animatedCount
             val sampleIcon = iconSummary.third
             val sampleLayered = sampleIcon?.animation?.layered == true
-            var sampleThumb by remember(showBulkAnimSheet, sampleIcon?.entryPath, imageVersionTick) {
+            var sampleThumb by remember(sampleIcon?.entryPath, sampleIcon?.overrideFilePath) {
                 mutableStateOf<Bitmap?>(sampleIcon?.let { MtzStudioEngine.peekIconThumb(ws.sourceIconsZipFile, it) })
             }
-            var sampleBaseBmp by remember(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.animation?.baseFilePath, imageVersionTick) {
-                mutableStateOf<Bitmap?>(null)
+            var sampleBaseBmp by remember(sampleIcon?.entryPath, sampleIcon?.animation?.baseFilePath) {
+                mutableStateOf<Bitmap?>(
+                    sampleIcon?.takeIf { sampleLayered }?.let {
+                        MtzStudioEngine.peekAnimLayerThumb(
+                            sourceIconsZipFile = ws.sourceIconsZipFile,
+                            packageKey = it.packageKey,
+                            layerFileName = "1.png",
+                            overridePath = it.animation?.baseFilePath,
+                            sourceDir = it.animation?.sourcePackageDir
+                        )
+                    }
+                )
             }
-            var sampleGlyphBmp by remember(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.animation?.glyphFilePath, imageVersionTick) {
-                mutableStateOf<Bitmap?>(null)
+            var sampleGlyphBmp by remember(sampleIcon?.entryPath, sampleIcon?.animation?.glyphFilePath) {
+                mutableStateOf<Bitmap?>(
+                    sampleIcon?.takeIf { sampleLayered }?.let {
+                        MtzStudioEngine.peekAnimLayerThumb(
+                            sourceIconsZipFile = ws.sourceIconsZipFile,
+                            packageKey = it.packageKey,
+                            layerFileName = "2.png",
+                            overridePath = it.animation?.glyphFilePath,
+                            sourceDir = it.animation?.sourcePackageDir
+                        )
+                    }
+                )
             }
-            LaunchedEffect(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.animation?.baseFilePath, sampleIcon?.animation?.glyphFilePath, sampleLayered, imageVersionTick) {
+            LaunchedEffect(showBulkAnimSheet, sampleIcon?.entryPath, sampleIcon?.overrideFilePath, sampleIcon?.animation?.baseFilePath, sampleIcon?.animation?.glyphFilePath, sampleLayered) {
                 if (showBulkAnimSheet && sampleIcon != null) {
-                    sampleThumb = MtzStudioEngine.loadIconThumb(ws.sourceIconsZipFile, sampleIcon, 256)
+                    if (sampleThumb == null) {
+                        sampleThumb = MtzStudioEngine.loadIconThumb(ws.sourceIconsZipFile, sampleIcon, 256)
+                    }
                     if (sampleLayered) {
                         sampleBaseBmp = MtzStudioEngine.loadAnimLayerThumb(
                             sourceIconsZipFile = ws.sourceIconsZipFile,
@@ -1248,73 +1335,89 @@ fun MtzStudioScreen(
                     commitAnimEditorState(preset)
                 },
                 onSaveCustomPreset = { custom ->
-                    animPresets = IconAnimPresetStore.saveCustomPreset(animPresetsFile, custom)
-                    haptics.confirm()
-                    onBanner("Saved preset \"${custom.name}\"", AetherBannerTone.SUCCESS)
+                    scope.launch {
+                        val updated = withContext(Dispatchers.IO) {
+                            IconAnimPresetStore.saveCustomPreset(animPresetsFile, custom)
+                        }
+                        animPresets = updated
+                        haptics.confirm()
+                        onBanner("Saved preset \"${custom.name}\"", AetherBannerTone.SUCCESS)
+                    }
                 },
                 onDeleteCustomPreset = { custom ->
-                    animPresets = IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
-                    if (animEditorState.lastPreset?.id == custom.id) {
-                        commitAnimEditorState(BuiltInIconAnimPresets.DEFAULT)
+                    scope.launch {
+                        val updated = withContext(Dispatchers.IO) {
+                            IconAnimPresetStore.deleteCustomPreset(animPresetsFile, custom.id)
+                        }
+                        animPresets = updated
+                        if (animEditorState.lastPreset?.id == custom.id) {
+                            commitAnimEditorState(BuiltInIconAnimPresets.DEFAULT)
+                        }
+                        onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
                     }
-                    onBanner("Deleted preset \"${custom.name}\"", AetherBannerTone.INFO)
                 },
                 onApplyToStatic = { preset ->
                     var count = 0
-                    workspace = ws.copy(
-                        icons = ws.icons.map { icon ->
-                            if (icon.deleted || icon.animation?.isActive == true) icon else {
-                                count++
-                                icon.copy(
-                                    animation = IconAnimEdit(
-                                        state = IconAnimState.GENERATED,
-                                        preset = preset,
-                                        layered = false,
-                                        canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map { icon ->
+                                if (icon.deleted || icon.animation?.isActive == true) icon else {
+                                    count++
+                                    icon.copy(
+                                        animation = IconAnimEdit(
+                                            state = IconAnimState.GENERATED,
+                                            preset = preset,
+                                            layered = false,
+                                            canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                                        )
                                     )
-                                )
-                            }
-                        },
-                        animModified = true
-                    )
+                                }
+                            },
+                            animModified = true
+                        )
+                    }
                     hasChanges = true
                     haptics.confirm()
                     onBanner("Applied \"${preset.name}\" to $count static icon(s)", AetherBannerTone.SUCCESS)
                 },
                 onApplyToAll = { preset ->
                     var count = 0
-                    workspace = ws.copy(
-                        icons = ws.icons.map { icon ->
-                            if (icon.deleted) icon else {
-                                count++
-                                val prev = icon.animation
-                                icon.copy(
-                                    animation = IconAnimEdit(
-                                        state = IconAnimState.GENERATED,
-                                        preset = preset,
-                                        layered = prev?.layered == true,
-                                        baseFilePath = prev?.baseFilePath,
-                                        glyphFilePath = prev?.glyphFilePath,
-                                        sourcePackageDir = prev?.sourcePackageDir,
-                                        canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map { icon ->
+                                if (icon.deleted) icon else {
+                                    count++
+                                    val prev = icon.animation
+                                    icon.copy(
+                                        animation = IconAnimEdit(
+                                            state = IconAnimState.GENERATED,
+                                            preset = preset,
+                                            layered = prev?.layered == true,
+                                            baseFilePath = prev?.baseFilePath,
+                                            glyphFilePath = prev?.glyphFilePath,
+                                            sourcePackageDir = prev?.sourcePackageDir,
+                                            canvasSize = BuiltInIconAnimPresets.DEFAULT_CANVAS_SIZE
+                                        )
                                     )
-                                )
-                            }
-                        },
-                        animModified = true
-                    )
+                                }
+                            },
+                            animModified = true
+                        )
+                    }
                     hasChanges = true
                     haptics.confirm()
                     onBanner("Applied \"${preset.name}\" to $count icon(s)", AetherBannerTone.SUCCESS)
                 },
                 onRemoveAll = {
-                    workspace = ws.copy(
-                        icons = ws.icons.map { icon ->
-                            val cur = icon.animation
-                            if (cur == null || !cur.isActive) icon else icon.copy(animation = cur.copy(state = IconAnimState.REMOVED))
-                        },
-                        animModified = true
-                    )
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map { icon ->
+                                val curAnim = icon.animation
+                                if (curAnim == null || !curAnim.isActive) icon else icon.copy(animation = curAnim.copy(state = IconAnimState.REMOVED))
+                            },
+                            animModified = true
+                        )
+                    }
                     hasChanges = true
                     onBanner("Removed all icon animations", AetherBannerTone.INFO)
                 },
@@ -1330,17 +1433,19 @@ fun MtzStudioScreen(
                 onSaveXml = { nextXml ->
                     val target = xmlTargetIcon ?: return@MamlRawXmlEditorSheet
                     val prev = target.animation ?: IconAnimEdit()
-                    workspace = ws.copy(
-                        icons = ws.icons.map { icon ->
-                            if (icon.entryPath != target.entryPath) icon else icon.copy(
-                                animation = prev.copy(
-                                    state = IconAnimState.RAW_XML,
-                                    customManifestXml = nextXml
+                    updateWorkspace { cur ->
+                        cur.copy(
+                            icons = cur.icons.map { icon ->
+                                if (icon.entryPath != target.entryPath) icon else icon.copy(
+                                    animation = prev.copy(
+                                        state = IconAnimState.RAW_XML,
+                                        customManifestXml = nextXml
+                                    )
                                 )
-                            )
-                        },
-                        animModified = true
-                    )
+                            },
+                            animModified = true
+                        )
+                    }
                     hasChanges = true
                     haptics.confirm()
                     onBanner("Updated manifest.xml for ${target.packageKey}", AetherBannerTone.SUCCESS)
@@ -1531,39 +1636,122 @@ fun MtzStudioScreen(
         )
 
         AetherModalSheet(
-            visible = showMixThemePicker && mixTargetTheme == null,
-            title = "Import Module From…",
-            onDismiss = { showMixThemePicker = false }
+            visible = showMixThemePicker || mixTargetTheme != null,
+            title = mixTargetTheme?.title ?: "Import Module From…",
+            onDismiss = {
+                mixTargetTheme = null
+                mixTargetModules = emptyList()
+                showMixThemePicker = false
+            }
         ) {
             val otherThemes = remember(allThemes, ws?.sourceTheme?.id) {
                 allThemes.filter { it.id != ws?.sourceTheme?.id }
             }
-            if (otherThemes.isEmpty()) {
-                BasicText(
-                    text = "Import at least one other .mtz into Aether to mix modules.",
-                    style = AetherTypography.Caption,
-                    modifier = Modifier.padding(vertical = 12.dp)
-                )
-            } else {
-                AetherSection {
-                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        itemsIndexed(items = otherThemes, key = { _, item -> item.id }) { idx, candidate ->
-                            AetherActionRow(
-                                label = candidate.title,
-                                labelColor = AetherColors.LabelPrimary,
-                                trailingText = "${candidate.modules.size} mod",
-                                showChevron = true,
-                                onClick = {
-                                    mixTargetTheme = candidate
-                                    isLoadingMixModules = true
-                                    scope.launch {
-                                        mixTargetModules = MtzStudioEngine.inspectExternalModules(candidate)
-                                        isLoadingMixModules = false
+            AnimatedContent(
+                targetState = mixTargetTheme,
+                transitionSpec = {
+                    fadeIn(AetherMotion.tabFadeIn()) togetherWith fadeOut(AetherMotion.tabFadeOut())
+                },
+                label = "mixThemeSheetContent"
+            ) { targetTheme ->
+                if (targetTheme == null) {
+                    if (otherThemes.isEmpty()) {
+                        BasicText(
+                            text = "Import at least one other .mtz into Aether to mix modules.",
+                            style = AetherTypography.Caption,
+                            modifier = Modifier.padding(vertical = 12.dp)
+                        )
+                    } else {
+                        AetherSection {
+                            LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                                itemsIndexed(
+                                    items = otherThemes,
+                                    key = { _, item -> item.id },
+                                    contentType = { _, _ -> "mix_theme_row" }
+                                ) { idx, candidate ->
+                                    AetherActionRow(
+                                        label = candidate.title,
+                                        labelColor = AetherColors.LabelPrimary,
+                                        trailingText = "${candidate.modules.size} mod",
+                                        showChevron = true,
+                                        onClick = {
+                                            mixTargetTheme = candidate
+                                            isLoadingMixModules = true
+                                            scope.launch {
+                                                mixTargetModules = MtzStudioEngine.inspectExternalModules(candidate)
+                                                isLoadingMixModules = false
+                                            }
+                                        }
+                                    )
+                                    if (idx < otherThemes.lastIndex) {
+                                        AetherDivider(startIndent = true)
                                     }
                                 }
-                            )
-                            if (idx < otherThemes.lastIndex) {
-                                AetherDivider(startIndent = true)
+                            }
+                        }
+                    }
+                } else {
+                    Column(
+                        modifier = Modifier.fillMaxWidth(),
+                        verticalArrangement = Arrangement.spacedBy(10.dp)
+                    ) {
+                        AetherButton(
+                            label = "Back to themes",
+                            style = AetherButtonStyle.OUTLINED,
+                            compact = true,
+                            onClick = {
+                                mixTargetTheme = null
+                                mixTargetModules = emptyList()
+                            }
+                        )
+                        when {
+                            isLoadingMixModules -> {
+                                BasicText(
+                                    text = "Reading modules…",
+                                    style = AetherTypography.Caption,
+                                    modifier = Modifier.padding(vertical = 18.dp)
+                                )
+                            }
+                            mixTargetModules.isEmpty() -> {
+                                BasicText(
+                                    text = "No importable modules found in this .mtz.",
+                                    style = AetherTypography.Caption,
+                                    modifier = Modifier.padding(vertical = 18.dp)
+                                )
+                            }
+                            else -> {
+                                AetherSection(title = "Tap a module to mix in (byte-for-byte)") {
+                                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                                        itemsIndexed(
+                                            items = mixTargetModules,
+                                            key = { _, item -> item.key },
+                                            contentType = { _, _ -> "mix_module_row" }
+                                        ) { idx, extMod ->
+                                            AetherActionRow(
+                                                label = extMod.displayName,
+                                                labelColor = AetherColors.Accent,
+                                                trailingText = MtzStudioEngine.formatBytes(extMod.sizeBytes),
+                                                onClick = {
+                                                    updateWorkspace { cur ->
+                                                        cur.copy(modules = cur.modules.filterNot { it.key == extMod.key } + extMod)
+                                                    }
+                                                    hasChanges = true
+                                                    mixTargetTheme = null
+                                                    mixTargetModules = emptyList()
+                                                    showMixThemePicker = false
+                                                    haptics.confirm()
+                                                    onBanner(
+                                                        "Mixed ${extMod.displayName} from '${extMod.externalSourceTitle}'",
+                                                        AetherBannerTone.SUCCESS
+                                                    )
+                                                }
+                                            )
+                                            if (idx < mixTargetModules.lastIndex) {
+                                                AetherDivider(startIndent = true)
+                                            }
+                                        }
+                                    }
+                                }
                             }
                         }
                     }
@@ -1593,7 +1781,11 @@ fun MtzStudioScreen(
                 Spacer(modifier = Modifier.height(12.dp))
                 AetherSection {
                     LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
-                        itemsIndexed(items = availableWidgets, key = { _, item -> item.id }) { idx, opt ->
+                        itemsIndexed(
+                            items = availableWidgets,
+                            key = { _, item -> item.id },
+                            contentType = { _, _ -> "attach_widget_row" }
+                        ) { idx, opt ->
                             val isSelected = opt.id in selectedAttachWidgetIds
                             Row(
                                 modifier = Modifier
@@ -1665,9 +1857,10 @@ fun MtzStudioScreen(
                                     onBanner("No widgets attached", AetherBannerTone.INFO)
                                     return@onSuccess
                                 }
-                                val mergedArchives = curWs.attachedWidgetArchives + exported
+                                val latestWs = workspace ?: return@onSuccess
+                                val mergedArchives = latestWs.attachedWidgetArchives + exported
                                 val addedBytes = exported.sumOf { (_, p) -> File(p).length().coerceAtLeast(0L) }
-                                val existingMod = curWs.modules.firstOrNull { it.key.equals("aether_widgets", ignoreCase = true) }
+                                val existingMod = latestWs.modules.firstOrNull { it.key.equals("aether_widgets", ignoreCase = true) }
                                 val totalBytes = (existingMod?.sizeBytes ?: 0L) + addedBytes
                                 val existingCountHint = existingMod?.subtitleOverride
                                     ?.let { Regex("^(\\d+)\\s+widget").find(it)?.groupValues?.get(1)?.toIntOrNull() }
@@ -1689,10 +1882,10 @@ fun MtzStudioScreen(
                                     badgeLabel = "AETHER",
                                     subtitleOverride = "$wLabel · $sizeLabel · Aether only"
                                 )
-                                val updatedModules = curWs.modules.filterNot {
+                                val updatedModules = latestWs.modules.filterNot {
                                     it.key.equals("aether_widgets", ignoreCase = true)
                                 } + updatedMod
-                                workspace = curWs.copy(
+                                workspace = latestWs.copy(
                                     modules = updatedModules,
                                     attachedWidgetArchives = mergedArchives
                                 )
@@ -1708,62 +1901,6 @@ fun MtzStudioScreen(
                         }
                     }
                 )
-            }
-        }
-
-        AetherModalSheet(
-            visible = mixTargetTheme != null,
-            title = mixTargetTheme?.title ?: "Pick Module",
-            onDismiss = {
-                mixTargetTheme = null
-                mixTargetModules = emptyList()
-            }
-        ) {
-            when {
-                isLoadingMixModules -> {
-                    BasicText(
-                        text = "Reading modules…",
-                        style = AetherTypography.Caption,
-                        modifier = Modifier.padding(vertical = 18.dp)
-                    )
-                }
-                mixTargetModules.isEmpty() -> {
-                    BasicText(
-                        text = "No importable modules found in this .mtz.",
-                        style = AetherTypography.Caption,
-                        modifier = Modifier.padding(vertical = 18.dp)
-                    )
-                }
-                else -> {
-                    AetherSection(title = "Tap a module to mix in (byte-for-byte)") {
-                        LazyColumn(modifier = Modifier.heightIn(max = 340.dp)) {
-                            itemsIndexed(items = mixTargetModules, key = { _, item -> item.key }) { idx, extMod ->
-                                AetherActionRow(
-                                    label = extMod.displayName,
-                                    labelColor = AetherColors.Accent,
-                                    trailingText = MtzStudioEngine.formatBytes(extMod.sizeBytes),
-                                    onClick = {
-                                        val curWs = workspace ?: return@AetherActionRow
-                                        val updatedMods = curWs.modules.filterNot { it.key == extMod.key } + extMod
-                                        workspace = curWs.copy(modules = updatedMods)
-                                        hasChanges = true
-                                        mixTargetTheme = null
-                                        mixTargetModules = emptyList()
-                                        showMixThemePicker = false
-                                        haptics.confirm()
-                                        onBanner(
-                                            "Mixed ${extMod.displayName} from '${extMod.externalSourceTitle}'",
-                                            AetherBannerTone.SUCCESS
-                                        )
-                                    }
-                                )
-                                if (idx < mixTargetModules.lastIndex) {
-                                    AetherDivider(startIndent = true)
-                                }
-                            }
-                        }
-                    }
-                }
             }
         }
 
@@ -1859,6 +1996,7 @@ fun MtzStudioScreen(
 @Composable
 private fun MtzIconsTab(
     workspace: MtzStudioWorkspace,
+    gridState: LazyGridState,
     query: String,
     onQueryChange: (String) -> Unit,
     animFilter: IconAnimFilter,
@@ -1873,7 +2011,6 @@ private fun MtzIconsTab(
     onReplaceFolder: () -> Unit,
     onTransformChange: (dev.aether.feature.themes.studio.MtzTransformConfig) -> Unit
 ) {
-    val gridState = rememberLazyGridState()
     val nonDeletedIcons = remember(workspace.icons) { workspace.icons.filterNot { it.deleted } }
     val animatedCount = remember(nonDeletedIcons) { nonDeletedIcons.count { it.animation?.isActive == true } }
     val staticCount = nonDeletedIcons.size - animatedCount
@@ -1891,17 +2028,27 @@ private fun MtzIconsTab(
         }
     }
 
-    var patternThumb by remember(workspace.iconPatternFilePath, imageVersionTick) {
+    var patternThumb by remember(workspace.iconPatternFilePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.iconPatternFilePath, 144))
     }
-    var folderThumb by remember(workspace.folderBgFilePath, imageVersionTick) {
+    var folderThumb by remember(workspace.folderBgFilePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.folderBgFilePath, 144))
     }
     LaunchedEffect(workspace.iconPatternFilePath, imageVersionTick) {
-        patternThumb = MtzStudioEngine.loadDiskThumb(workspace.iconPatternFilePath, 144)
+        val path = workspace.iconPatternFilePath
+        if (path.isNullOrBlank()) {
+            patternThumb = null
+        } else {
+            MtzStudioEngine.loadDiskThumb(path, 144)?.let { patternThumb = it }
+        }
     }
     LaunchedEffect(workspace.folderBgFilePath, imageVersionTick) {
-        folderThumb = MtzStudioEngine.loadDiskThumb(workspace.folderBgFilePath, 144)
+        val path = workspace.folderBgFilePath
+        if (path.isNullOrBlank()) {
+            folderThumb = null
+        } else {
+            MtzStudioEngine.loadDiskThumb(path, 144)?.let { folderThumb = it }
+        }
     }
 
     var customHexDraft by remember(workspace.transformConfig.glyphColorHex) {
@@ -1925,7 +2072,7 @@ private fun MtzIconsTab(
                 Row(
                     modifier = Modifier
                         .weight(1f)
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(AetherColors.SurfaceSecondary)
                         .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
@@ -1962,7 +2109,7 @@ private fun MtzIconsTab(
                     if (query.isNotEmpty()) {
                         Box(
                             modifier = Modifier
-                                .size(40.dp)
+                                .size(48.dp)
                                 .semantics(mergeDescendants = true) {
                                     role = Role.Button
                                     contentDescription = "Clear search"
@@ -1981,7 +2128,7 @@ private fun MtzIconsTab(
 
                 Row(
                     modifier = Modifier
-                        .heightIn(min = 44.dp)
+                        .heightIn(min = 48.dp)
                         .clip(RoundedCornerShape(18.dp))
                         .background(AetherColors.Accent)
                         .semantics(mergeDescendants = true) { role = Role.Button }
@@ -2233,12 +2380,10 @@ private fun MtzIconsTab(
                                             horizontalArrangement = Arrangement.SpaceBetween,
                                             verticalAlignment = Alignment.CenterVertically
                                         ) {
-                                            GLYPH_COLOR_PRESETS.forEach { (presetLabel, hex) ->
-                                                val parsed = runCatching {
-                                                    Color(android.graphics.Color.parseColor(hex))
-                                                }.getOrDefault(AetherColors.LabelPrimary)
+                                            GLYPH_COLOR_PRESETS.forEach { preset ->
+                                                val parsed = preset.color
                                                 val swatchLum = 0.299f * parsed.red + 0.587f * parsed.green + 0.114f * parsed.blue
-                                                val selected = tCfg.glyphColorHex.equals(hex, ignoreCase = true)
+                                                val selected = tCfg.glyphColorHex.equals(preset.hex, ignoreCase = true)
                                                 val ringColor = when {
                                                     selected -> AetherColors.Accent
                                                     swatchLum < 0.15f -> AetherColors.DarkSwatchRim
@@ -2246,15 +2391,15 @@ private fun MtzIconsTab(
                                                 }
                                                 Box(
                                                     modifier = Modifier
-                                                        .size(44.dp)
+                                                        .size(48.dp)
                                                         .semantics(mergeDescendants = true) {
                                                             role = Role.RadioButton
                                                             this.selected = selected
-                                                            contentDescription = presetLabel
+                                                            contentDescription = preset.label
                                                         }
                                                         .tactileClick {
-                                                            customHexDraft = hex
-                                                            onTransformChange(tCfg.copy(glyphColorHex = hex))
+                                                            customHexDraft = preset.hex
+                                                            onTransformChange(tCfg.copy(glyphColorHex = preset.hex))
                                                         },
                                                     contentAlignment = Alignment.Center
                                                 ) {
@@ -2312,7 +2457,7 @@ private fun MtzIconsTab(
                                             )
                                             Box(
                                                 modifier = Modifier
-                                                    .size(44.dp)
+                                                    .size(48.dp)
                                                     .semantics(mergeDescendants = true) {
                                                         role = Role.Button
                                                         contentDescription = "Apply hex color"
@@ -2381,11 +2526,14 @@ private fun MtzIconsTab(
                 }
             }
         } else {
-            items(items = visibleIcons, key = { it.entryPath }) { icon ->
+            items(
+                items = visibleIcons,
+                key = { it.entryPath },
+                contentType = { "icon_tile" }
+            ) { icon ->
                 MtzIconGridTile(
                     sourceIconsZip = workspace.sourceIconsZipFile,
                     icon = icon,
-                    imageVersionTick = imageVersionTick,
                     onClick = { onIconClick(icon) }
                 )
             }
@@ -2487,14 +2635,15 @@ private fun SpecialAssetTile(
 private fun MtzIconGridTile(
     sourceIconsZip: File?,
     icon: MtzIconEntry,
-    imageVersionTick: Int,
     onClick: () -> Unit
 ) {
-    var thumb by remember(icon.entryPath, icon.overrideFilePath, imageVersionTick) {
+    var thumb by remember(sourceIconsZip, icon.entryPath, icon.overrideFilePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekIconThumb(sourceIconsZip, icon))
     }
-    LaunchedEffect(icon.entryPath, icon.overrideFilePath, imageVersionTick) {
-        thumb = MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 144)
+    LaunchedEffect(sourceIconsZip, icon.entryPath, icon.overrideFilePath) {
+        if (thumb == null) {
+            MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 144)?.let { thumb = it }
+        }
     }
 
     val isEdited = icon.overrideFilePath != null || icon.isNew
@@ -2633,9 +2782,35 @@ private fun MtzIconEditorSheet(
     onDeleteIcon: () -> Unit,
     onDismiss: () -> Unit
 ) {
-    var previewBmp by remember(icon.entryPath, icon.overrideFilePath) { mutableStateOf<Bitmap?>(null) }
-    var animBaseBmp by remember(icon.entryPath, icon.animation?.baseFilePath) { mutableStateOf<Bitmap?>(null) }
-    var animGlyphBmp by remember(icon.entryPath, icon.animation?.glyphFilePath) { mutableStateOf<Bitmap?>(null) }
+    var previewBmp by remember(icon.entryPath, icon.overrideFilePath) {
+        mutableStateOf<Bitmap?>(MtzStudioEngine.peekIconThumb(sourceIconsZip, icon))
+    }
+    var animBaseBmp by remember(icon.entryPath, icon.animation?.baseFilePath) {
+        mutableStateOf<Bitmap?>(
+            icon.animation?.takeIf { it.layered }?.let { anim ->
+                MtzStudioEngine.peekAnimLayerThumb(
+                    sourceIconsZipFile = sourceIconsZip,
+                    packageKey = icon.packageKey,
+                    layerFileName = "1.png",
+                    overridePath = anim.baseFilePath,
+                    sourceDir = anim.sourcePackageDir
+                )
+            }
+        )
+    }
+    var animGlyphBmp by remember(icon.entryPath, icon.animation?.glyphFilePath) {
+        mutableStateOf<Bitmap?>(
+            icon.animation?.takeIf { it.layered }?.let { anim ->
+                MtzStudioEngine.peekAnimLayerThumb(
+                    sourceIconsZipFile = sourceIconsZip,
+                    packageKey = icon.packageKey,
+                    layerFileName = "2.png",
+                    overridePath = anim.glyphFilePath,
+                    sourceDir = anim.sourcePackageDir
+                )
+            }
+        )
+    }
     var replayTick by remember(icon.entryPath) { mutableIntStateOf(0) }
     var showAnimTweaks by remember(icon.entryPath) { mutableStateOf(false) }
     var savingPreset by remember(icon.entryPath) { mutableStateOf(false) }
@@ -2644,10 +2819,10 @@ private fun MtzIconEditorSheet(
     val anim = icon.animation ?: IconAnimEdit()
     val activePreset = anim.preset
 
-    LaunchedEffect(icon.entryPath, icon.overrideFilePath) {
-        previewBmp = MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 256)
+    LaunchedEffect(sourceIconsZip, icon.entryPath, icon.overrideFilePath) {
+        MtzStudioEngine.loadIconThumb(sourceIconsZip, icon, 256)?.let { previewBmp = it }
     }
-    LaunchedEffect(icon.entryPath, icon.animation?.baseFilePath, icon.animation?.glyphFilePath, icon.animation?.layered) {
+    LaunchedEffect(sourceIconsZip, icon.entryPath, icon.animation?.baseFilePath, icon.animation?.glyphFilePath, icon.animation?.layered) {
         if (icon.animation?.layered == true) {
             animBaseBmp = MtzStudioEngine.loadAnimLayerThumb(
                 sourceIconsZipFile = sourceIconsZip,
@@ -2858,13 +3033,19 @@ private fun MtzIconEditorSheet(
                                 preset = activePreset,
                                 showRecoilToggle = anim.layered,
                                 onPresetChange = { tweaked ->
+                                    val discreteChange = tweaked.id != activePreset.id ||
+                                        tweaked.direction != activePreset.direction ||
+                                        tweaked.easing != activePreset.easing ||
+                                        tweaked.baseRecoil != activePreset.baseRecoil
                                     onUpdateAnimation(
                                         anim.copy(
                                             state = IconAnimState.GENERATED,
                                             preset = tweaked
                                         )
                                     )
-                                    replayTick++
+                                    if (discreteChange) {
+                                        replayTick++
+                                    }
                                 }
                             )
 
@@ -3069,11 +3250,15 @@ private fun MtzSpecialAssetSheet(
     val isTransparentPreview = folderBgMode == FolderBgMode.TRANSPARENT
     val isNativePreview = folderBgMode == FolderBgMode.NATIVE
     val allowReplaceActions = folderBgMode == null || folderBgMode == FolderBgMode.ORIGINAL
-    var previewBmp by remember(filePath, imageVersionTick) {
+    var previewBmp by remember(filePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(filePath, 256))
     }
     LaunchedEffect(filePath, imageVersionTick) {
-        previewBmp = MtzStudioEngine.loadDiskThumb(filePath, 256)
+        if (filePath.isNullOrBlank()) {
+            previewBmp = null
+        } else {
+            MtzStudioEngine.loadDiskThumb(filePath, 256)?.let { previewBmp = it }
+        }
     }
     val hasFile = remember(filePath, imageVersionTick) {
         !filePath.isNullOrBlank() && File(filePath).isFile
@@ -3386,24 +3571,39 @@ private fun MtzInfoTab(
     onClearWallpapers: () -> Unit
 ) {
     val meta = workspace.metadata
-    var previewBmp by remember(workspace.previewFilePath, imageVersionTick) {
+    var previewBmp by remember(workspace.previewFilePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.previewFilePath, 320))
     }
-    var homeWpBmp by remember(workspace.homeWallpaperFilePath, imageVersionTick) {
+    var homeWpBmp by remember(workspace.homeWallpaperFilePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.homeWallpaperFilePath, 320))
     }
-    var lockWpBmp by remember(workspace.lockWallpaperFilePath, imageVersionTick) {
+    var lockWpBmp by remember(workspace.lockWallpaperFilePath) {
         mutableStateOf<Bitmap?>(MtzStudioEngine.peekDiskThumb(workspace.lockWallpaperFilePath, 320))
     }
 
     LaunchedEffect(workspace.previewFilePath, imageVersionTick) {
-        previewBmp = MtzStudioEngine.loadDiskThumb(workspace.previewFilePath, 320)
+        val path = workspace.previewFilePath
+        if (path.isNullOrBlank()) {
+            previewBmp = null
+        } else {
+            MtzStudioEngine.loadDiskThumb(path, 320)?.let { previewBmp = it }
+        }
     }
     LaunchedEffect(workspace.homeWallpaperFilePath, imageVersionTick) {
-        homeWpBmp = MtzStudioEngine.loadDiskThumb(workspace.homeWallpaperFilePath, 320)
+        val path = workspace.homeWallpaperFilePath
+        if (path.isNullOrBlank()) {
+            homeWpBmp = null
+        } else {
+            MtzStudioEngine.loadDiskThumb(path, 320)?.let { homeWpBmp = it }
+        }
     }
     LaunchedEffect(workspace.lockWallpaperFilePath, imageVersionTick) {
-        lockWpBmp = MtzStudioEngine.loadDiskThumb(workspace.lockWallpaperFilePath, 320)
+        val path = workspace.lockWallpaperFilePath
+        if (path.isNullOrBlank()) {
+            lockWpBmp = null
+        } else {
+            MtzStudioEngine.loadDiskThumb(path, 320)?.let { lockWpBmp = it }
+        }
     }
 
     Column(

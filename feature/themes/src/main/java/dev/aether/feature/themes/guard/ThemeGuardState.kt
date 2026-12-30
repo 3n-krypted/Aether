@@ -56,6 +56,8 @@ object ThemeGuardState {
     private const val KEY_LAST_TIMEOUT_AT = "last_timeout_at"
     private const val KEY_LAST_TIMEOUT_REASON = "last_timeout_reason"
 
+    private val stateLock = Any()
+
     @Volatile
     private var serviceConnectedFlag: Boolean = false
 
@@ -165,17 +167,19 @@ object ThemeGuardState {
 
     internal fun setServiceConnected(context: Context, connected: Boolean) {
         val appContext = context.applicationContext
-        serviceConnectedFlag = connected
-        if (connected) {
-            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-                .edit()
-                .putBoolean(KEY_BOOT_START_BLOCKED, false)
-                .remove(KEY_LAST_START_RESTRICTED_REASON)
-                .putBoolean(KEY_TIMED_OUT, false)
-                .remove(KEY_LAST_TIMEOUT_REASON)
-                .apply()
+        synchronized(stateLock) {
+            serviceConnectedFlag = connected
+            if (connected) {
+                appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                    .edit()
+                    .putBoolean(KEY_BOOT_START_BLOCKED, false)
+                    .remove(KEY_LAST_START_RESTRICTED_REASON)
+                    .putBoolean(KEY_TIMED_OUT, false)
+                    .remove(KEY_LAST_TIMEOUT_REASON)
+                    .apply()
+            }
+            refresh(appContext)
         }
-        refresh(appContext)
         if (connected) {
             onGuardEvent?.invoke("[guard] Theme Guard active (silent foreground service) — intercepting CHECK_TIME_UP")
         } else {
@@ -190,15 +194,18 @@ object ThemeGuardState {
     ) {
         val appContext = context.applicationContext
         val now = System.currentTimeMillis()
-        val next = applyStartRestrictedTransition(_state.value, now, reason)
-        serviceConnectedFlag = false
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_BOOT_START_BLOCKED, next.isBootStartBlocked)
-            .putLong(KEY_LAST_START_RESTRICTED_AT, next.lastStartRestrictedAtMs)
-            .putString(KEY_LAST_START_RESTRICTED_REASON, next.lastStartRestrictedReason)
-            .apply()
-        refresh(appContext)
+        val next = synchronized(stateLock) {
+            val updated = applyStartRestrictedTransition(_state.value, now, reason)
+            serviceConnectedFlag = false
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_BOOT_START_BLOCKED, updated.isBootStartBlocked)
+                .putLong(KEY_LAST_START_RESTRICTED_AT, updated.lastStartRestrictedAtMs)
+                .putString(KEY_LAST_START_RESTRICTED_REASON, updated.lastStartRestrictedReason)
+                .apply()
+            refresh(appContext)
+            updated
+        }
         val tag = if (fromBoot) "Boot start blocked" else "Start restricted"
         onGuardEvent?.invoke("[guard] $tag: ${next.lastStartRestrictedReason}")
     }
@@ -215,39 +222,47 @@ object ThemeGuardState {
         } else {
             "FGS timeout (startId=$startId)"
         }
-        val next = applyTimeoutTransition(_state.value, now, reason)
-        serviceConnectedFlag = false
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putBoolean(KEY_TIMED_OUT, next.isTimedOut)
-            .putLong(KEY_LAST_TIMEOUT_AT, next.lastTimeoutAtMs)
-            .putString(KEY_LAST_TIMEOUT_REASON, next.lastTimeoutReason)
-            .apply()
-        refresh(appContext)
+        val next = synchronized(stateLock) {
+            val updated = applyTimeoutTransition(_state.value, now, reason)
+            serviceConnectedFlag = false
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putBoolean(KEY_TIMED_OUT, updated.isTimedOut)
+                .putLong(KEY_LAST_TIMEOUT_AT, updated.lastTimeoutAtMs)
+                .putString(KEY_LAST_TIMEOUT_REASON, updated.lastTimeoutReason)
+                .apply()
+            refresh(appContext)
+            updated
+        }
         onGuardEvent?.invoke("[guard] Timed out — stopped cleanly (${next.lastTimeoutReason})")
     }
 
     internal fun recordBlocked(context: Context, action: String) {
         val appContext = context.applicationContext
-        val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-        val nextCount = prefs.getInt(KEY_BLOCKED_COUNT, 0) + 1
-        val now = System.currentTimeMillis()
-        prefs.edit()
-            .putInt(KEY_BLOCKED_COUNT, nextCount)
-            .putLong(KEY_LAST_BLOCKED_AT, now)
-            .apply()
-        refresh(appContext)
+        val nextCount = synchronized(stateLock) {
+            val prefs = appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+            val count = prefs.getInt(KEY_BLOCKED_COUNT, 0) + 1
+            val now = System.currentTimeMillis()
+            prefs.edit()
+                .putInt(KEY_BLOCKED_COUNT, count)
+                .putLong(KEY_LAST_BLOCKED_AT, now)
+                .apply()
+            refresh(appContext)
+            count
+        }
         onGuardEvent?.invoke("[guard] Blocked $action (#$nextCount)")
     }
 
     fun resetStats(context: Context) {
         val appContext = context.applicationContext
-        appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
-            .edit()
-            .putInt(KEY_BLOCKED_COUNT, 0)
-            .putLong(KEY_LAST_BLOCKED_AT, 0L)
-            .apply()
-        refresh(appContext)
+        synchronized(stateLock) {
+            appContext.getSharedPreferences(PREFS_NAME, Context.MODE_PRIVATE)
+                .edit()
+                .putInt(KEY_BLOCKED_COUNT, 0)
+                .putLong(KEY_LAST_BLOCKED_AT, 0L)
+                .apply()
+            refresh(appContext)
+        }
     }
 
     suspend fun setEnabled(
@@ -333,16 +348,7 @@ object ThemeGuardState {
         if (shizuku.state.value !is ShizukuState.Connected) return@withContext false
 
         val expected = ComponentName(appContext, ThemeGuardService::class.java)
-        val fullComponent = expected.flattenToString()
-        val shortComponent = expected.flattenToShortString()
-
-        fun isAetherEntry(entry: String): Boolean {
-            return entry.equals(fullComponent, ignoreCase = true) ||
-                entry.equals(shortComponent, ignoreCase = true) ||
-                ComponentName.unflattenFromString(entry) == expected ||
-                (entry.contains(appContext.packageName) &&
-                    entry.contains(ThemeGuardService::class.java.simpleName))
-        }
+        val isAether = { entry: String -> isLegacyAetherAccessibilityEntry(appContext, entry, expected) }
 
         val readRes = shizuku.exec("settings", "get", "secure", "enabled_accessibility_services")
         val rawCurrent = if (readRes.isSuccess) {
@@ -360,9 +366,9 @@ object ThemeGuardState {
             .map { it.trim() }
             .filter { it.isNotEmpty() && !it.equals("null", ignoreCase = true) }
 
-        if (existingEntries.none { isAetherEntry(it) }) return@withContext false
+        if (existingEntries.none(isAether)) return@withContext false
 
-        val otherEntries = existingEntries.filterNot { isAetherEntry(it) }
+        val otherEntries = existingEntries.filterNot(isAether)
         val writeRes = if (otherEntries.isEmpty()) {
             shizuku.exec("settings", "delete", "secure", "enabled_accessibility_services")
         } else {
@@ -386,21 +392,28 @@ object ThemeGuardState {
     private fun hasLegacyAccessibilityEntry(context: Context): Boolean {
         val appContext = context.applicationContext
         val expected = ComponentName(appContext, ThemeGuardService::class.java)
-        val expectedFull = expected.flattenToString()
-        val expectedShort = expected.flattenToShortString()
         return runCatching {
             val enabled = Settings.Secure.getString(
                 appContext.contentResolver,
                 Settings.Secure.ENABLED_ACCESSIBILITY_SERVICES
             ).orEmpty()
             enabled.split(':').any { entry ->
-                entry.equals(expectedFull, ignoreCase = true) ||
-                    entry.equals(expectedShort, ignoreCase = true) ||
-                    ComponentName.unflattenFromString(entry) == expected ||
-                    (entry.contains(appContext.packageName) &&
-                        entry.contains(ThemeGuardService::class.java.simpleName))
+                isLegacyAetherAccessibilityEntry(appContext, entry.trim(), expected)
             }
         }.getOrDefault(false)
+    }
+
+    private fun isLegacyAetherAccessibilityEntry(
+        appContext: Context,
+        entry: String,
+        expected: ComponentName
+    ): Boolean {
+        if (entry.isEmpty()) return false
+        return entry.equals(expected.flattenToString(), ignoreCase = true) ||
+            entry.equals(expected.flattenToShortString(), ignoreCase = true) ||
+            ComponentName.unflattenFromString(entry) == expected ||
+            (entry.contains(appContext.packageName) &&
+                entry.contains(ThemeGuardService::class.java.simpleName))
     }
 
     fun openNotificationChannelSettings(context: Context) {

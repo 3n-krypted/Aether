@@ -4,17 +4,16 @@ import android.graphics.Bitmap
 import android.graphics.BitmapFactory
 import org.xmlpull.v1.XmlPullParser
 import org.xmlpull.v1.XmlPullParserFactory
-import java.io.BufferedInputStream
 import java.io.ByteArrayOutputStream
 import java.io.File
-import java.io.FileInputStream
+import java.io.FileNotFoundException
 import java.io.FileOutputStream
 import java.io.StringReader
 import java.util.Locale
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
+import java.util.zip.ZipException
 import java.util.zip.ZipFile
-import java.util.zip.ZipInputStream
 import kotlin.math.max
 import kotlin.math.roundToInt
 
@@ -37,7 +36,7 @@ object MtzInspector {
     private val BUNDLED_IMAGE_EXTENSIONS = setOf("png", "jpg", "jpeg", "webp")
     private val JUNK_ENTRY_NAMES = setOf(".ds_store", "__macosx", "thumbs.db", "desktop.ini")
 
-    private val MODULE_ORDER = listOf(
+    internal val MODULE_ORDER = listOf(
         "Icons",
         "Wallpapers",
         "Wallpaper",
@@ -55,44 +54,58 @@ object MtzInspector {
         "Boot"
     )
 
+    internal fun sortModules(modules: Iterable<String>): List<String> = modules.sortedWith(
+        compareBy<String> {
+            val idx = MODULE_ORDER.indexOf(it)
+            if (idx >= 0) idx else MODULE_ORDER.size
+        }.thenBy { it }
+    )
+
     fun inspect(mtzFile: File, fallbackName: String): MtzInspectionResult {
+        if (!mtzFile.exists()) {
+            throw FileNotFoundException(mtzFile.absolutePath)
+        }
         var descriptionXml: String? = null
         val detectedModules = linkedSetOf<String>()
         var hasNativeWallpaper = false
         var hasBundledVideo = false
         var hasBundledImage = false
 
-        ZipInputStream(BufferedInputStream(FileInputStream(mtzFile))).use { zis ->
-            while (true) {
-                val entry = zis.nextEntry ?: break
-                val normalized = entry.name.trimStart('/').lowercase(Locale.US)
-                val topLevel = normalized.substringBefore('/')
+        try {
+            ZipFile(mtzFile).use { zip ->
+                val entries = zip.entries()
+                while (entries.hasMoreElements()) {
+                    val entry = entries.nextElement()
+                    val normalized = entry.name.replace('\\', '/').trimStart('/').lowercase(Locale.US)
+                    val topLevel = normalized.substringBefore('/')
 
-                when {
-                    normalized == "description.xml" -> {
-                        descriptionXml = readLimitedUtf8(zis, MAX_DESCRIPTION_BYTES)
-                    }
-                    topLevel == "wallpaper" && !entry.isDirectory -> {
-                        hasNativeWallpaper = true
-                    }
-                    topLevel == "aether_wallpapers" && !entry.isDirectory -> {
-                        val rel = normalized.substringAfter("aether_wallpapers/", "")
-                        val parts = rel.split('/').filter { it.isNotEmpty() }
-                        val isJunk = parts.any { it.startsWith("._") || it in JUNK_ENTRY_NAMES }
-                        if (!isJunk && parts.isNotEmpty()) {
-                            val ext = rel.substringAfterLast('.', "")
-                            when (ext) {
-                                in VIDEO_EXTENSIONS -> hasBundledVideo = true
-                                in BUNDLED_IMAGE_EXTENSIONS -> hasBundledImage = true
+                    when {
+                        normalized == "description.xml" && !entry.isDirectory -> {
+                            descriptionXml = readLimitedUtf8(zip, entry, MAX_DESCRIPTION_BYTES)
+                        }
+                        topLevel == "wallpaper" && !entry.isDirectory -> {
+                            hasNativeWallpaper = true
+                        }
+                        topLevel == "aether_wallpapers" && !entry.isDirectory -> {
+                            val rel = normalized.substringAfter("aether_wallpapers/", "")
+                            val parts = rel.split('/').filter { it.isNotEmpty() }
+                            val isJunk = parts.any { it.startsWith("._") || it in JUNK_ENTRY_NAMES }
+                            if (!isJunk && parts.isNotEmpty()) {
+                                val ext = rel.substringAfterLast('.', "")
+                                when (ext) {
+                                    in VIDEO_EXTENSIONS -> hasBundledVideo = true
+                                    in BUNDLED_IMAGE_EXTENSIONS -> hasBundledImage = true
+                                }
                             }
                         }
-                    }
-                    else -> {
-                        detectModuleChip(topLevel, normalized)?.let { detectedModules.add(it) }
+                        else -> {
+                            detectModuleChip(topLevel, normalized)?.let { detectedModules.add(it) }
+                        }
                     }
                 }
-                zis.closeEntry()
             }
+        } catch (_: ZipException) {
+            // Non-zip / corrupt archives fall back cleanly to metadata defaults.
         }
 
         if (hasBundledImage) {
@@ -105,19 +118,18 @@ object MtzInspector {
         }
 
         val parsed = descriptionXml?.let { parseDescriptionXml(it) }
-        val cleanFallback = fallbackName.removeSuffix(".mtz").ifBlank { "Theme" }
+        val cleanFallback = if (fallbackName.endsWith(".mtz", ignoreCase = true)) {
+            fallbackName.dropLast(4)
+        } else {
+            fallbackName
+        }.ifBlank { "Theme" }
 
         return MtzInspectionResult(
             title = parsed?.title?.takeIf { it.isNotBlank() } ?: cleanFallback,
             author = parsed?.author?.takeIf { it.isNotBlank() } ?: "Unknown",
             version = parsed?.version.orEmpty(),
             uiVersion = parsed?.uiVersion.orEmpty(),
-            modules = detectedModules.sortedWith(
-                compareBy<String> {
-                    val idx = MODULE_ORDER.indexOf(it)
-                    if (idx >= 0) idx else MODULE_ORDER.size
-                }.thenBy { it }
-            )
+            modules = sortModules(detectedModules)
         )
     }
 
@@ -183,6 +195,12 @@ object MtzInspector {
                     } finally {
                         decoded.recycle()
                     }
+                }
+                if (savedIdx > 0) {
+                    val validNames = savedPaths.mapTo(hashSetOf()) { File(it).name }
+                    outputDir.listFiles { f ->
+                        f.isFile && f.name.startsWith("preview_") && f.name.endsWith(".jpg") && f.name !in validNames
+                    }?.forEach { stale -> runCatching { stale.delete() } }
                 }
             }
             savedPaths
@@ -350,15 +368,17 @@ object MtzInspector {
         )
     }
 
-    private fun readLimitedUtf8(zis: ZipInputStream, maxBytes: Int): String {
+    private fun readLimitedUtf8(zip: ZipFile, entry: ZipEntry, maxBytes: Int): String {
         val baos = ByteArrayOutputStream()
         val buf = ByteArray(4096)
         var total = 0
-        while (total < maxBytes) {
-            val read = zis.read(buf, 0, minOf(buf.size, maxBytes - total))
-            if (read == -1) break
-            baos.write(buf, 0, read)
-            total += read
+        zip.getInputStream(entry).use { input ->
+            while (total < maxBytes) {
+                val read = input.read(buf, 0, minOf(buf.size, maxBytes - total))
+                if (read == -1) break
+                baos.write(buf, 0, read)
+                total += read
+            }
         }
         return baos.toString(Charsets.UTF_8.name())
     }

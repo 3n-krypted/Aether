@@ -105,4 +105,17 @@ class MtzStudioEngineTest {
         assertEquals("Aether Wallpapers", MtzStudioEngine.displayNameForModule("aether_wallpapers"))
         assertEquals("custom_mod", MtzStudioEngine.displayNameForModule("custom_mod"))
     }
+
+    @Test
+    fun isSafePathSegmentRejectsTraversalAndAcceptsPackageKeys() {
+        assertTrue(MtzStudioEngine.isSafePathSegment("com.miui.home"))
+        assertTrue(MtzStudioEngine.isSafePathSegment("fancy_icons"))
+        assertTrue(!MtzStudioEngine.isSafePathSegment(""))
+        assertTrue(!MtzStudioEngine.isSafePathSegment("."))
+        assertTrue(!MtzStudioEngine.isSafePathSegment(".."))
+        assertTrue(!MtzStudioEngine.isSafePathSegment("../evil"))
+        assertTrue(!MtzStudioEngine.isSafePathSegment("a/b"))
+        assertTrue(!MtzStudioEngine.isSafePathSegment("a\\b"))
+        assertTrue(!MtzStudioEngine.isSafePathSegment("pkg\u0000name"))
+    }
 }

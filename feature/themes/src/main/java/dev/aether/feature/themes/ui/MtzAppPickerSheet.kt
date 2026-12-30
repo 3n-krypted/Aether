@@ -110,8 +110,11 @@ internal fun MtzAppPickerSheet(
 
     val canUseCustomPkg = trimmedQuery.isNotBlank() &&
         !trimmedQuery.contains('/') &&
+        !trimmedQuery.contains('\\') &&
         !trimmedQuery.contains(' ') &&
         !trimmedQuery.contains("..") &&
+        !trimmedQuery.contains('\u0000') &&
+        !trimmedQuery.startsWith('.') &&
         apps.none { it.packageName == trimmedQuery }
 
     AetherModalSheet(
@@ -244,7 +247,11 @@ internal fun MtzAppPickerSheet(
                     }
                     else -> {
                         LazyColumn(modifier = Modifier.fillMaxWidth()) {
-                            itemsIndexed(items = filtered, key = { _, app -> app.packageName }) { index, app ->
+                            itemsIndexed(
+                                items = filtered,
+                                key = { _, app -> app.packageName },
+                                contentType = { _, _ -> "app_row" }
+                            ) { index, app ->
                                 val alreadyThemed = app.packageName in themedPackages
                                 val interactionSource = remember { MutableInteractionSource() }
                                 Row(

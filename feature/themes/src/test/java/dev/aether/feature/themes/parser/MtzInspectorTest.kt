@@ -132,6 +132,30 @@ class MtzInspectorTest {
         }
     }
 
+    @Test
+    fun inspectStripsCaseInsensitiveMtzAndHandlesBackslashEntries() {
+        val tempFile = createTempMtz(
+            entries = mapOf(
+                "icons\\com.example.app.png" to byteArrayOf(1),
+                "aether_wallpapers\\loop.mp4" to byteArrayOf(1),
+                "aether_wallpapers\\bg.png" to byteArrayOf(1)
+            )
+        )
+        try {
+            val result = MtzInspector.inspect(tempFile, fallbackName = "Obsidian.MTZ")
+            assertEquals("Obsidian", result.title)
+            assertEquals(listOf("Icons", "Wallpapers", "Live"), result.modules)
+        } finally {
+            tempFile.delete()
+        }
+    }
+
+    @Test
+    fun sortModulesPlacesWallpapersDirectlyAfterIcons() {
+        val sorted = MtzInspector.sortModules(listOf("Boot", "Live", "Wallpapers", "Icons", "CustomMod"))
+        assertEquals(listOf("Icons", "Wallpapers", "Live", "Boot", "CustomMod"), sorted)
+    }
+
     private fun createTempMtz(entries: Map<String, ByteArray>): File {
         val file = Files.createTempFile("aether_test_", ".mtz").toFile()
         ZipOutputStream(file.outputStream()).use { zos ->

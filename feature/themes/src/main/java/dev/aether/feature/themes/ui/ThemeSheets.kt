@@ -43,6 +43,7 @@ import androidx.compose.foundation.verticalScroll
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -90,11 +91,71 @@ internal object ThemePreviewBitmapCache {
     private val cache = object : LruCache<String, Bitmap>(24 * 1024) {
         override fun sizeOf(key: String, value: Bitmap): Int = (value.byteCount / 1024).coerceAtLeast(1)
     }
+    private val dedupedPathsCache = LruCache<List<String>, List<String>>(64)
+    private val mtzExtrasCache = LruCache<String, Pair<Boolean, Boolean>>(64)
+
+    var cacheVersion by mutableIntStateOf(0)
+        private set
 
     fun get(path: String): Bitmap? = cache.get(path)?.takeUnless { it.isRecycled }
 
     fun invalidateAll() {
         cache.evictAll()
+        dedupedPathsCache.evictAll()
+        mtzExtrasCache.evictAll()
+        cacheVersion++
+    }
+
+    fun invalidatePrefix(dirPath: String) {
+        val prefix = dirPath.trimEnd('/', '\\') + File.separator
+        val keys = cache.snapshot().keys.filter { it.startsWith(prefix) || it.startsWith(dirPath.trimEnd('/', '\\') + "/") }
+        keys.forEach { cache.remove(it) }
+        val dedupeKeys = dedupedPathsCache.snapshot().keys.filter { list ->
+            list.any { it.startsWith(prefix) || it.startsWith(dirPath.trimEnd('/', '\\') + "/") }
+        }
+        dedupeKeys.forEach { dedupedPathsCache.remove(it) }
+        if (keys.isNotEmpty() || dedupeKeys.isNotEmpty()) {
+            cacheVersion++
+        }
+    }
+
+    fun peekDedupedPaths(paths: List<String>): List<String>? = dedupedPathsCache.get(paths)
+
+    suspend fun dedupePaths(paths: List<String>): List<String> {
+        dedupedPathsCache.get(paths)?.let { return it }
+        return withContext(Dispatchers.IO) {
+            val seen = hashSetOf<String>()
+            val buf = ByteArray(8 * 1024)
+            val result = paths.filter { path ->
+                val file = File(path)
+                if (!file.isFile) return@filter false
+                val fp = runCatching {
+                    val crc = CRC32()
+                    var total = 0L
+                    file.inputStream().use { input ->
+                        while (true) {
+                            val read = input.read(buf)
+                            if (read <= 0) break
+                            crc.update(buf, 0, read)
+                            total += read
+                        }
+                    }
+                    "$total:${crc.value}"
+                }.getOrDefault(path)
+                seen.add(fp)
+            }
+            dedupedPathsCache.put(paths, result)
+            result
+        }
+    }
+
+    fun getOrInspectMtzExtras(mtzFile: File): Pair<Boolean, Boolean> {
+        if (!mtzFile.isFile) return false to false
+        val key = "${mtzFile.absolutePath}:${mtzFile.lastModified()}:${mtzFile.length()}"
+        mtzExtrasCache.get(key)?.let { return it }
+        val found = inspectMtzAetherExtras(mtzFile)
+        mtzExtrasCache.put(key, found)
+        return found
     }
 
     suspend fun load(path: String, maxDimPx: Int = 440): Bitmap? {
@@ -105,7 +166,8 @@ internal object ThemePreviewBitmapCache {
             runCatching {
                 val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
                 BitmapFactory.decodeFile(file.absolutePath, bounds)
-                val maxSide = maxOf(bounds.outWidth, bounds.outHeight).coerceAtLeast(1)
+                if (bounds.outWidth <= 0 || bounds.outHeight <= 0) return@runCatching null
+                val maxSide = maxOf(bounds.outWidth, bounds.outHeight)
                 var sample = 1
                 while (maxSide / sample > maxDimPx) {
                     sample *= 2
@@ -132,30 +194,15 @@ internal fun ThemePreviewStrip(
 ) {
     if (previewPaths.isEmpty()) return
 
-    var uniquePaths by remember(previewPaths) { mutableStateOf(previewPaths) }
-    LaunchedEffect(previewPaths) {
-        if (previewPaths.size > 1) {
-            uniquePaths = withContext(Dispatchers.IO) {
-                val seen = hashSetOf<String>()
-                val buf = ByteArray(8 * 1024)
-                previewPaths.filter { path ->
-                    val file = File(path)
-                    if (!file.isFile) return@filter false
-                    val fp = runCatching {
-                        val crc = CRC32()
-                        var total = 0L
-                        file.inputStream().use { input ->
-                            while (true) {
-                                val read = input.read(buf)
-                                if (read <= 0) break
-                                crc.update(buf, 0, read)
-                                total += read
-                            }
-                        }
-                        "$total:${crc.value}"
-                    }.getOrDefault(path)
-                    seen.add(fp)
-                }
+    val cacheVersion = ThemePreviewBitmapCache.cacheVersion
+    var uniquePaths by remember(previewPaths) {
+        mutableStateOf(ThemePreviewBitmapCache.peekDedupedPaths(previewPaths) ?: previewPaths)
+    }
+    LaunchedEffect(previewPaths, cacheVersion) {
+        if (previewPaths.size > 1 || ThemePreviewBitmapCache.peekDedupedPaths(previewPaths) == null) {
+            val deduped = ThemePreviewBitmapCache.dedupePaths(previewPaths)
+            if (deduped != uniquePaths) {
+                uniquePaths = deduped
             }
         }
     }
@@ -204,6 +251,7 @@ private fun ThemePreviewThumb(
     cornerRadius: Dp,
     modifier: Modifier = Modifier
 ) {
+    val cacheVersion = ThemePreviewBitmapCache.cacheVersion
     val cached = remember(path) { ThemePreviewBitmapCache.get(path) }
     var bitmap by remember(path) { mutableStateOf(cached) }
     val alpha by animateFloatAsState(
@@ -212,9 +260,15 @@ private fun ThemePreviewThumb(
         label = "themeThumbAlpha"
     )
 
-    LaunchedEffect(path) {
-        if (bitmap == null) {
-            bitmap = ThemePreviewBitmapCache.load(path)
+    LaunchedEffect(path, cacheVersion) {
+        val hit = ThemePreviewBitmapCache.get(path)
+        if (hit != null) {
+            bitmap = hit
+        } else {
+            // Keep any currently displayed frame visible while reloading after cache invalidation.
+            ThemePreviewBitmapCache.load(path)?.let { loaded ->
+                bitmap = loaded
+            }
         }
     }
 
@@ -270,15 +324,16 @@ fun ThemeDetailSheet(
     }
     var hasBundledLiveWallpapers by remember(displayTheme?.id, displayTheme?.filePath) {
         mutableStateOf(
-            displayTheme?.modules?.any { it.equals("Live", ignoreCase = true) } == true
+            displayTheme?.modules?.any {
+                it.equals("Live", ignoreCase = true) || it.equals("Wallpapers", ignoreCase = true)
+            } == true
         )
     }
     LaunchedEffect(displayTheme?.filePath, theme != null) {
         val path = displayTheme?.filePath ?: return@LaunchedEffect
         if (theme == null) return@LaunchedEffect
         val (widgetsFound, liveFound) = withContext(Dispatchers.IO) {
-            val file = File(path)
-            mtzContainsAetherPrefix(file, "aether_widgets/") to mtzContainsAetherPrefix(file, "aether_wallpapers/")
+            ThemePreviewBitmapCache.getOrInspectMtzExtras(File(path))
         }
         hasBundledWidgets = widgetsFound
         hasBundledLiveWallpapers = liveFound
@@ -368,26 +423,35 @@ fun ThemeDetailSheet(
     }
 }
 
-private fun mtzContainsAetherPrefix(mtzFile: File, prefix: String): Boolean {
-    if (!mtzFile.isFile) return false
-    val lowerPrefix = prefix.lowercase(Locale.US)
+private fun inspectMtzAetherExtras(mtzFile: File): Pair<Boolean, Boolean> {
+    if (!mtzFile.isFile) return false to false
+    var hasWidgets = false
+    var hasWallpapers = false
     return runCatching {
         ZipFile(mtzFile).use { zip ->
             val entries = zip.entries()
-            while (entries.hasMoreElements()) {
+            while (entries.hasMoreElements() && !(hasWidgets && hasWallpapers)) {
                 val entry = entries.nextElement()
                 if (entry.isDirectory) continue
                 val norm = entry.name.replace('\\', '/').trimStart('/').lowercase(Locale.US)
-                if (norm.startsWith(lowerPrefix)) {
-                    val rel = norm.substring(lowerPrefix.length).trimStart('/')
-                    if (rel.isNotEmpty() && !rel.startsWith("._") && rel != ".ds_store") {
-                        return@use true
+                when {
+                    !hasWidgets && norm.startsWith("aether_widgets/") -> {
+                        val rel = norm.substring("aether_widgets/".length).trimStart('/')
+                        if (rel.isNotEmpty() && !rel.startsWith("._") && rel != ".ds_store") {
+                            hasWidgets = true
+                        }
+                    }
+                    !hasWallpapers && norm.startsWith("aether_wallpapers/") -> {
+                        val rel = norm.substring("aether_wallpapers/".length).trimStart('/')
+                        if (rel.isNotEmpty() && !rel.startsWith("._") && rel != ".ds_store") {
+                            hasWallpapers = true
+                        }
                     }
                 }
             }
-            false
         }
-    }.getOrDefault(false)
+        hasWidgets to hasWallpapers
+    }.getOrDefault(false to false)
 }
 
 @Composable
@@ -542,7 +606,11 @@ fun ThemeConsoleSheet(
                                         state = consoleState,
                                         verticalArrangement = Arrangement.spacedBy(4.dp)
                                     ) {
-                                        items(items = consoleEntries, key = { it.id }) { entry ->
+                                        items(
+                                            items = consoleEntries,
+                                            key = { it.id },
+                                            contentType = { "console_line" }
+                                        ) { entry ->
                                             val color = when (entry.level) {
                                                 ConsoleLevel.SUCCESS -> AetherColors.Green
                                                 ConsoleLevel.ERROR -> AetherColors.Red
@@ -707,7 +775,11 @@ fun StoreThemesSheet(
                     )
                     AetherSection {
                         LazyColumn(modifier = Modifier.heightIn(max = 360.dp)) {
-                            itemsIndexed(items = entries, key = { _, entry -> entry.localId }) { idx, entry ->
+                            itemsIndexed(
+                                items = entries,
+                                key = { _, entry -> entry.localId },
+                                contentType = { _, _ -> "store_theme_row" }
+                            ) { idx, entry ->
                                 Row(
                                     modifier = Modifier
                                         .fillMaxWidth()
