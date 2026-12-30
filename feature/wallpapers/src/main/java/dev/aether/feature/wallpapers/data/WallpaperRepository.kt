@@ -57,14 +57,8 @@ class WallpaperRepository(
         private set
 
     val items: Flow<List<WallpaperItem>> = preferences.dataStore.data.map { prefs ->
-        val raw = prefs[KEY_ITEMS].orEmpty()
-        if (raw.isBlank()) {
-            emptyList()
-        } else {
-            runCatching { json.decodeFromString<List<WallpaperItem>>(raw) }
-                .getOrDefault(emptyList())
-                .filter { File(it.filePath).exists() }
-        }
+        decodeItems(prefs[KEY_ITEMS])
+            .filter { File(it.filePath).exists() }
     }
         .onEach { lastItems = it }
         .flowOn(Dispatchers.IO)
@@ -74,52 +68,62 @@ class WallpaperRepository(
         private set
 
     val config: Flow<WallpaperConfig> = preferences.dataStore.data.map { prefs ->
-        val raw = prefs[KEY_CONFIG].orEmpty()
-        if (raw.isBlank()) {
-            WallpaperConfig()
-        } else {
-            runCatching { json.decodeFromString<WallpaperConfig>(raw) }
-                .getOrDefault(WallpaperConfig())
-        }
+        decodeConfig(prefs[KEY_CONFIG])
     }
         .onEach { lastConfig = it }
         .flowOn(Dispatchers.IO)
 
+    @Volatile
+    var lastSystemActive: Boolean = false
+        private set
+
     suspend fun importFromUri(uri: Uri): Result<WallpaperItem> = withContext(Dispatchers.IO) {
         runCatching {
             val resolver = appContext.contentResolver
-            val mime = resolver.getType(uri).orEmpty().lowercase()
-            val displayName = queryDisplayName(uri)
+            val mime = resolver.getType(uri).orEmpty().lowercase(Locale.US)
+            val displayName = queryDisplayName(uri)?.takeIf { it.isNotBlank() }
             val ext = resolveExtension(mime, displayName)
             val type = resolveType(mime, ext)
-            val badge = ext.uppercase()
+            val badge = ext.uppercase(Locale.US)
 
             val id = UUID.randomUUID().toString()
             val destFile = File(directories.wallpapers, "$id.$ext")
             val tempFile = File(directories.wallpapers, "$id.tmp")
+            var committed = false
 
-            resolver.openInputStream(uri)?.use { input ->
-                FileOutputStream(tempFile).use { output ->
-                    input.copyTo(output, bufferSize = 32 * 1024)
+            try {
+                directories.wallpapers.mkdirs()
+                resolver.openInputStream(uri)?.use { input ->
+                    FileOutputStream(tempFile).use { output ->
+                        input.copyTo(output, bufferSize = 32 * 1024)
+                    }
+                } ?: error("Cannot open selected file")
+
+                if (!tempFile.renameTo(destFile)) {
+                    tempFile.copyTo(destFile, overwrite = true)
+                    tempFile.delete()
                 }
-            } ?: error("Cannot open selected file")
 
-            if (!tempFile.renameTo(destFile)) {
-                tempFile.copyTo(destFile, overwrite = true)
-                tempFile.delete()
+                val item = WallpaperItem(
+                    id = id,
+                    fileName = displayName ?: destFile.name,
+                    filePath = destFile.absolutePath,
+                    type = type,
+                    badge = badge,
+                    addedAtEpochMs = System.currentTimeMillis()
+                )
+
+                updateItems { listOf(item) + it }
+                committed = true
+                item
+            } finally {
+                if (tempFile.exists()) {
+                    runCatching { tempFile.delete() }
+                }
+                if (!committed && destFile.exists()) {
+                    runCatching { destFile.delete() }
+                }
             }
-
-            val item = WallpaperItem(
-                id = id,
-                fileName = displayName ?: destFile.name,
-                filePath = destFile.absolutePath,
-                type = type,
-                badge = badge,
-                addedAtEpochMs = System.currentTimeMillis()
-            )
-
-            updateItems { listOf(item) + it }
-            item
         }
     }
 
@@ -223,7 +227,7 @@ class WallpaperRepository(
                             continue
                         }
 
-                        val sha256 = digest.digest().joinToString("") { "%02x".format(it) }
+                        val sha256 = bytesToHex(digest.digest())
                         if (!existingHashes.add(sha256)) {
                             runCatching { tempFile.delete() }
                             val existingItem = existingByHash[sha256]
@@ -272,19 +276,24 @@ class WallpaperRepository(
             }
 
             if (newItems.isNotEmpty() || linksToUpgrade.isNotEmpty()) {
-                updateItems { current ->
-                    val upgraded = if (linksToUpgrade.isEmpty()) {
-                        current
-                    } else {
-                        current.map { item ->
-                            val patch = linksToUpgrade[item.id] ?: return@map item
-                            item.copy(
-                                groupName = item.groupName ?: patch.first,
-                                sourceThemeId = item.sourceThemeId ?: patch.second
-                            )
+                try {
+                    updateItems { current ->
+                        val upgraded = if (linksToUpgrade.isEmpty()) {
+                            current
+                        } else {
+                            current.map { item ->
+                                val patch = linksToUpgrade[item.id] ?: return@map item
+                                item.copy(
+                                    groupName = item.groupName ?: patch.first,
+                                    sourceThemeId = item.sourceThemeId ?: patch.second
+                                )
+                            }
                         }
+                        newItems + upgraded
                     }
-                    newItems + upgraded
+                } catch (t: Throwable) {
+                    newItems.forEach { item -> runCatching { File(item.filePath).delete() } }
+                    throw t
                 }
             }
 
@@ -327,7 +336,7 @@ class WallpaperRepository(
                     digest.update(buf, 0, read)
                 }
             }
-            digest.digest().joinToString("") { "%02x".format(it) }
+            bytesToHex(digest.digest())
         }.getOrNull()
     }
 
@@ -348,14 +357,19 @@ class WallpaperRepository(
             if (from == to) return@runCatching 0
 
             var renamedCount = 0
-            updateItems { current ->
-                val (next, count) = applyGroupRename(current, from, to)
+            // Update items and expandedGroups atomically so the renamed group never collapses for a frame.
+            preferences.dataStore.edit { prefs ->
+                val currentItems = decodeItems(prefs[KEY_ITEMS])
+                val (nextItems, count) = applyGroupRename(currentItems, from, to)
                 renamedCount = count
-                next
-            }
-            if (renamedCount > 0) {
-                updateConfig { cfg ->
-                    cfg.copy(expandedGroups = migrateExpandedGroupsOnRename(cfg.expandedGroups, from, to))
+                if (count > 0) {
+                    prefs[KEY_ITEMS] = json.encodeToString(nextItems)
+                    val currentCfg = decodeConfig(prefs[KEY_CONFIG])
+                    prefs[KEY_CONFIG] = json.encodeToString(
+                        currentCfg.copy(
+                            expandedGroups = migrateExpandedGroupsOnRename(currentCfg.expandedGroups, from, to)
+                        )
+                    )
                 }
             }
             renamedCount
@@ -415,7 +429,7 @@ class WallpaperRepository(
                             }
                         }
                         if (exceeded || entryBytes <= 0L) continue
-                        val sha = digest.digest().joinToString("") { "%02x".format(it) }
+                        val sha = bytesToHex(digest.digest())
                         if (sha !in unlinkedByHash) continue
                         val prev = matchesByHash[sha]
                         if (prev == null) {
@@ -470,17 +484,23 @@ class WallpaperRepository(
     suspend fun deleteMany(itemIds: Collection<String>) = withContext(Dispatchers.IO) {
         if (itemIds.isEmpty()) return@withContext
         val idSet = itemIds.toSet()
-        val current = items.first()
-        current.filter { it.id in idSet }.forEach { item ->
-            runCatching { File(item.filePath).delete() }
-        }
-        updateItems { list -> list.filterNot { it.id in idSet } }
-        updateConfig { cfg ->
-            cfg.copy(
-                activeWallpaperId = cfg.activeWallpaperId.takeUnless { it in idSet },
-                pendingWallpaperId = cfg.pendingWallpaperId.takeUnless { it in idSet },
-                adjustmentsByWallpaperId = cfg.adjustmentsByWallpaperId.filterKeys { it !in idSet }
+        val filesToDelete = mutableListOf<String>()
+        // Commit items and config together so live observers never see dangling activeWallpaperId.
+        preferences.dataStore.edit { prefs ->
+            val currentItems = decodeItems(prefs[KEY_ITEMS])
+            currentItems.filter { it.id in idSet }.forEach { filesToDelete.add(it.filePath) }
+            prefs[KEY_ITEMS] = json.encodeToString(currentItems.filterNot { it.id in idSet })
+            val currentCfg = decodeConfig(prefs[KEY_CONFIG])
+            prefs[KEY_CONFIG] = json.encodeToString(
+                currentCfg.copy(
+                    activeWallpaperId = currentCfg.activeWallpaperId.takeUnless { it in idSet },
+                    pendingWallpaperId = currentCfg.pendingWallpaperId.takeUnless { it in idSet },
+                    adjustmentsByWallpaperId = currentCfg.adjustmentsByWallpaperId.filterKeys { it !in idSet }
+                )
             )
+        }
+        filesToDelete.forEach { path ->
+            runCatching { File(path).delete() }
         }
         WallpaperPauseTileService.requestSync(appContext)
     }
@@ -545,14 +565,23 @@ class WallpaperRepository(
 
     fun isSystemAetherWallpaperActive(): Boolean {
         val wm = runCatching { WallpaperManager.getInstance(appContext) }.getOrNull()
-        if (wm != null) {
+        val active = if (wm != null) {
             val infoResult = runCatching { wm.wallpaperInfo }
             if (infoResult.isSuccess) {
                 val expected = ComponentName(appContext, AetherWallpaperService::class.java)
-                return infoResult.getOrNull()?.component == expected
+                infoResult.getOrNull()?.component == expected
+            } else {
+                AetherWallpaperService.isLiveEngineActive()
             }
+        } else {
+            AetherWallpaperService.isLiveEngineActive()
         }
-        return AetherWallpaperService.isLiveEngineActive()
+        lastSystemActive = active
+        return active
+    }
+
+    suspend fun checkSystemAetherWallpaperActive(): Boolean = withContext(Dispatchers.IO) {
+        isSystemAetherWallpaperActive()
     }
 
     suspend fun syncActiveStateWithSystem(): Boolean = withContext(Dispatchers.IO) {
@@ -572,21 +601,25 @@ class WallpaperRepository(
         isActive
     }
 
+    private fun decodeItems(raw: String?): List<WallpaperItem> {
+        if (raw.isNullOrBlank()) return emptyList()
+        return runCatching { json.decodeFromString<List<WallpaperItem>>(raw) }.getOrDefault(emptyList())
+    }
+
+    private fun decodeConfig(raw: String?): WallpaperConfig {
+        if (raw.isNullOrBlank()) return WallpaperConfig()
+        return runCatching { json.decodeFromString<WallpaperConfig>(raw) }.getOrDefault(WallpaperConfig())
+    }
+
     private suspend fun updateItems(transform: (List<WallpaperItem>) -> List<WallpaperItem>) {
         preferences.dataStore.edit { prefs ->
-            val current = prefs[KEY_ITEMS]?.takeIf { it.isNotBlank() }?.let {
-                runCatching { json.decodeFromString<List<WallpaperItem>>(it) }.getOrDefault(emptyList())
-            } ?: emptyList()
-            prefs[KEY_ITEMS] = json.encodeToString(transform(current))
+            prefs[KEY_ITEMS] = json.encodeToString(transform(decodeItems(prefs[KEY_ITEMS])))
         }
     }
 
     private suspend fun updateConfig(transform: (WallpaperConfig) -> WallpaperConfig) {
         preferences.dataStore.edit { prefs ->
-            val current = prefs[KEY_CONFIG]?.takeIf { it.isNotBlank() }?.let {
-                runCatching { json.decodeFromString<WallpaperConfig>(it) }.getOrDefault(WallpaperConfig())
-            } ?: WallpaperConfig()
-            prefs[KEY_CONFIG] = json.encodeToString(transform(current))
+            prefs[KEY_CONFIG] = json.encodeToString(transform(decodeConfig(prefs[KEY_CONFIG])))
         }
     }
 
@@ -600,7 +633,7 @@ class WallpaperRepository(
     }
 
     private fun resolveExtension(mime: String, displayName: String?): String {
-        val fromName = displayName?.substringAfterLast('.', "")?.lowercase().orEmpty()
+        val fromName = displayName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
         return when {
             mime.contains("mp4") || fromName == "mp4" -> "mp4"
             mime.contains("webm") || fromName == "webm" -> "webm"
@@ -633,8 +666,22 @@ class WallpaperRepository(
         internal val SUPPORTED_BUNDLED_EXTENSIONS = VIDEO_EXTENSIONS + IMAGE_EXTENSIONS
         private val JUNK_ENTRY_NAMES = setOf(".ds_store", "__macosx", "thumbs.db", "desktop.ini")
         private val AUTO_HOME_STEMS = setOf("wallpaper_live", "live_wallpaper", "home_live")
+        private val WINDOWS_DRIVE_RE = Regex("^[A-Za-z]:")
+        private val ROLE_LABEL_RE = Regex("\\(([^)]+)\\)\\.[^.]+$")
+        private val STEM_SPLIT_RE = Regex("[_\\-\\s]+")
+        private val HEX_CHARS = "0123456789abcdef".toCharArray()
         private val KEY_ITEMS = stringPreferencesKey("wallpapers_items_v1")
         private val KEY_CONFIG = stringPreferencesKey("wallpapers_config_v1")
+
+        private fun bytesToHex(bytes: ByteArray): String {
+            val out = CharArray(bytes.size * 2)
+            for (i in bytes.indices) {
+                val v = bytes[i].toInt() and 0xFF
+                out[i * 2] = HEX_CHARS[v ushr 4]
+                out[i * 2 + 1] = HEX_CHARS[v and 0x0F]
+            }
+            return String(out)
+        }
 
         internal fun normalizeBundledExt(ext: String): String =
             ext.lowercase(Locale.US).let { if (it == "jpeg") "jpg" else it }
@@ -644,7 +691,7 @@ class WallpaperRepository(
 
         internal fun normalizeArchiveEntryPath(raw: String): String? {
             if (raw.isBlank() || raw.contains('\\')) return null
-            if (raw.startsWith("/") || Regex("^[A-Za-z]:").containsMatchIn(raw)) return null
+            if (raw.startsWith("/") || WINDOWS_DRIVE_RE.containsMatchIn(raw)) return null
             val parts = mutableListOf<String>()
             for (part in raw.split('/')) {
                 if (part.isEmpty() || part == ".") continue
@@ -751,12 +798,12 @@ class WallpaperRepository(
         }
 
         internal fun formatRoleLabel(fileName: String): String? {
-            val match = Regex("\\(([^)]+)\\)\\.[^.]+$").find(fileName.trim()) ?: return null
+            val match = ROLE_LABEL_RE.find(fileName.trim()) ?: return null
             return match.groupValues.getOrNull(1)?.trim()?.takeIf { it.isNotEmpty() }
         }
 
         internal fun titleCaseStem(stem: String): String {
-            val tokens = stem.split(Regex("[_\\-\\s]+")).filter { it.isNotBlank() }
+            val tokens = stem.split(STEM_SPLIT_RE).filter { it.isNotBlank() }
             if (tokens.isEmpty()) return ""
             return tokens.joinToString(" ") { token ->
                 val isAcronym = token.length >= 2 &&

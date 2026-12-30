@@ -64,6 +64,7 @@ class AetherWallpaperService : WallpaperService() {
 
         private val engineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
         private val bitmapPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
+        private val drawMatrix = Matrix()
 
         private var exoPlayer: ExoPlayer? = null
         private var glRenderer: VideoGlSurfaceRenderer? = null
@@ -241,9 +242,11 @@ class AetherWallpaperService : WallpaperService() {
                     WallpaperVisibilityBridge.onVisibilityChanged?.invoke(null)
                 }
                 val appCtx = applicationContext
-                CoroutineScope(SupervisorJob() + Dispatchers.IO).launch {
+                val repo = repository
+                cleanupJob?.cancel()
+                cleanupJob = cleanupScope.launch {
                     delay(350L)
-                    repository.syncActiveStateWithSystem()
+                    repo.syncActiveStateWithSystem()
                     WallpaperPauseTileService.requestSync(appCtx)
                 }
             }
@@ -379,13 +382,18 @@ class AetherWallpaperService : WallpaperService() {
                             glRenderer?.updateAdjustments(nextAdjustments)
                         }
                         exoPlayer?.apply {
-                            volume = if (config.muted) 0f else 1f
-                            setVideoScalingMode(toExoScalingMode(config.scaleMode))
+                            val targetVolume = if (config.muted) 0f else 1f
+                            if (volume != targetVolume) volume = targetVolume
+                            if (scaleChanged) {
+                                setVideoScalingMode(toExoScalingMode(config.scaleMode))
+                            }
                             val shouldPlay = shouldPlayVideo(visible = isVisible, config = config)
                             if (shouldPlay && playbackState == Player.STATE_IDLE) {
                                 prepare()
                             }
-                            playWhenReady = shouldPlay
+                            if (playWhenReady != shouldPlay) {
+                                playWhenReady = shouldPlay
+                            }
                         }
                     }
                     WallpaperType.PHOTO -> {
@@ -466,6 +474,8 @@ class AetherWallpaperService : WallpaperService() {
 
         @OptIn(UnstableApi::class)
         private fun bindVideoWithGl(item: WallpaperItem, outputSurface: Surface) {
+            formatFlipJob?.cancel()
+            formatFlipJob = null
             val existingRenderer = glRenderer
             if (existingRenderer != null && glOutputSurface === outputSurface) {
                 existingRenderer.updateViewport(surfaceWidth, surfaceHeight)
@@ -482,7 +492,7 @@ class AetherWallpaperService : WallpaperService() {
             surfaceUsedByGl = true
             glOutputSurface = outputSurface
 
-            val targetFilePath = item.filePath
+            var rendererRef: VideoGlSurfaceRenderer? = null
             val renderer = VideoGlSurfaceRenderer(
                 outputSurface = outputSurface,
                 initialWidth = surfaceWidth.takeIf { it > 0 } ?: 1080,
@@ -490,17 +500,17 @@ class AetherWallpaperService : WallpaperService() {
                 initialScaleMode = currentConfig.scaleMode,
                 initialAdjustments = currentAdjustments,
                 onInputSurfaceReady = { inputSurf ->
-                    if (!surfaceReady || activeItem?.filePath != targetFilePath || glOutputSurface !== outputSurface) {
+                    if (!surfaceReady || glOutputSurface !== outputSurface || glRenderer !== rendererRef) {
                         return@VideoGlSurfaceRenderer
                     }
                     glInputSurface = inputSurf
-                    activeItem?.let { current ->
+                    activeItem?.takeIf { it.type == WallpaperType.VIDEO }?.let { current ->
                         prepareAndPlayOnSurface(current, inputSurf)
                     }
                 },
                 onInitError = { err ->
                     Log.w(TAG, "GL renderer unavailable, falling back to direct video surface: ${err.message}")
-                    if (surfaceReady && glOutputSurface === outputSurface) {
+                    if (surfaceReady && glOutputSurface === outputSurface && glRenderer === rendererRef) {
                         glInitFailedForSurface = true
                         releasePlayerAndGl()
                         activeItem?.takeIf { it.type == WallpaperType.VIDEO }?.let { current ->
@@ -509,12 +519,15 @@ class AetherWallpaperService : WallpaperService() {
                     }
                 }
             )
+            rendererRef = renderer
             glRenderer = renderer
             renderer.start()
         }
 
         @OptIn(UnstableApi::class)
         private fun bindVideoDirectFallback(item: WallpaperItem, surface: Surface) {
+            formatFlipJob?.cancel()
+            formatFlipJob = null
             surfaceUsedByGl = true
             directFallbackSurface = surface
             prepareAndPlayOnSurface(item, surface)
@@ -564,6 +577,8 @@ class AetherWallpaperService : WallpaperService() {
         }
 
         private fun loadAndDrawPhoto(path: String) {
+            formatFlipJob?.cancel()
+            formatFlipJob = null
             currentPhotoJob?.cancel()
             val reqW = surfaceWidth.takeIf { it > 0 } ?: 1080
             val reqH = surfaceHeight.takeIf { it > 0 } ?: 2400
@@ -597,6 +612,7 @@ class AetherWallpaperService : WallpaperService() {
                 val vh = canvas.height.toFloat()
                 val bw = bitmap.width.toFloat()
                 val bh = bitmap.height.toFloat()
+                if (vw <= 0f || vh <= 0f || bw <= 0f || bh <= 0f) return
 
                 val scale = when (currentConfig.scaleMode) {
                     ScaleMode.CROP -> max(vw / bw, vh / bh)
@@ -605,12 +621,11 @@ class AetherWallpaperService : WallpaperService() {
                 val dx = (vw - bw * scale) * 0.5f
                 val dy = (vh - bh * scale) * 0.5f
 
-                val matrix = Matrix().apply {
-                    postScale(scale, scale)
-                    postTranslate(dx, dy)
-                }
+                drawMatrix.reset()
+                drawMatrix.postScale(scale, scale)
+                drawMatrix.postTranslate(dx, dy)
                 bitmapPaint.colorFilter = WallpaperColorMath.toAndroidColorFilter(currentAdjustments)
-                canvas.drawBitmap(bitmap, matrix, bitmapPaint)
+                canvas.drawBitmap(bitmap, drawMatrix, bitmapPaint)
             } finally {
                 runCatching { holder.unlockCanvasAndPost(canvas) }
             }
@@ -683,6 +698,8 @@ class AetherWallpaperService : WallpaperService() {
     companion object {
         private const val TAG = "AetherWallpaper"
         private val activeLiveEngineCount = AtomicInteger(0)
+        private val cleanupScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+        @Volatile private var cleanupJob: Job? = null
 
         fun isLiveEngineActive(): Boolean = activeLiveEngineCount.get() > 0
     }

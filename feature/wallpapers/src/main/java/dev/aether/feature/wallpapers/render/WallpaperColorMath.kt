@@ -61,13 +61,15 @@ object WallpaperColorMath {
     }
 
     fun toAndroidColorFilter(adjustments: WallpaperAdjustments): ColorMatrixColorFilter? {
-        if (adjustments.isDefault) return null
-        return ColorMatrixColorFilter(buildColorMatrixValues(adjustments))
+        val clean = adjustments.coerced()
+        if (clean.isDefault) return null
+        return ColorMatrixColorFilter(buildColorMatrixValues(clean))
     }
 
     fun toComposeColorFilter(adjustments: WallpaperAdjustments): ColorFilter? {
-        if (adjustments.isDefault) return null
-        return ColorFilter.colorMatrix(ColorMatrix(buildColorMatrixValues(adjustments)))
+        val clean = adjustments.coerced()
+        if (clean.isDefault) return null
+        return ColorFilter.colorMatrix(ColorMatrix(buildColorMatrixValues(clean)))
     }
 
     private fun identity4x5(): FloatArray = floatArrayOf(

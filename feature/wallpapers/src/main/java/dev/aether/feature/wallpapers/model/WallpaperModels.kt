@@ -29,12 +29,14 @@ data class WallpaperAdjustments(
             abs(hueShift) < 0.5f
 
     fun coerced(): WallpaperAdjustments = WallpaperAdjustments(
-        brightness = brightness.coerceIn(-1f, 1f),
-        contrast = contrast.coerceIn(-1f, 1f),
-        saturation = saturation.coerceIn(-1f, 1f),
-        hueShift = hueShift.coerceIn(-180f, 180f)
+        brightness = brightness.finiteOrZero().coerceIn(-1f, 1f),
+        contrast = contrast.finiteOrZero().coerceIn(-1f, 1f),
+        saturation = saturation.finiteOrZero().coerceIn(-1f, 1f),
+        hueShift = hueShift.finiteOrZero().coerceIn(-180f, 180f)
     )
 }
+
+private fun Float.finiteOrZero(): Float = if (isFinite()) this else 0f
 
 @Serializable
 data class WallpaperItem(

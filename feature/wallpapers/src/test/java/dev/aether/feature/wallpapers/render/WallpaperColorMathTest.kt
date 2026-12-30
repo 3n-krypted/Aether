@@ -128,4 +128,30 @@ class WallpaperColorMathTest {
             1e-6f
         )
     }
+
+    @Test
+    fun nonFiniteAdjustmentsAreSanitizedToIdentityAndNullFilters() {
+        val corrupt = WallpaperAdjustments(
+            brightness = Float.NaN,
+            contrast = Float.POSITIVE_INFINITY,
+            saturation = Float.NEGATIVE_INFINITY,
+            hueShift = Float.NaN
+        )
+        val coerced = corrupt.coerced()
+        assertTrue(coerced.isDefault)
+        assertEquals(0f, coerced.brightness, 1e-6f)
+        assertEquals(0f, coerced.contrast, 1e-6f)
+        assertEquals(0f, coerced.saturation, 1e-6f)
+        assertEquals(0f, coerced.hueShift, 1e-6f)
+
+        val identity = floatArrayOf(
+            1f, 0f, 0f, 0f, 0f,
+            0f, 1f, 0f, 0f, 0f,
+            0f, 0f, 1f, 0f, 0f,
+            0f, 0f, 0f, 1f, 0f
+        )
+        assertArrayEquals(identity, WallpaperColorMath.buildColorMatrixValues(corrupt), 1e-6f)
+        assertNull(WallpaperColorMath.toAndroidColorFilter(corrupt))
+        assertNull(WallpaperColorMath.toComposeColorFilter(corrupt))
+    }
 }

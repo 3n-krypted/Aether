@@ -44,9 +44,11 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -59,6 +61,7 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
+import androidx.compose.ui.semantics.selected
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.input.ImeAction
@@ -70,6 +73,7 @@ import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
+import coil3.size.Precision
 import coil3.video.videoFrameMillis
 import dev.aether.core.designsystem.components.AetherActionRow
 import dev.aether.core.designsystem.components.AetherBannerTone
@@ -118,20 +122,21 @@ fun WallpapersScreen(
     val items by repository.items.collectAsStateWithLifecycle(initialValue = repository.lastItems)
     val config by repository.config.collectAsStateWithLifecycle(initialValue = repository.lastConfig)
     val imageLoader = remember(context) { WallpaperImageLoader.get(context) }
-    var isAetherWallpaperLive by remember { mutableStateOf(repository.isSystemAetherWallpaperActive()) }
+    var isAetherWallpaperLive by remember { mutableStateOf(repository.lastSystemActive) }
+    var resumeRefreshTick by remember { mutableIntStateOf(0) }
 
     DisposableEffect(lifecycleOwner) {
         val observer = LifecycleEventObserver { _, event ->
             if (event == Lifecycle.Event.ON_RESUME) {
-                isAetherWallpaperLive = repository.isSystemAetherWallpaperActive()
+                resumeRefreshTick++
             }
         }
         lifecycleOwner.lifecycle.addObserver(observer)
         onDispose { lifecycleOwner.lifecycle.removeObserver(observer) }
     }
 
-    LaunchedEffect(config?.activeWallpaperId) {
-        isAetherWallpaperLive = repository.isSystemAetherWallpaperActive()
+    LaunchedEffect(config?.activeWallpaperId, resumeRefreshTick) {
+        isAetherWallpaperLive = repository.checkSystemAetherWallpaperActive()
     }
 
     var selectionMode by remember { mutableStateOf(false) }
@@ -144,21 +149,37 @@ fun WallpapersScreen(
     var deleteGroupTarget by remember { mutableStateOf<Pair<String, List<WallpaperItem>>?>(null) }
 
     LaunchedEffect(config?.expandedGroups) {
+        val persisted = config?.expandedGroups ?: return@LaunchedEffect
         if (expandedGroupsOverlay.isNotEmpty()) {
-            expandedGroupsOverlay = emptyMap()
+            val pending = expandedGroupsOverlay.filter { (key, value) ->
+                persisted[key] != value
+            }
+            if (pending.size != expandedGroupsOverlay.size) {
+                expandedGroupsOverlay = pending
+            }
         }
     }
 
-    val groupedSections = remember(items) {
+    val (groupedSections, ungroupedItems) = remember(items) {
         val grouped = linkedMapOf<String, MutableList<WallpaperItem>>()
+        val ungrouped = mutableListOf<WallpaperItem>()
         for (item in items) {
-            val g = item.groupName?.trim()?.takeIf { it.isNotEmpty() } ?: continue
-            grouped.getOrPut(g) { mutableListOf() }.add(item)
+            val g = item.groupName?.trim()?.takeIf { it.isNotEmpty() }
+            if (g == null) {
+                ungrouped.add(item)
+            } else {
+                grouped.getOrPut(g) { mutableListOf() }.add(item)
+            }
         }
-        grouped.entries.map { it.key to it.value.toList() }
-    }
-    val ungroupedItems = remember(items) {
-        items.filter { it.groupName.isNullOrBlank() }
+        val sections = grouped.entries.map { (name, list) ->
+            val immutable = list.toList()
+            WallpaperGroupSection(
+                name = name,
+                items = immutable,
+                ids = immutable.mapTo(mutableSetOf()) { it.id }
+            )
+        }
+        sections to ungrouped.toList()
     }
     val defaultGroupExpanded = groupedSections.size == 1
 
@@ -183,11 +204,12 @@ fun WallpapersScreen(
         selectedIds = if (id in selectedIds) selectedIds - id else selectedIds + id
     }
 
+    val latestOnSelectionModeChange by rememberUpdatedState(onSelectionModeChange)
     LaunchedEffect(selectionMode) {
-        onSelectionModeChange(selectionMode)
+        latestOnSelectionModeChange(selectionMode)
     }
     DisposableEffect(Unit) {
-        onDispose { onSelectionModeChange(false) }
+        onDispose { latestOnSelectionModeChange(false) }
     }
 
     BackHandler(enabled = selectionMode, onBack = exitSelection)
@@ -213,9 +235,10 @@ fun WallpapersScreen(
         )
     }
 
+    val latestLaunchImport by rememberUpdatedState(launchImport)
     LaunchedEffect(importEvents) {
         importEvents?.collect {
-            launchImport()
+            latestLaunchImport()
         }
     }
 
@@ -271,11 +294,14 @@ fun WallpapersScreen(
                             bottom = bottomContentPadding
                         )
                 ) {
-                    QuietEmptyState(
-                        icon = Icons.Outlined.Wallpaper,
-                        title = "No wallpapers",
-                        subtitle = "Tap + to import photos or videos"
-                    )
+                    // Wait for the first DataStore emission so cold start never flashes empty state.
+                    if (config != null) {
+                        QuietEmptyState(
+                            icon = Icons.Outlined.Wallpaper,
+                            title = "No wallpapers",
+                            subtitle = "Tap + to import photos or videos"
+                        )
+                    }
                 }
             } else {
                 LazyVerticalGrid(
@@ -293,11 +319,13 @@ fun WallpapersScreen(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),
                     verticalArrangement = Arrangement.spacedBy(12.dp)
                 ) {
-                    for ((groupName, groupItems) in groupedSections) {
+                    for (section in groupedSections) {
+                        val groupName = section.name
+                        val groupItems = section.items
+                        val groupIds = section.ids
                         val isExpanded = expandedGroupsOverlay[groupName]
                             ?: config?.expandedGroups?.get(groupName)
                             ?: defaultGroupExpanded
-                        val groupIds = groupItems.mapTo(mutableSetOf()) { it.id }
                         val selectedInGroup = groupIds.count { it in selectedIds }
                         val allInGroupSelected = groupIds.isNotEmpty() && selectedInGroup == groupIds.size
                         val hasActiveInGroup = isAetherWallpaperLive &&
@@ -314,6 +342,7 @@ fun WallpapersScreen(
 
                         item(
                             key = "group_header::$groupName",
+                            contentType = "group_header",
                             span = { GridItemSpan(maxLineSpan) }
                         ) {
                             AetherGroupHeaderRow(
@@ -361,12 +390,13 @@ fun WallpapersScreen(
                         if (isExpanded) {
                             items(
                                 items = groupItems,
-                                key = { it.id }
+                                key = { it.id },
+                                contentType = { "wallpaper_card" }
                             ) { item ->
                                 val isSelected = item.id in selectedIds
                                 WallpaperGridCard(
                                     item = item,
-                                    adjustments = config?.adjustmentsFor(item.id) ?: WallpaperAdjustments(),
+                                    adjustments = config?.adjustmentsFor(item.id) ?: DEFAULT_ADJUSTMENTS,
                                     isActive = isAetherWallpaperLive && config?.activeWallpaperId == item.id,
                                     selectionMode = selectionMode,
                                     isSelected = isSelected,
@@ -399,6 +429,7 @@ fun WallpapersScreen(
                     if (ungroupedItems.isNotEmpty() && groupedSections.isNotEmpty()) {
                         item(
                             key = "group_spacer::ungrouped",
+                            contentType = "group_spacer",
                             span = { GridItemSpan(maxLineSpan) }
                         ) {
                             Spacer(modifier = Modifier.height(4.dp))
@@ -407,12 +438,13 @@ fun WallpapersScreen(
 
                     items(
                         items = ungroupedItems,
-                        key = { it.id }
+                        key = { it.id },
+                        contentType = { "wallpaper_card" }
                     ) { item ->
                         val isSelected = item.id in selectedIds
                         WallpaperGridCard(
                             item = item,
-                            adjustments = config?.adjustmentsFor(item.id) ?: WallpaperAdjustments(),
+                            adjustments = config?.adjustmentsFor(item.id) ?: DEFAULT_ADJUSTMENTS,
                             isActive = isAetherWallpaperLive && config?.activeWallpaperId == item.id,
                             selectionMode = selectionMode,
                             isSelected = isSelected,
@@ -456,11 +488,11 @@ fun WallpapersScreen(
         }
 
         val menuTarget = groupMenuTarget
-        var lastMenuTarget by remember { mutableStateOf<Pair<String, List<WallpaperItem>>?>(null) }
+        val lastMenuTarget = remember { LastNonNull<Pair<String, List<WallpaperItem>>>() }
         if (menuTarget != null) {
-            lastMenuTarget = menuTarget
+            lastMenuTarget.value = menuTarget
         }
-        val displayMenuTarget = menuTarget ?: lastMenuTarget
+        val displayMenuTarget = menuTarget ?: lastMenuTarget.value
         AetherModalSheet(
             visible = menuTarget != null,
             title = displayMenuTarget?.first.orEmpty(),
@@ -510,11 +542,11 @@ fun WallpapersScreen(
         }
 
         val activeRenameGroup = renameGroupTarget
-        var lastRenameGroup by remember { mutableStateOf<String?>(null) }
+        val lastRenameGroup = remember { LastNonNull<String>() }
         if (activeRenameGroup != null) {
-            lastRenameGroup = activeRenameGroup
+            lastRenameGroup.value = activeRenameGroup
         }
-        val displayRenameGroup = activeRenameGroup ?: lastRenameGroup
+        val displayRenameGroup = activeRenameGroup ?: lastRenameGroup.value
         AetherModalSheet(
             visible = activeRenameGroup != null,
             title = "Rename group",
@@ -527,8 +559,10 @@ fun WallpapersScreen(
                         renameGroupTarget = null
                         scope.launch {
                             val res = repository.renameWallpaperGroup(displayRenameGroup, trimmed)
-                            res.onSuccess {
-                                onBanner("Renamed group to '$trimmed'", AetherBannerTone.SUCCESS)
+                            res.onSuccess { renamedCount ->
+                                if (renamedCount > 0) {
+                                    onBanner("Renamed group to '$trimmed'", AetherBannerTone.SUCCESS)
+                                }
                             }.onFailure { err ->
                                 onBanner(err.message ?: "Rename failed", AetherBannerTone.ERROR)
                             }
@@ -559,11 +593,11 @@ fun WallpapersScreen(
         }
 
         val activeDeleteGroup = deleteGroupTarget
-        var lastDeleteGroup by remember { mutableStateOf<Pair<String, List<WallpaperItem>>?>(null) }
+        val lastDeleteGroup = remember { LastNonNull<Pair<String, List<WallpaperItem>>>() }
         if (activeDeleteGroup != null) {
-            lastDeleteGroup = activeDeleteGroup
+            lastDeleteGroup.value = activeDeleteGroup
         }
-        val displayDeleteGroup = activeDeleteGroup ?: lastDeleteGroup
+        val displayDeleteGroup = activeDeleteGroup ?: lastDeleteGroup.value
         val deleteGroupCount = displayDeleteGroup?.second?.size ?: 0
         val deleteGroupHasActive = isAetherWallpaperLive &&
             displayDeleteGroup?.second?.any { it.id == config?.activeWallpaperId } == true
@@ -619,6 +653,16 @@ fun WallpapersScreen(
     }
 }
 
+private val DEFAULT_ADJUSTMENTS = WallpaperAdjustments()
+
+private data class WallpaperGroupSection(
+    val name: String,
+    val items: List<WallpaperItem>,
+    val ids: Set<String>
+)
+
+private class LastNonNull<T>(var value: T? = null)
+
 @Composable
 private fun WallpaperGridCard(
     item: WallpaperItem,
@@ -640,25 +684,32 @@ private fun WallpaperGridCard(
     val roleLabel = remember(item.fileName) {
         WallpaperRepository.formatRoleLabel(item.fileName)
     }
-    val stateParts = buildList {
-        add(displayLabel)
-        if (!item.groupName.isNullOrBlank()) add("Group ${item.groupName}")
-        if (!roleLabel.isNullOrBlank() && !displayLabel.contains("($roleLabel)", ignoreCase = true)) {
-            add(roleLabel)
-        }
-        add(typeLabel)
-        if (item.badge.isNotBlank()) add(item.badge)
-        if (isActive) add("Active")
-        if (isSelected) add("Selected")
-    }.joinToString(", ")
+    val stateParts = remember(displayLabel, item.groupName, roleLabel, typeLabel, item.badge, isActive, isSelected) {
+        buildList {
+            add(displayLabel)
+            if (!item.groupName.isNullOrBlank()) add("Group ${item.groupName}")
+            if (!roleLabel.isNullOrBlank() && !displayLabel.contains("($roleLabel)", ignoreCase = true)) {
+                add(roleLabel)
+            }
+            add(typeLabel)
+            if (item.badge.isNotBlank()) add(item.badge)
+            if (isActive) add("Active")
+            if (isSelected) add("Selected")
+        }.joinToString(", ")
+    }
 
-    val request = remember(item.filePath, item.type) {
+    val request = remember(context, item.filePath, item.type) {
         ImageRequest.Builder(context)
             .data(File(item.filePath))
-            .size(480, 820)
+            .size(
+                WallpaperImageLoader.THUMB_WIDTH_PX,
+                WallpaperImageLoader.THUMB_HEIGHT_PX
+            )
+            .precision(Precision.INEXACT)
+            .memoryCacheKey(WallpaperImageLoader.thumbCacheKey(item.filePath, item.type))
             .apply {
                 if (item.type == WallpaperType.VIDEO) {
-                    videoFrameMillis(500L)
+                    videoFrameMillis(WallpaperImageLoader.VIDEO_THUMB_FRAME_MS)
                 }
             }
             .build()
@@ -680,6 +731,9 @@ private fun WallpaperGridCard(
             .semantics(mergeDescendants = true) {
                 role = Role.Button
                 contentDescription = stateParts
+                if (selectionMode) {
+                    selected = isSelected
+                }
             }
             .tactileCombinedClick(onLongClick = onLongClick, onClick = onClick)
     ) {

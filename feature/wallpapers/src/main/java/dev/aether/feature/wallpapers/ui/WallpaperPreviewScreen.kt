@@ -12,20 +12,14 @@ import android.view.TextureView
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
+import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
-import androidx.compose.animation.core.animateDpAsState
-import androidx.compose.animation.core.animateFloatAsState
+import androidx.compose.animation.EnterTransition
+import androidx.compose.animation.ExitTransition
+import androidx.compose.animation.core.tween
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
-import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
-import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
-import androidx.compose.foundation.interaction.MutableInteractionSource
-import androidx.compose.foundation.interaction.collectIsPressedAsState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.material3.ripple
-import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,10 +36,15 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
 import androidx.compose.material.icons.rounded.Tonality
 import androidx.compose.material.icons.rounded.Tune
+import androidx.compose.material3.Icon
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -60,33 +59,33 @@ import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.semantics.Role
-import androidx.compose.ui.semantics.contentDescription
-import androidx.compose.ui.semantics.role
-import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
+import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.VideoSize
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
 import coil3.compose.AsyncImage
 import coil3.request.ImageRequest
-import androidx.compose.material3.Icon
-import androidx.compose.material3.IconButton
-import androidx.compose.material3.MaterialTheme
-import androidx.compose.material3.Text
-import androidx.compose.ui.text.style.TextOverflow
+import coil3.request.crossfade
+import coil3.size.Precision
+import coil3.video.videoFrameMillis
 import dev.aether.core.designsystem.components.AetherBannerTone
 import dev.aether.core.designsystem.components.AetherButton
 import dev.aether.core.designsystem.components.AetherButtonStyle
 import dev.aether.core.designsystem.components.ConfirmDestructiveDialog
-import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.rememberAetherHaptics
+import dev.aether.core.designsystem.theme.rememberReducedMotion
 import dev.aether.feature.wallpapers.data.WallpaperRepository
 import dev.aether.feature.wallpapers.model.ScaleMode
 import dev.aether.feature.wallpapers.model.WallpaperAdjustments
@@ -97,9 +96,13 @@ import dev.aether.feature.wallpapers.render.VideoGlSurfaceRenderer
 import dev.aether.feature.wallpapers.render.WallpaperColorMath
 import dev.aether.feature.wallpapers.service.AetherWallpaperService
 import dev.aether.feature.wallpapers.service.WallpaperPauseTileService
+import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.withContext
 import java.io.File
+import java.util.concurrent.atomic.AtomicBoolean
+import kotlin.math.max
 
 @Composable
 fun WallpaperPreviewScreen(
@@ -113,12 +116,19 @@ fun WallpaperPreviewScreen(
     val lifecycleOwner = LocalLifecycleOwner.current
     val scope = rememberCoroutineScope()
     val haptics = rememberAetherHaptics()
-    var showSettings by remember { mutableStateOf(false) }
-    var showDeleteConfirm by remember { mutableStateOf(false) }
-    var showAdjustments by remember { mutableStateOf(false) }
-    var isComparingOriginal by remember { mutableStateOf(false) }
-    var suspendVideoPreview by remember { mutableStateOf(false) }
-    var isLaunchingPicker by remember { mutableStateOf(false) }
+    val reducedMotion = rememberReducedMotion()
+    val imageLoader = remember(context) { WallpaperImageLoader.get(context) }
+
+    var showSettings by remember(item.id) { mutableStateOf(false) }
+    var showDeleteConfirm by remember(item.id) { mutableStateOf(false) }
+    var showAdjustments by remember(item.id) { mutableStateOf(false) }
+    var isComparingOriginal by remember(item.id) { mutableStateOf(false) }
+    var suspendVideoPreview by remember(item.id) { mutableStateOf(false) }
+    var isLifecyclePaused by remember { mutableStateOf(false) }
+    var hasFirstVideoFrame by remember(item.id) { mutableStateOf(false) }
+    var isLaunchingPicker by remember(item.id) { mutableStateOf(false) }
+    var pendingApplyItemId by remember(item.id) { mutableStateOf<String?>(null) }
+    var isDeletingActive by remember(item.id) { mutableStateOf(false) }
 
     val storedAdjustments = remember(config.adjustmentsByWallpaperId, item.id) {
         config.adjustmentsFor(item.id)
@@ -130,7 +140,22 @@ fun WallpaperPreviewScreen(
         }
     }
 
+    LaunchedEffect(showDeleteConfirm, config.activeWallpaperId, item.id) {
+        isDeletingActive = if (showDeleteConfirm && config.activeWallpaperId == item.id) {
+            repository.checkSystemAetherWallpaperActive()
+        } else {
+            false
+        }
+    }
+
     val effectiveAdjustments = if (isComparingOriginal) WallpaperAdjustments() else draftAdjustments
+    val mediaColorFilter = remember(effectiveAdjustments) {
+        WallpaperColorMath.toComposeColorFilter(effectiveAdjustments)
+    }
+    val mediaContentScale = when (config.scaleMode) {
+        ScaleMode.CROP -> ContentScale.Crop
+        ScaleMode.FIT -> ContentScale.Fit
+    }
 
     BackHandler(enabled = showAdjustments || showDeleteConfirm || showSettings) {
         when {
@@ -149,10 +174,16 @@ fun WallpaperPreviewScreen(
             when (event) {
                 Lifecycle.Event.ON_RESUME -> {
                     suspendVideoPreview = false
+                    isLifecyclePaused = false
                     isLaunchingPicker = false
+                }
+                Lifecycle.Event.ON_PAUSE -> {
+                    isLifecyclePaused = true
                 }
                 Lifecycle.Event.ON_STOP -> {
                     suspendVideoPreview = true
+                    isLifecyclePaused = true
+                    hasFirstVideoFrame = false
                 }
                 else -> Unit
             }
@@ -166,15 +197,15 @@ fun WallpaperPreviewScreen(
     val liveWallpaperLauncher = rememberLauncherForActivityResult(
         contract = ActivityResultContracts.StartActivityForResult()
     ) { result ->
+        val appliedId = pendingApplyItemId ?: item.id
+        pendingApplyItemId = null
         isLaunchingPicker = false
         scope.launch {
-            val expectedComponent = ComponentName(context, AetherWallpaperService::class.java)
-            val currentComponent = runCatching {
-                WallpaperManager.getInstance(context).wallpaperInfo?.component
-            }.getOrNull()
-
-            if (result.resultCode == Activity.RESULT_OK || currentComponent == expectedComponent) {
-                repository.commitActiveWallpaper(item.id)
+            val isSystemActive = withContext(Dispatchers.IO) {
+                repository.isSystemAetherWallpaperActive()
+            }
+            if (result.resultCode == Activity.RESULT_OK || isSystemActive) {
+                repository.commitActiveWallpaper(appliedId)
                 onBanner("Wallpaper applied", AetherBannerTone.SUCCESS)
                 onClose()
             } else {
@@ -184,38 +215,82 @@ fun WallpaperPreviewScreen(
         }
     }
 
+    // Always use an opaque black stage so Light mode never flashes white behind transitions,
+    // cold video init, or ScaleMode.FIT letterboxing (matching AetherWallpaperService).
     Box(
         modifier = Modifier
             .fillMaxSize()
-            .background(AetherColors.Canvas)
+            .background(Color.Black)
     ) {
         when (item.type) {
             WallpaperType.VIDEO -> {
+                val posterRequest = remember(context, item.filePath, item.type) {
+                    val key = WallpaperImageLoader.thumbCacheKey(item.filePath, item.type)
+                    ImageRequest.Builder(context)
+                        .data(File(item.filePath))
+                        .size(
+                            WallpaperImageLoader.THUMB_WIDTH_PX,
+                            WallpaperImageLoader.THUMB_HEIGHT_PX
+                        )
+                        .precision(Precision.INEXACT)
+                        .memoryCacheKey(key)
+                        .videoFrameMillis(WallpaperImageLoader.VIDEO_THUMB_FRAME_MS)
+                        .crossfade(false)
+                        .build()
+                }
                 if (!suspendVideoPreview) {
-                    VideoTexturePreview(
-                        filePath = item.filePath,
-                        scaleMode = config.scaleMode,
-                        muted = config.muted,
-                        adjustments = effectiveAdjustments
+                    key(item.filePath) {
+                        VideoTexturePreview(
+                            filePath = item.filePath,
+                            scaleMode = config.scaleMode,
+                            muted = config.muted,
+                            play = !isLifecyclePaused,
+                            adjustments = effectiveAdjustments,
+                            onFirstFrameRendered = { hasFirstVideoFrame = true },
+                            onSurfaceReset = { hasFirstVideoFrame = false }
+                        )
+                    }
+                }
+                // Keep the cached grid thumbnail seamlessly on top until GL/Exo swaps frame 0,
+                // and snap it back instantly whenever preview decoding is suspended.
+                AnimatedVisibility(
+                    visible = suspendVideoPreview || !hasFirstVideoFrame,
+                    enter = EnterTransition.None,
+                    exit = if (reducedMotion) {
+                        ExitTransition.None
+                    } else {
+                        fadeOut(animationSpec = tween(durationMillis = 180))
+                    }
+                ) {
+                    AsyncImage(
+                        model = posterRequest,
+                        imageLoader = imageLoader,
+                        contentDescription = null,
+                        colorFilter = mediaColorFilter,
+                        contentScale = mediaContentScale,
+                        modifier = Modifier.fillMaxSize()
                     )
                 }
             }
             WallpaperType.PHOTO -> {
-                val imageLoader = remember(context) { WallpaperImageLoader.get(context) }
-                val photoColorFilter = remember(effectiveAdjustments) {
-                    WallpaperColorMath.toComposeColorFilter(effectiveAdjustments)
+                val photoRequest = remember(context, item.filePath, item.type) {
+                    val dm = context.resources.displayMetrics
+                    val maxDim = max(dm.widthPixels, dm.heightPixels).coerceIn(1440, 2880)
+                    val thumbKey = WallpaperImageLoader.thumbCacheKey(item.filePath, item.type)
+                    ImageRequest.Builder(context)
+                        .data(File(item.filePath))
+                        .size(maxDim, maxDim)
+                        .precision(Precision.INEXACT)
+                        .placeholderMemoryCacheKey(thumbKey)
+                        .crossfade(false)
+                        .build()
                 }
                 AsyncImage(
-                    model = ImageRequest.Builder(context)
-                        .data(File(item.filePath))
-                        .build(),
+                    model = photoRequest,
                     imageLoader = imageLoader,
                     contentDescription = null,
-                    colorFilter = photoColorFilter,
-                    contentScale = when (config.scaleMode) {
-                        ScaleMode.CROP -> ContentScale.Crop
-                        ScaleMode.FIT -> ContentScale.Fit
-                    },
+                    colorFilter = mediaColorFilter,
+                    contentScale = mediaContentScale,
                     modifier = Modifier.fillMaxSize()
                 )
             }
@@ -347,11 +422,13 @@ fun WallpaperPreviewScreen(
                         haptics.confirm()
                         scope.launch {
                             isLaunchingPicker = true
+                            pendingApplyItemId = item.id
                             repository.setAdjustments(item.id, draftAdjustments)
                             // Release preview ExoPlayer before opening the live wallpaper picker
                             // so hardware video decoders are free for AetherWallpaperService.
                             if (item.type == WallpaperType.VIDEO) {
                                 suspendVideoPreview = true
+                                hasFirstVideoFrame = false
                             }
                             repository.setPendingWallpaper(item.id)
                             if (item.type == WallpaperType.VIDEO) {
@@ -365,6 +442,7 @@ fun WallpaperPreviewScreen(
                             }
                             runCatching { liveWallpaperLauncher.launch(intent) }
                                 .onFailure {
+                                    pendingApplyItemId = null
                                     isLaunchingPicker = false
                                     repository.commitActiveWallpaper(item.id)
                                     onClose()
@@ -436,11 +514,6 @@ fun WallpaperPreviewScreen(
             onDismiss = { showSettings = false }
         )
 
-        val isDeletingActive = remember(showDeleteConfirm, config.activeWallpaperId, item.id) {
-            showDeleteConfirm &&
-                config.activeWallpaperId == item.id &&
-                repository.isSystemAetherWallpaperActive()
-        }
         ConfirmDestructiveDialog(
             visible = showDeleteConfirm,
             title = "Delete wallpaper?",
@@ -453,6 +526,11 @@ fun WallpaperPreviewScreen(
             onCancel = { showDeleteConfirm = false },
             onConfirm = {
                 showDeleteConfirm = false
+                // Stop preview decoding before deleting the underlying file so exit slide stays clean.
+                if (item.type == WallpaperType.VIDEO) {
+                    suspendVideoPreview = true
+                    hasFirstVideoFrame = false
+                }
                 scope.launch {
                     repository.delete(item.id)
                     onClose()
@@ -462,38 +540,65 @@ fun WallpaperPreviewScreen(
     }
 }
 
+@OptIn(UnstableApi::class)
 @Composable
 private fun VideoTexturePreview(
     filePath: String,
     scaleMode: ScaleMode,
     muted: Boolean,
-    adjustments: WallpaperAdjustments
+    play: Boolean,
+    adjustments: WallpaperAdjustments,
+    onFirstFrameRendered: () -> Unit,
+    onSurfaceReset: () -> Unit
 ) {
-    val context = LocalContext.current
+    val appContext = LocalContext.current.applicationContext
     var videoWidth by remember { mutableIntStateOf(0) }
     var videoHeight by remember { mutableIntStateOf(0) }
     var textureViewRef by remember { mutableStateOf<TextureView?>(null) }
     var glRendererRef by remember { mutableStateOf<VideoGlSurfaceRenderer?>(null) }
     var glOutputSurfaceRef by remember { mutableStateOf<Surface?>(null) }
     var usingDirectFallback by remember { mutableStateOf(false) }
+    val playerReleased = remember { AtomicBoolean(false) }
 
     val latestScaleMode by rememberUpdatedState(scaleMode)
     val latestAdjustments by rememberUpdatedState(adjustments)
     val latestVideoWidth by rememberUpdatedState(videoWidth)
     val latestVideoHeight by rememberUpdatedState(videoHeight)
+    val latestUsingDirectFallback by rememberUpdatedState(usingDirectFallback)
+    val latestOnFirstFrame by rememberUpdatedState(onFirstFrameRendered)
+    val latestOnSurfaceReset by rememberUpdatedState(onSurfaceReset)
 
     val exoPlayer = remember(filePath) {
-        ExoPlayer.Builder(context).build().apply {
-            repeatMode = Player.REPEAT_MODE_ONE
-            volume = if (muted) 0f else 1f
-            setMediaItem(MediaItem.fromUri(Uri.fromFile(File(filePath))))
-            prepare()
-            playWhenReady = true
-        }
+        val renderersFactory = DefaultRenderersFactory(appContext)
+            .setEnableDecoderFallback(true)
+        val audioAttributes = AudioAttributes.Builder()
+            .setUsage(C.USAGE_MEDIA)
+            .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
+            .build()
+        ExoPlayer.Builder(appContext, renderersFactory)
+            .build()
+            .apply {
+                setAudioAttributes(audioAttributes, false)
+                setVideoChangeFrameRateStrategy(C.VIDEO_CHANGE_FRAME_RATE_STRATEGY_OFF)
+                repeatMode = Player.REPEAT_MODE_ONE
+                volume = if (muted) 0f else 1f
+                setMediaItem(MediaItem.fromUri(Uri.fromFile(File(filePath))))
+                prepare()
+                playWhenReady = play
+            }
     }
 
     LaunchedEffect(muted) {
-        exoPlayer.volume = if (muted) 0f else 1f
+        val targetVolume = if (muted) 0f else 1f
+        if (!playerReleased.get() && exoPlayer.volume != targetVolume) {
+            exoPlayer.volume = targetVolume
+        }
+    }
+
+    LaunchedEffect(play) {
+        if (!playerReleased.get() && exoPlayer.playWhenReady != play) {
+            exoPlayer.playWhenReady = play
+        }
     }
 
     LaunchedEffect(adjustments, glRendererRef) {
@@ -516,7 +621,20 @@ private fun VideoTexturePreview(
 
     DisposableEffect(exoPlayer) {
         val listener = object : Player.Listener {
+            override fun onRenderedFirstFrame() {
+                if (!playerReleased.get() && latestUsingDirectFallback) {
+                    latestOnFirstFrame()
+                }
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                if (!playerReleased.get()) {
+                    latestOnSurfaceReset()
+                }
+            }
+
             override fun onVideoSizeChanged(videoSize: VideoSize) {
+                if (playerReleased.get()) return
                 val effW = (videoSize.width * videoSize.pixelWidthHeightRatio).toInt().coerceAtLeast(0)
                 videoWidth = effW
                 videoHeight = videoSize.height
@@ -527,14 +645,16 @@ private fun VideoTexturePreview(
         }
         exoPlayer.addListener(listener)
         onDispose {
-            exoPlayer.removeListener(listener)
+            // Release ExoPlayer first so MediaCodec stops producing frames before EGL teardown.
+            playerReleased.set(true)
+            runCatching { exoPlayer.removeListener(listener) }
             runCatching { exoPlayer.clearVideoSurface() }
             textureViewRef?.let { runCatching { exoPlayer.clearVideoTextureView(it) } }
+            runCatching { exoPlayer.release() }
             glRendererRef?.release()
             glRendererRef = null
             glOutputSurfaceRef?.release()
             glOutputSurfaceRef = null
-            exoPlayer.release()
         }
     }
 
@@ -545,9 +665,11 @@ private fun VideoTexturePreview(
                 textureViewRef = this
                 surfaceTextureListener = object : TextureView.SurfaceTextureListener {
                     override fun onSurfaceTextureAvailable(st: SurfaceTexture, width: Int, height: Int) {
+                        if (playerReleased.get()) return
                         val outSurf = Surface(st)
                         glOutputSurfaceRef = outSurf
                         usingDirectFallback = false
+                        var rendererRef: VideoGlSurfaceRenderer? = null
 
                         val renderer = VideoGlSurfaceRenderer(
                             outputSurface = outSurf,
@@ -556,14 +678,20 @@ private fun VideoTexturePreview(
                             initialScaleMode = latestScaleMode,
                             initialAdjustments = latestAdjustments,
                             onInputSurfaceReady = { inputSurf ->
+                                if (playerReleased.get() || glRendererRef !== rendererRef) {
+                                    return@VideoGlSurfaceRenderer
+                                }
                                 exoPlayer.setVideoSurface(inputSurf)
                                 val vw = latestVideoWidth
                                 val vh = latestVideoHeight
                                 if (vw > 0 && vh > 0) {
-                                    glRendererRef?.updateVideoSize(vw, vh)
+                                    rendererRef?.updateVideoSize(vw, vh)
                                 }
                             },
                             onInitError = {
+                                if (playerReleased.get() || glRendererRef !== rendererRef) {
+                                    return@VideoGlSurfaceRenderer
+                                }
                                 usingDirectFallback = true
                                 glRendererRef?.release()
                                 glRendererRef = null
@@ -571,8 +699,14 @@ private fun VideoTexturePreview(
                                 glOutputSurfaceRef = null
                                 exoPlayer.setVideoTextureView(this@apply)
                                 applyTextureScale(this@apply, latestVideoWidth, latestVideoHeight, latestScaleMode)
+                            },
+                            onFirstFrameRendered = {
+                                if (!playerReleased.get() && glRendererRef === rendererRef) {
+                                    latestOnFirstFrame()
+                                }
                             }
                         )
+                        rendererRef = renderer
                         glRendererRef = renderer
                         renderer.start()
                     }
@@ -587,7 +721,11 @@ private fun VideoTexturePreview(
                     }
 
                     override fun onSurfaceTextureDestroyed(st: SurfaceTexture): Boolean {
-                        runCatching { exoPlayer.clearVideoSurface() }
+                        latestOnSurfaceReset()
+                        if (!playerReleased.get()) {
+                            runCatching { exoPlayer.clearVideoSurface() }
+                            runCatching { exoPlayer.clearVideoTextureView(this@apply) }
+                        }
                         glRendererRef?.release()
                         glRendererRef = null
                         glOutputSurfaceRef?.release()
@@ -608,35 +746,17 @@ private fun applyTextureScale(
     videoHeight: Int,
     scaleMode: ScaleMode
 ) {
-    val viewW = textureView.width.toFloat()
-    val viewH = textureView.height.toFloat()
-    if (viewW <= 0f || viewH <= 0f || videoWidth <= 0 || videoHeight <= 0) return
+    val viewW = textureView.width
+    val viewH = textureView.height
+    if (viewW <= 0 || viewH <= 0 || videoWidth <= 0 || videoHeight <= 0) return
 
-    val videoRatio = videoWidth.toFloat() / videoHeight.toFloat()
-    val viewRatio = viewW / viewH
-
-    val scaleX: Float
-    val scaleY: Float
-    when (scaleMode) {
-        ScaleMode.CROP -> {
-            if (videoRatio > viewRatio) {
-                scaleX = videoRatio / viewRatio
-                scaleY = 1f
-            } else {
-                scaleX = 1f
-                scaleY = viewRatio / videoRatio
-            }
-        }
-        ScaleMode.FIT -> {
-            if (videoRatio > viewRatio) {
-                scaleX = 1f
-                scaleY = viewRatio / videoRatio
-            } else {
-                scaleX = videoRatio / viewRatio
-                scaleY = 1f
-            }
-        }
-    }
+    val (scaleX, scaleY) = VideoGlSurfaceRenderer.computeScaleFactors(
+        viewW = viewW,
+        viewH = viewH,
+        vidW = videoWidth,
+        vidH = videoHeight,
+        mode = scaleMode
+    )
 
     val matrix = Matrix().apply {
         setScale(scaleX, scaleY, viewW * 0.5f, viewH * 0.5f)

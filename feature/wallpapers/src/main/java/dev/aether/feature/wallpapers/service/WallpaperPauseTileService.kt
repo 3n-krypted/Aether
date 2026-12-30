@@ -15,6 +15,7 @@ import dev.aether.feature.wallpapers.data.WallpaperRepository
 import dev.aether.feature.wallpapers.model.WallpaperType
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.cancel
 import kotlinx.coroutines.flow.first
@@ -24,6 +25,7 @@ import kotlinx.coroutines.withContext
 class WallpaperPauseTileService : TileService() {
 
     private val tileScope = CoroutineScope(SupervisorJob() + Dispatchers.IO)
+    private var refreshJob: Job? = null
 
     private val repository: WallpaperRepository by lazy {
         WallpaperRepository(
@@ -63,43 +65,51 @@ class WallpaperPauseTileService : TileService() {
             unavailableReason = null
         )
 
-        tileScope.launch {
+        refreshJob?.cancel()
+        refreshJob = tileScope.launch {
             repository.setManuallyPaused(nextPaused)
-            refreshTileState()
+            refreshTileStateNow()
         }
     }
 
     override fun onDestroy() {
+        refreshJob?.cancel()
+        refreshJob = null
         tileScope.cancel()
         super.onDestroy()
     }
 
     private fun refreshTileState() {
-        tileScope.launch {
-            val config = runCatching { repository.config.first() }.getOrNull()
-            val items = runCatching { repository.items.first() }.getOrNull().orEmpty()
-            val activeId = config?.activeWallpaperId ?: config?.pendingWallpaperId
-            val activeItem = items.firstOrNull { it.id == activeId }
+        refreshJob?.cancel()
+        refreshJob = tileScope.launch {
+            refreshTileStateNow()
+        }
+    }
 
-            val isAetherLive = repository.isSystemAetherWallpaperActive()
+    private suspend fun refreshTileStateNow() {
+        val config = runCatching { repository.config.first() }.getOrNull()
+        val items = runCatching { repository.items.first() }.getOrNull().orEmpty()
+        val activeId = config?.activeWallpaperId ?: config?.pendingWallpaperId
+        val activeItem = items.firstOrNull { it.id == activeId }
 
-            val isVideoLive = isAetherLive && activeItem?.type == WallpaperType.VIDEO
-            val isPlaying = !(config?.manuallyPaused ?: false)
-            val unavailableReason = when {
-                !isAetherLive -> "Not active"
-                activeItem?.type == WallpaperType.PHOTO -> "Static photo"
-                else -> "No video"
-            }
+        val isAetherLive = repository.isSystemAetherWallpaperActive()
 
-            withContext(Dispatchers.Main.immediate) {
-                val tile = qsTile ?: return@withContext
-                applyVisualState(
-                    tile = tile,
-                    available = isVideoLive,
-                    isPlaying = isPlaying,
-                    unavailableReason = unavailableReason
-                )
-            }
+        val isVideoLive = isAetherLive && activeItem?.type == WallpaperType.VIDEO
+        val isPlaying = !(config?.manuallyPaused ?: false)
+        val unavailableReason = when {
+            !isAetherLive -> "Not active"
+            activeItem?.type == WallpaperType.PHOTO -> "Static photo"
+            else -> "No video"
+        }
+
+        withContext(Dispatchers.Main.immediate) {
+            val tile = qsTile ?: return@withContext
+            applyVisualState(
+                tile = tile,
+                available = isVideoLive,
+                isPlaying = isPlaying,
+                unavailableReason = unavailableReason
+            )
         }
     }
 

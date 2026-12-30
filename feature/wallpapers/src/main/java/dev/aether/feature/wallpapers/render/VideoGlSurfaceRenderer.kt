@@ -12,6 +12,7 @@ import android.opengl.Matrix
 import android.os.Handler
 import android.os.HandlerThread
 import android.os.Looper
+import android.os.SystemClock
 import android.util.Log
 import android.view.Surface
 import dev.aether.feature.wallpapers.model.ScaleMode
@@ -35,9 +36,11 @@ class VideoGlSurfaceRenderer(
     initialScaleMode: ScaleMode,
     initialAdjustments: WallpaperAdjustments,
     private val onInputSurfaceReady: (Surface) -> Unit,
-    private val onInitError: (Throwable) -> Unit = {}
+    private val onInitError: (Throwable) -> Unit = {},
+    private val onFirstFrameRendered: () -> Unit = {}
 ) {
     private val mainHandler = Handler(Looper.getMainLooper())
+    private val handlerToken = Any()
     private val released = AtomicBoolean(false)
 
     private var glThread: HandlerThread? = null
@@ -81,6 +84,8 @@ class VideoGlSurfaceRenderer(
     private var colorUniforms: GlColorUniforms = WallpaperColorMath.toGlUniforms(initialAdjustments)
 
     private var hasReceivedFrame: Boolean = false
+    private var hasFiredFirstFrame: Boolean = false
+    private var swapErrorLogged: Boolean = false
     private var glReady: Boolean = false
 
     private val vertexBuffer: FloatBuffer = ByteBuffer
@@ -154,12 +159,14 @@ class VideoGlSurfaceRenderer(
 
     fun release() {
         if (!released.compareAndSet(false, true)) return
+        mainHandler.removeCallbacksAndMessages(handlerToken)
         val handler = glHandler
         val thread = glThread
         glHandler = null
         glThread = null
 
         if (handler != null && thread != null && thread.isAlive) {
+            handler.removeCallbacksAndMessages(null)
             val latch = CountDownLatch(1)
             val posted = handler.post {
                 try {
@@ -173,6 +180,19 @@ class VideoGlSurfaceRenderer(
             }
             runCatching { thread.quitSafely() }
         }
+    }
+
+    private fun postToMain(action: () -> Unit) {
+        if (released.get()) return
+        mainHandler.postAtTime(
+            Runnable {
+                if (!released.get()) {
+                    action()
+                }
+            },
+            handlerToken,
+            SystemClock.uptimeMillis()
+        )
     }
 
     private fun initGlOnThread(handler: Handler) {
@@ -276,19 +296,11 @@ class VideoGlSurfaceRenderer(
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT)
             EGL14.eglSwapBuffers(eglDisplay, eglSurface)
 
-            mainHandler.post {
-                if (!released.get()) {
-                    onInputSurfaceReady(createdInputSurface)
-                }
-            }
+            postToMain { onInputSurfaceReady(createdInputSurface) }
         } catch (t: Throwable) {
             Log.e(TAG, "Failed to initialize VideoGlSurfaceRenderer", t)
             teardownGlOnThread()
-            mainHandler.post {
-                if (!released.get()) {
-                    onInitError(t)
-                }
-            }
+            postToMain { onInitError(t) }
         }
     }
 
@@ -339,7 +351,17 @@ class VideoGlSurfaceRenderer(
             GLES20.glDisableVertexAttribArray(aPositionLoc)
             GLES20.glDisableVertexAttribArray(aTexCoordLoc)
 
-            EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+            val swapped = EGL14.eglSwapBuffers(eglDisplay, eglSurface)
+            if (swapped) {
+                swapErrorLogged = false
+                if (!hasFiredFirstFrame) {
+                    hasFiredFirstFrame = true
+                    postToMain { onFirstFrameRendered() }
+                }
+            } else if (!swapErrorLogged) {
+                swapErrorLogged = true
+                Log.w(TAG, "eglSwapBuffers failed: 0x${Integer.toHexString(EGL14.eglGetError())}")
+            }
         } catch (t: Throwable) {
             Log.w(TAG, "GL drawFrame warning: ${t.message}")
         }
@@ -378,38 +400,15 @@ class VideoGlSurfaceRenderer(
         cachedVidW = vidW
         cachedVidH = vidH
         cachedScaleMode = mode
-        if (viewW <= 0 || viewH <= 0 || vidW <= 0 || vidH <= 0) {
-            cachedScaleX = 1f
-            cachedScaleY = 1f
-            return
-        }
-        val videoRatio = vidW.toFloat() / vidH.toFloat()
-        val viewRatio = viewW.toFloat() / viewH.toFloat()
-        when (mode) {
-            ScaleMode.CROP -> {
-                if (videoRatio > viewRatio) {
-                    cachedScaleX = videoRatio / viewRatio
-                    cachedScaleY = 1f
-                } else {
-                    cachedScaleX = 1f
-                    cachedScaleY = viewRatio / videoRatio
-                }
-            }
-            ScaleMode.FIT -> {
-                if (videoRatio > viewRatio) {
-                    cachedScaleX = 1f
-                    cachedScaleY = viewRatio / videoRatio
-                } else {
-                    cachedScaleX = videoRatio / viewRatio
-                    cachedScaleY = 1f
-                }
-            }
-        }
+        val (sx, sy) = computeScaleFactors(viewW, viewH, vidW, vidH, mode)
+        cachedScaleX = sx
+        cachedScaleY = sy
     }
 
     private fun teardownGlOnThread() {
         glReady = false
         hasReceivedFrame = false
+        hasFiredFirstFrame = false
 
         runCatching {
             inputSurfaceTexture?.setOnFrameAvailableListener(null)
@@ -422,7 +421,8 @@ class VideoGlSurfaceRenderer(
         if (eglDisplay != EGL14.EGL_NO_DISPLAY) {
             runCatching {
                 if (oesTextureId != 0) {
-                    GLES20.glDeleteTextures(1, intArrayOf(oesTextureId), 0)
+                    queryBuf[0] = oesTextureId
+                    GLES20.glDeleteTextures(1, queryBuf, 0)
                     oesTextureId = 0
                 }
                 if (programId != 0) {
@@ -446,9 +446,12 @@ class VideoGlSurfaceRenderer(
                 runCatching { EGL14.eglDestroyContext(eglDisplay, eglContext) }
                 eglContext = EGL14.EGL_NO_CONTEXT
             }
-            runCatching { EGL14.eglTerminate(eglDisplay) }
+            // Do NOT call eglTerminate() on EGL_DEFAULT_DISPLAY: it is process-global and
+            // shared between AetherWallpaperService and WallpaperPreviewScreen. Calling
+            // eglTerminate() on preview close can kill the active live wallpaper's EGL context.
             eglDisplay = EGL14.EGL_NO_DISPLAY
         }
+        runCatching { EGL14.eglReleaseThread() }
     }
 
     private fun chooseEglConfig(display: EGLDisplay): EGLConfig? {
@@ -514,6 +517,36 @@ class VideoGlSurfaceRenderer(
     companion object {
         private const val TAG = "AetherVideoGl"
         private const val STRIDE_BYTES = 4 * 4
+
+        internal fun computeScaleFactors(
+            viewW: Int,
+            viewH: Int,
+            vidW: Int,
+            vidH: Int,
+            mode: ScaleMode
+        ): Pair<Float, Float> {
+            if (viewW <= 0 || viewH <= 0 || vidW <= 0 || vidH <= 0) {
+                return 1f to 1f
+            }
+            val videoRatio = vidW.toFloat() / vidH.toFloat()
+            val viewRatio = viewW.toFloat() / viewH.toFloat()
+            return when (mode) {
+                ScaleMode.CROP -> {
+                    if (videoRatio > viewRatio) {
+                        (videoRatio / viewRatio) to 1f
+                    } else {
+                        1f to (viewRatio / videoRatio)
+                    }
+                }
+                ScaleMode.FIT -> {
+                    if (videoRatio > viewRatio) {
+                        1f to (viewRatio / videoRatio)
+                    } else {
+                        (videoRatio / viewRatio) to 1f
+                    }
+                }
+            }
+        }
 
         // Interleaved NDC (x, y) + OpenGL bottom-left texture coords (u, v)
         private val QUAD_VERTICES = floatArrayOf(

@@ -21,8 +21,10 @@ import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Visibility
@@ -39,7 +41,6 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
@@ -71,6 +72,8 @@ fun WallpaperAdjustmentsPanel(
     val haptics = rememberAetherHaptics()
     val latestAdjustments by rememberUpdatedState(adjustments)
     val latestCommit by rememberUpdatedState(onAdjustmentsCommit)
+    val latestIsComparing by rememberUpdatedState(isComparingOriginal)
+    val latestCompareChange by rememberUpdatedState(onCompareOriginalChange)
 
     AnimatedVisibility(
         visible = visible,
@@ -93,6 +96,7 @@ fun WallpaperAdjustmentsPanel(
             Column(
                 modifier = Modifier
                     .fillMaxWidth()
+                    .verticalScroll(rememberScrollState())
                     .padding(horizontal = 20.dp, vertical = 16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp)
             ) {
@@ -135,16 +139,19 @@ fun WallpaperAdjustmentsPanel(
                                             "Compare original"
                                         }
                                         onClick {
-                                            onCompareOriginalChange(!isComparingOriginal)
+                                            latestCompareChange(!latestIsComparing)
                                             true
                                         }
                                     }
-                                    .pointerInput(isComparingOriginal) {
+                                    .pointerInput(Unit) {
                                         awaitEachGesture {
                                             awaitFirstDown(requireUnconsumed = false)
-                                            onCompareOriginalChange(true)
-                                            waitForUpOrCancellation()
-                                            onCompareOriginalChange(false)
+                                            latestCompareChange(true)
+                                            try {
+                                                waitForUpOrCancellation()
+                                            } finally {
+                                                latestCompareChange(false)
+                                            }
                                         }
                                     },
                                 contentAlignment = Alignment.Center
@@ -304,15 +311,19 @@ private fun AdjustmentSliderRow(
         Row(
             modifier = Modifier
                 .fillMaxWidth()
-                .heightIn(min = 36.dp)
+                .heightIn(min = 48.dp)
                 .clip(RoundedCornerShape(8.dp))
-                .clickable(enabled = isModified) {
+                .clickable(
+                    enabled = isModified,
+                    role = Role.Button,
+                    onClickLabel = "Reset $label"
+                ) {
                     haptics.tick()
                     onResetSingle()
                 }
                 .padding(horizontal = 4.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.SpaceBetween
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
         ) {
             Text(
                 text = label,
@@ -323,7 +334,8 @@ private fun AdjustmentSliderRow(
                     MaterialTheme.colorScheme.onSurface
                 } else {
                     MaterialTheme.colorScheme.onSurfaceVariant
-                }
+                },
+                modifier = Modifier.weight(1f)
             )
             Text(
                 text = formattedValue,
