@@ -5,6 +5,7 @@ import androidx.activity.BackEventCompat
 import androidx.activity.compose.PredictiveBackHandler
 import androidx.compose.animation.AnimatedContent
 import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.EnterExitState
 import androidx.compose.animation.ExitTransition
 import androidx.compose.animation.core.Animatable
 import androidx.compose.animation.core.FastOutSlowInEasing
@@ -30,6 +31,7 @@ import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -45,6 +47,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawBehind
 import androidx.compose.ui.focus.focusProperties
+import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.RectangleShape
 import androidx.compose.ui.graphics.graphicsLayer
@@ -187,6 +190,7 @@ fun AetherRoot(
     if (mtzStudioTarget != null) lastMtzStudioTarget = mtzStudioTarget
     var isSelectionModeActive by remember { mutableStateOf(false) }
     var revealSystemWallpaper by remember { mutableStateOf(false) }
+    var widgetOverlaySettled by remember { mutableStateOf(false) }
     val wallpaperImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val widgetImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
     val themeImportEvents = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
@@ -204,7 +208,19 @@ fun AetherRoot(
     val mtzBackProgress = remember { Animatable(0f) }
     var mtzBackEdge by remember { mutableIntStateOf(BackEventCompat.EDGE_LEFT) }
     var mtzBackCommitted by remember { mutableStateOf(false) }
+    val widgetBackIdle by remember {
+        derivedStateOf { widgetBackProgress.value <= 0.0001f }
+    }
+    // Only reveal the live system wallpaper while Widget Studio is settled and not animating/swiping.
+    val effectiveRevealSystemWallpaper = revealSystemWallpaper &&
+        studioWidget != null &&
+        widgetOverlaySettled &&
+        widgetBackIdle &&
+        !widgetBackCommitted
     val latestOnRevealWallpaper by rememberUpdatedState(onRevealSystemWallpaperChange)
+    LaunchedEffect(effectiveRevealSystemWallpaper) {
+        latestOnRevealWallpaper(effectiveRevealSystemWallpaper)
+    }
     val applyRoute: (Int) -> Unit = remember {
         { tab ->
             selectedTabIndex = tab.coerceIn(0, AetherTab.entries.lastIndex)
@@ -359,7 +375,6 @@ fun AetherRoot(
         }
         if (studioWidget == null && revealSystemWallpaper) {
             revealSystemWallpaper = false
-            onRevealSystemWallpaperChange(false)
         }
     }
 
@@ -395,15 +410,17 @@ fun AetherRoot(
     }
     val settingsNeedsAttention = hasAvailableUpdate || showShizukuPill
 
-    val openSheetAfterCurrentCloses: (() -> Unit) -> Unit = remember(scope) {
+    val runAfterActiveSheetCloses: (() -> Unit) -> Unit = remember(scope) {
         { action ->
-            scope.launch {
-                if (AetherModalSheetState.isAnySheetOpen) {
+            if (!AetherModalSheetState.isAnySheetOpen) {
+                action()
+            } else {
+                scope.launch {
                     withTimeoutOrNull(350L) {
                         snapshotFlow { AetherModalSheetState.activeSheetCount }.first { it == 0 }
                     }
+                    action()
                 }
-                action()
             }
         }
     }
@@ -474,7 +491,20 @@ fun AetherRoot(
         }
     }
 
-    Box(modifier = Modifier.fillMaxSize()) {
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .then(
+                if (effectiveRevealSystemWallpaper) {
+                    // Explicitly clear the translucent buffer each frame so moving elements never smear.
+                    Modifier.drawBehind {
+                        drawRect(color = Color.Transparent, blendMode = BlendMode.Clear)
+                    }
+                } else {
+                    Modifier.background(MaterialTheme.colorScheme.surface)
+                }
+            )
+    ) {
         AetherNavigationScaffold(
             items = navItems,
             selectedIndex = selectedTabIndex,
@@ -510,7 +540,7 @@ fun AetherRoot(
                     }
                 )
                 .graphicsLayer {
-                    alpha = if (revealSystemWallpaper) 0f else 1f
+                    alpha = if (effectiveRevealSystemWallpaper) 0f else 1f
                     val p = if (!reducedMotion && hasOpenOverlay) activeBackProgressProvider() else 0f
                     if (p > 0.0001f) {
                         if (activeBackEdgeProvider() == BackEventCompat.EDGE_LEFT) {
@@ -555,7 +585,9 @@ fun AetherRoot(
                     when (tab) {
                         AetherTab.Wallpapers -> WallpapersScreen(
                             repository = container.wallpapers,
-                            onSelectWallpaper = { previewWallpaper = it },
+                            onSelectWallpaper = { item ->
+                                runAfterActiveSheetCloses { previewWallpaper = item }
+                            },
                             onOpenSettings = { showSettingsSheet = true },
                             settingsNeedsAttention = settingsNeedsAttention,
                             bottomContentPadding = bottomPadding,
@@ -566,7 +598,9 @@ fun AetherRoot(
 
                         AetherTab.Widgets -> WidgetsScreen(
                             repository = container.widgets,
-                            onSelectWidget = { studioWidget = it },
+                            onSelectWidget = { widget ->
+                                runAfterActiveSheetCloses { studioWidget = widget }
+                            },
                             onOpenSettings = { showSettingsSheet = true },
                             onOpenAetherEngine = { showAetherEngineSheet = true },
                             settingsNeedsAttention = settingsNeedsAttention,
@@ -589,10 +623,12 @@ fun AetherRoot(
                             settingsNeedsAttention = settingsNeedsAttention,
                             bottomContentPadding = bottomPadding,
                             onOpenMtzStudio = { pkg ->
-                                mtzStudioTarget = if (pkg == null) {
-                                    MtzStudioTarget.CreateNew
-                                } else {
-                                    MtzStudioTarget.Edit(pkg)
+                                runAfterActiveSheetCloses {
+                                    mtzStudioTarget = if (pkg == null) {
+                                        MtzStudioTarget.CreateNew
+                                    } else {
+                                        MtzStudioTarget.Edit(pkg)
+                                    }
                                 }
                             },
                             onBanner = showBanner,
@@ -678,7 +714,7 @@ fun AetherRoot(
             }
         }
 
-        if (!revealSystemWallpaper && hasOpenOverlay) {
+        if (!effectiveRevealSystemWallpaper && hasOpenOverlay) {
             Box(
                 modifier = Modifier
                     .fillMaxSize()
@@ -780,8 +816,14 @@ fun AetherRoot(
                 slideOutHorizontally(animationSpec = tween(durationMillis = 220, easing = FastOutSlowInEasing)) { it }
             }
         ) {
+            val isWidgetSettled = transition.currentState == EnterExitState.Visible &&
+                transition.targetState == EnterExitState.Visible
+            LaunchedEffect(isWidgetSettled) {
+                widgetOverlaySettled = isWidgetSettled
+            }
             DisposableEffect(Unit) {
                 onDispose {
+                    widgetOverlaySettled = false
                     if (studioWidget == null) {
                         lastStudioWidget = null
                     }
@@ -840,7 +882,7 @@ fun AetherRoot(
                             edgeProvider = { widgetBackEdge }
                         )
                         .background(
-                            if (revealSystemWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface
+                            if (effectiveRevealSystemWallpaper) Color.Transparent else MaterialTheme.colorScheme.surface
                         )
                         .consumeOverlayTouches()
                 ) {
@@ -859,7 +901,6 @@ fun AetherRoot(
                         onDirtyChange = { studioDirty = it },
                         onRevealSystemWallpaperChange = { show ->
                             revealSystemWallpaper = show
-                            onRevealSystemWallpaperChange(show)
                         },
                         wallpaperRefreshKey = if (shizukuState is ShizukuState.Connected) 1 else 0,
                         filePickerBackend = filePickerBackend,
@@ -1092,9 +1133,9 @@ fun AetherRoot(
             isCheckingUpdates = isCheckingUpdates,
             onThemeModeChange = onThemeModeChange,
             onColorSourceChange = onColorSourceChange,
-            onOpenShizuku = { openSheetAfterCurrentCloses(handleOpenShizuku) },
-            onOpenAetherEngine = { openSheetAfterCurrentCloses { showAetherEngineSheet = true } },
-            onCheckForUpdates = { openSheetAfterCurrentCloses(handleCheckForUpdates) },
+            onOpenShizuku = { runAfterActiveSheetCloses(handleOpenShizuku) },
+            onOpenAetherEngine = { runAfterActiveSheetCloses { showAetherEngineSheet = true } },
+            onCheckForUpdates = { runAfterActiveSheetCloses(handleCheckForUpdates) },
             onDismiss = { showSettingsSheet = false }
         )
 

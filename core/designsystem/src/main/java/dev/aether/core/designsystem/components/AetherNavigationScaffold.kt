@@ -9,6 +9,7 @@ import androidx.compose.animation.scaleIn
 import androidx.compose.animation.scaleOut
 import androidx.compose.animation.shrinkHorizontally
 import androidx.compose.animation.shrinkVertically
+import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.PaddingValues
@@ -17,6 +18,7 @@ import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.asPaddingValues
+import androidx.compose.foundation.layout.consumeWindowInsets
 import androidx.compose.foundation.layout.displayCutout
 import androidx.compose.foundation.layout.fillMaxHeight
 import androidx.compose.foundation.layout.fillMaxSize
@@ -89,12 +91,20 @@ fun AetherNavigationScaffold(
                     .union(WindowInsets.navigationBars)
                     .union(WindowInsets.displayCutout)
                     .only(WindowInsetsSides.Vertical + WindowInsetsSides.Start)
+                val railStartInset = WindowInsets.statusBars
+                    .union(WindowInsets.navigationBars)
+                    .union(WindowInsets.displayCutout)
+                    .only(WindowInsetsSides.Start)
                 val wideContentPadding = WindowInsets.navigationBars
                     .union(WindowInsets.displayCutout.only(WindowInsetsSides.Bottom))
                     .only(WindowInsetsSides.Bottom)
                     .asPaddingValues()
 
-                Row(modifier = Modifier.fillMaxSize()) {
+                Row(
+                    modifier = Modifier
+                        .fillMaxSize()
+                        .background(MaterialTheme.colorScheme.surface)
+                ) {
                     AnimatedVisibility(
                         visible = showChrome,
                         enter = if (reducedMotion) fadeIn() else fadeIn(AetherMotion.defaultEffectsSpring()) + expandHorizontally(AetherMotion.defaultSpatialSpring()),
@@ -173,6 +183,7 @@ fun AetherNavigationScaffold(
                         modifier = Modifier
                             .weight(1f)
                             .fillMaxHeight()
+                            .consumeWindowInsets(railStartInset)
                     ) {
                         content(wideContentPadding)
                     }

@@ -183,6 +183,7 @@ class MainActivity : ComponentActivity() {
         if (lastAppliedReveal == reveal && (reveal || lastAppliedBgArgb == backgroundArgb)) {
             return
         }
+        val revealChanged = lastAppliedReveal != reveal
         val targetFormat = if (reveal) PixelFormat.TRANSLUCENT else PixelFormat.OPAQUE
         if (reveal) {
             if (lastAppliedFormat != targetFormat) {
@@ -206,6 +207,10 @@ class MainActivity : ComponentActivity() {
                 lastAppliedFormat = targetFormat
             }
             lastAppliedBgArgb = safeBg
+        }
+        if (revealChanged) {
+            // Flush one clean frame on reveal/opaque transitions so SurfaceFlinger clears the buffer.
+            window.decorView.postInvalidateOnAnimation()
         }
         lastAppliedReveal = reveal
     }

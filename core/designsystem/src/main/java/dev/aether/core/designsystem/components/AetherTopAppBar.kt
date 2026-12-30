@@ -1,6 +1,7 @@
 package dev.aether.core.designsystem.components
 
 import androidx.compose.foundation.layout.RowScope
+import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.material3.Badge
 import androidx.compose.material3.BadgedBox
@@ -27,13 +28,15 @@ fun AetherLargeTopAppBar(
     modifier: Modifier = Modifier,
     actions: @Composable RowScope.() -> Unit = {}
 ) {
+    val titleStartPadding = if (LocalAetherIsWideScreen.current) 8.dp else 0.dp
     LargeTopAppBar(
         modifier = modifier,
         title = {
             Text(
                 text = title,
                 maxLines = 1,
-                overflow = TextOverflow.Ellipsis
+                overflow = TextOverflow.Ellipsis,
+                modifier = Modifier.padding(start = titleStartPadding)
             )
         },
         actions = actions,
