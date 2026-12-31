@@ -2,10 +2,12 @@ package dev.aether.feature.widgets
 
 import dev.aether.feature.widgets.engine.FormulaEvaluator
 import dev.aether.feature.widgets.engine.WidgetLiveProfileAnalyzer
+import dev.aether.feature.widgets.schema.GroupLayer
 import dev.aether.feature.widgets.schema.OpenMediaAppAction
 import dev.aether.feature.widgets.schema.OpenUriAction
 import dev.aether.feature.widgets.schema.PresetJson
 import dev.aether.feature.widgets.schema.RefreshWeatherAction
+import dev.aether.feature.widgets.schema.ShapeLayer
 import dev.aether.feature.widgets.schema.TextLayer
 import dev.aether.feature.widgets.schema.ToggleBluetoothAction
 import dev.aether.feature.widgets.schema.ToggleDarkModeAction
@@ -20,13 +22,20 @@ import dev.aether.feature.widgets.schema.WidgetTemplates
 import kotlinx.serialization.encodeToString
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
 class WidgetTemplatesValidationTest {
 
     private fun collectTextLayers(layers: List<WidgetLayer>): List<TextLayer> =
-        layers.filterIsInstance<TextLayer>()
+        layers.flatMap { layer ->
+            when (layer) {
+                is TextLayer -> listOf(layer)
+                is GroupLayer -> collectTextLayers(layer.children)
+                else -> emptyList()
+            }
+        }
 
     @Test
     fun allStarterTemplates_roundTripCleanlyThroughPresetJsonAcrossAllSlots() {
@@ -39,6 +48,14 @@ class WidgetTemplatesValidationTest {
                 assertEquals(2, decoded.schemaVersion)
                 assertEquals(slot.width, decoded.canvas.width, 0.01f)
                 assertEquals(slot.height, decoded.canvas.height, 0.01f)
+                assertNotNull("$slot $template must include palette metadata", decoded.palette)
+                assertEquals(10, decoded.palette!!.active.size)
+                assertEquals(10, decoded.palette!!.contrast.size)
+                if (template != WidgetStarterTemplate.BLANK) {
+                    val root0 = decoded.layers.firstOrNull()
+                    assertTrue("$slot $template must keep full-bleed rect backdrop at root[0]", root0 is ShapeLayer && root0.shape == "rect")
+                    assertTrue("$slot $template must organize body into a GroupLayer", decoded.layers.drop(1).any { it is GroupLayer })
+                }
 
                 when (template) {
                     WidgetStarterTemplate.LIVE_ANALOG_CLOCK -> {

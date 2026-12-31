@@ -22,6 +22,13 @@ data class WidgetGlobal(
 )
 
 @Serializable
+data class WidgetPaletteSpec(
+    val name: String? = null,
+    val active: Map<String, String> = emptyMap(),
+    val contrast: Map<String, String> = emptyMap()
+)
+
+@Serializable
 data class WidgetPreset(
     val schemaVersion: Int = 2,
     val id: String = "widget",
@@ -32,7 +39,8 @@ data class WidgetPreset(
     val touchZones: List<TouchZone> = emptyList(),
     val globals: List<WidgetGlobal> = emptyList(),
     val clockFormat: String? = null, // "12h" | "24h" | null
-    val defaultTapAction: TouchAction? = null
+    val defaultTapAction: TouchAction? = null,
+    val palette: WidgetPaletteSpec? = null
 ) {
     /**
      * Merges optional per-layer `onTap` shorthands (resolved recursively through `GroupLayer`s)
@@ -612,6 +620,15 @@ object PresetJson {
             }
         }
 
+        val rawPalette = rootObj["palette"]
+        val decodedPalette = if (rawPalette == null || rawPalette is JsonNull) {
+            null
+        } else {
+            runCatching {
+                serializer.decodeFromJsonElement<WidgetPaletteSpec>(rawPalette)
+            }.getOrNull()?.takeIf { it.active.isNotEmpty() || it.contrast.isNotEmpty() }
+        }
+
         val preset = WidgetPreset(
             schemaVersion = schemaVersion,
             id = id,
@@ -622,7 +639,8 @@ object PresetJson {
             touchZones = decodedZones,
             globals = decodedGlobals,
             clockFormat = clockFormat,
-            defaultTapAction = defaultTapAction
+            defaultTapAction = defaultTapAction,
+            palette = decodedPalette
         )
 
         return PresetDecodeReport(

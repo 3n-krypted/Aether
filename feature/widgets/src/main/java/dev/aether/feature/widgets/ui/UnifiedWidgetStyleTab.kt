@@ -36,6 +36,7 @@ import androidx.compose.material.icons.rounded.Add
 import androidx.compose.material.icons.rounded.AutoAwesome
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.KeyboardArrowDown
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material3.ripple
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -75,17 +76,8 @@ import java.util.Locale
 import kotlin.math.abs
 import kotlin.math.roundToInt
 
-private val CURATED_ACCENTS = WidgetStylePalette.CuratedAccents
-
-private val CURATED_SURFACE_TINTS = WidgetStylePalette.CuratedSurfaceTints
-
-private val CURATED_TEXT_COLORS = WidgetStylePalette.CuratedTextColors
-
-private val CURATED_BORDER_COLORS = WidgetStylePalette.CuratedBorderColors
-
-private val GRADIENT_START_HEXES = WidgetStylePalette.GradientStartHexes
-
-private val GRADIENT_END_HEXES = WidgetStylePalette.GradientEndHexes
+private fun List<BuilderSwatch>.toColorSwatches(): List<ColorSwatch> =
+    map { ColorSwatch(it.label, it.hex, parseComposeColorOrNull(it.hex)) }
 
 @Composable
 internal fun UnifiedWidgetStyleTab(
@@ -101,11 +93,31 @@ internal fun UnifiedWidgetStyleTab(
     onBanner: (String, AetherBannerTone) -> Unit
 ) {
     val preset = state.preset
+    val studioPalette = remember(preset) { WidgetStudioGroupTools.resolveStudioPalette(preset) }
+    val hasContrastSwap = remember(preset.palette) {
+        WidgetStudioGroupTools.buildContrastColorMap(preset.palette).isNotEmpty()
+    }
+    val primaryLabel = if (studioPalette.fromMetadata) "Theme" else "Extracted"
+    val secondaryLabel = if (studioPalette.contrast.isNotEmpty()) "Contrast · Neutrals" else "Neutrals"
+    val themeColorSwatches = remember(studioPalette) { studioPalette.primary.toColorSwatches() }
+    val secondaryColorSwatches = remember(studioPalette) { studioPalette.secondary.toColorSwatches() }
+    val surfaceColorSwatches = remember(themeColorSwatches) {
+        listOf(ColorSwatch("Default", null, null)) + themeColorSwatches
+    }
+    val borderColorSwatches = remember(themeColorSwatches) {
+        listOf(ColorSwatch("Off", null, null)) + themeColorSwatches
+    }
+    val gradientColorSwatches = remember(studioPalette) { studioPalette.all.toColorSwatches() }
+    val defaultSurfaceHex = studioPalette.defaultSurfaceHex
+    val defaultAccentHex = studioPalette.defaultAccentHex
+    val defaultTextHex = studioPalette.defaultTextHex
+    val defaultBorderHex = studioPalette.defaultBorderHex
+
     val activeSurface = QuickStyleBaker.detectSurfacePreset(preset)
     val bgOpacity = QuickStyleBaker.detectBackgroundOpacity(preset)
     val borderInfo = QuickStyleBaker.detectOuterBorder(preset)
-    val candidateTintHexes = remember(wallpaperPalette) {
-        (CURATED_SURFACE_TINTS + wallpaperPalette.surfaceTints).mapNotNull { it.hex }
+    val candidateTintHexes = remember(studioPalette) {
+        studioPalette.allHexes
     }
     val detectedTintHex = QuickStyleBaker.detectSurfaceTint(preset, candidateTintHexes)
     val detectedAccentHex = QuickStyleBaker.detectDominantAccent(preset)
@@ -115,13 +127,13 @@ internal fun UnifiedWidgetStyleTab(
     val currentClock12h = WidgetStyleApplier.parseClockFormat(preset.clockFormat)
 
     var showSurfaceHexInput by remember { mutableStateOf(false) }
-    var surfaceHexDraft by remember { mutableStateOf(detectedTintHex ?: "#161B22") }
+    var surfaceHexDraft by remember { mutableStateOf(detectedTintHex ?: defaultSurfaceHex) }
     var showAccentHexInput by remember { mutableStateOf(false) }
-    var accentHexDraft by remember { mutableStateOf(detectedAccentHex ?: "#FF6A2B") }
+    var accentHexDraft by remember { mutableStateOf(detectedAccentHex ?: defaultAccentHex) }
     var showTextHexInput by remember { mutableStateOf(false) }
-    var textHexDraft by remember { mutableStateOf(detectedTextHex ?: "#E1E0DC") }
+    var textHexDraft by remember { mutableStateOf(detectedTextHex ?: defaultTextHex) }
     var showBorderHexInput by remember { mutableStateOf(false) }
-    var borderHexDraft by remember { mutableStateOf(borderInfo?.colorHex ?: "#E1E0DC") }
+    var borderHexDraft by remember { mutableStateOf(borderInfo?.colorHex ?: defaultBorderHex) }
 
     // Drag-start baselines so continuous sliders never compound edits or flood the undo stack.
     var bgOpacityBaseline by remember(state) { mutableStateOf<WidgetPreset?>(null) }
@@ -145,6 +157,20 @@ internal fun UnifiedWidgetStyleTab(
         modifier = Modifier.fillMaxWidth(),
         verticalArrangement = Arrangement.spacedBy(12.dp)
     ) {
+        if (hasContrastSwap) {
+            SwapContrastCard(
+                onSwap = {
+                    val (swapped, changes) = WidgetStudioGroupTools.swapContrastOnPreset(state.preset)
+                    if (changes > 0) {
+                        state.replacePresetUndoable(swapped)
+                        onBanner("Swapped $changes color(s) · Tap Undo to revert", AetherBannerTone.INFO)
+                    } else {
+                        onBanner("No matching theme roles to swap", AetherBannerTone.INFO)
+                    }
+                }
+            )
+        }
+
         if (!wallpaperPalette.isEmpty) {
             WallpaperAutoMatchCard(
                 palette = wallpaperPalette,
@@ -175,8 +201,10 @@ internal fun UnifiedWidgetStyleTab(
 
             StudioColorRowSection(
                 label = "Surface tint",
-                swatches = CURATED_SURFACE_TINTS,
-                wallpaperSwatches = wallpaperPalette.surfaceTints,
+                swatches = surfaceColorSwatches,
+                secondarySwatches = secondaryColorSwatches,
+                primaryLabel = primaryLabel,
+                secondaryLabel = secondaryLabel,
                 selectedHex = detectedTintHex,
                 showHexInput = showSurfaceHexInput,
                 hexDraft = surfaceHexDraft,
@@ -188,7 +216,7 @@ internal fun UnifiedWidgetStyleTab(
                     )
                 },
                 onToggleHexInput = {
-                    surfaceHexDraft = detectedTintHex ?: "#161B22"
+                    surfaceHexDraft = detectedTintHex ?: defaultSurfaceHex
                     showSurfaceHexInput = !showSurfaceHexInput
                 },
                 onHexDraftChange = { surfaceHexDraft = it },
@@ -200,7 +228,7 @@ internal fun UnifiedWidgetStyleTab(
                             QuickStyleBaker.applySurfaceTint(state.preset, normalized)
                         )
                     } else {
-                        onBanner("Enter valid hex like #161B22", AetherBannerTone.ERROR)
+                        onBanner("Enter valid hex like $defaultSurfaceHex", AetherBannerTone.ERROR)
                     }
                 }
             )
@@ -248,7 +276,7 @@ internal fun UnifiedWidgetStyleTab(
             )
 
             val borderW = (borderInfo?.strokeWidth ?: 0f).coerceIn(0f, 4f)
-            val borderColorHex = borderInfo?.colorHex ?: "#E1E0DC"
+            val borderColorHex = borderInfo?.colorHex ?: defaultBorderHex
             val borderOpacity = (borderInfo?.opacity ?: 0.36f).coerceIn(0.05f, 1f)
             StudioSliderRow(
                 label = "Card Border",
@@ -291,8 +319,10 @@ internal fun UnifiedWidgetStyleTab(
                 Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     StudioColorRowSection(
                         label = "Border Color",
-                        swatches = CURATED_BORDER_COLORS,
-                        wallpaperSwatches = wallpaperPalette.borderColors,
+                        swatches = borderColorSwatches,
+                        secondarySwatches = secondaryColorSwatches,
+                        primaryLabel = primaryLabel,
+                        secondaryLabel = secondaryLabel,
                         selectedHex = borderInfo?.colorHex,
                         showHexInput = showBorderHexInput,
                         hexDraft = borderHexDraft,
@@ -309,7 +339,7 @@ internal fun UnifiedWidgetStyleTab(
                             )
                         },
                         onToggleHexInput = {
-                            borderHexDraft = borderInfo?.colorHex ?: "#E1E0DC"
+                            borderHexDraft = borderInfo?.colorHex ?: defaultBorderHex
                             showBorderHexInput = !showBorderHexInput
                         },
                         onHexDraftChange = { borderHexDraft = it },
@@ -326,7 +356,7 @@ internal fun UnifiedWidgetStyleTab(
                                     )
                                 )
                             } else {
-                                onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
+                                onBanner("Enter valid hex like $defaultBorderHex", AetherBannerTone.ERROR)
                             }
                         }
                     )
@@ -363,8 +393,10 @@ internal fun UnifiedWidgetStyleTab(
         StyleSectionCard(title = "COLORS & TYPE") {
             StudioColorRowSection(
                 label = "Global Accent",
-                swatches = CURATED_ACCENTS,
-                wallpaperSwatches = wallpaperPalette.accents,
+                swatches = themeColorSwatches,
+                secondarySwatches = secondaryColorSwatches,
+                primaryLabel = primaryLabel,
+                secondaryLabel = secondaryLabel,
                 selectedHex = detectedAccentHex,
                 showHexInput = showAccentHexInput,
                 hexDraft = accentHexDraft,
@@ -378,7 +410,7 @@ internal fun UnifiedWidgetStyleTab(
                     }
                 },
                 onToggleHexInput = {
-                    accentHexDraft = detectedAccentHex ?: "#FF6A2B"
+                    accentHexDraft = detectedAccentHex ?: defaultAccentHex
                     showAccentHexInput = !showAccentHexInput
                 },
                 onHexDraftChange = { accentHexDraft = it },
@@ -390,15 +422,17 @@ internal fun UnifiedWidgetStyleTab(
                             QuickStyleBaker.applyGlobalAccent(state.preset, normalized)
                         )
                     } else {
-                        onBanner("Enter valid hex like #FF6A2B", AetherBannerTone.ERROR)
+                        onBanner("Enter valid hex like $defaultAccentHex", AetherBannerTone.ERROR)
                     }
                 }
             )
 
             StudioColorRowSection(
                 label = "Global Text Color",
-                swatches = CURATED_TEXT_COLORS,
-                wallpaperSwatches = wallpaperPalette.textColors,
+                swatches = themeColorSwatches,
+                secondarySwatches = secondaryColorSwatches,
+                primaryLabel = primaryLabel,
+                secondaryLabel = secondaryLabel,
                 selectedHex = detectedTextHex,
                 showHexInput = showTextHexInput,
                 hexDraft = textHexDraft,
@@ -412,7 +446,7 @@ internal fun UnifiedWidgetStyleTab(
                     }
                 },
                 onToggleHexInput = {
-                    textHexDraft = detectedTextHex ?: "#E1E0DC"
+                    textHexDraft = detectedTextHex ?: defaultTextHex
                     showTextHexInput = !showTextHexInput
                 },
                 onHexDraftChange = { textHexDraft = it },
@@ -424,7 +458,7 @@ internal fun UnifiedWidgetStyleTab(
                             QuickStyleBaker.applyGlobalTextColor(state.preset, normalized)
                         )
                     } else {
-                        onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
+                        onBanner("Enter valid hex like $defaultTextHex", AetherBannerTone.ERROR)
                     }
                 }
             )
@@ -657,7 +691,7 @@ internal fun UnifiedWidgetStyleTab(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            GRADIENT_START_HEXES.forEach { sw ->
+                            gradientColorSwatches.forEach { sw ->
                                 ColorDotButton(
                                     swatch = sw,
                                     selected = sw.hex != null && startHex.endsWith(sw.hex.removePrefix("#"), ignoreCase = true),
@@ -681,7 +715,7 @@ internal fun UnifiedWidgetStyleTab(
                                 .horizontalScroll(rememberScrollState()),
                             horizontalArrangement = Arrangement.spacedBy(10.dp)
                         ) {
-                            GRADIENT_END_HEXES.forEach { sw ->
+                            gradientColorSwatches.forEach { sw ->
                                 ColorDotButton(
                                     swatch = sw,
                                     selected = sw.hex != null && endHex.endsWith(sw.hex.removePrefix("#"), ignoreCase = true),
@@ -976,10 +1010,64 @@ internal fun WallpaperAutoMatchCard(
 }
 
 @Composable
+private fun SwapContrastCard(
+    onSwap: () -> Unit
+) {
+    val haptics = rememberAetherHaptics()
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .clip(RoundedCornerShape(18.dp))
+            .background(AetherColors.SurfaceElevated)
+            .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(18.dp))
+            .tactileClick(pressedScale = 0.985f) {
+                haptics.confirm()
+                onSwap()
+            }
+            .padding(horizontal = 14.dp, vertical = 12.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(12.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(36.dp)
+                .clip(CircleShape)
+                .background(AetherColors.SelectionTint)
+                .border(0.5.dp, AetherColors.Accent.copy(alpha = 0.4f), CircleShape),
+            contentAlignment = Alignment.Center
+        ) {
+            AetherIcon(
+                imageVector = Icons.Rounded.SwapHoriz,
+                tint = AetherColors.Accent,
+                modifier = Modifier.size(18.dp)
+            )
+        }
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            BasicText(
+                text = "Swap Contrast",
+                style = AetherTypography.TitleCompact.copy(color = AetherColors.LabelPrimary)
+            )
+            BasicText(
+                text = "Flip theme ↔ contrast roles without flattening cards",
+                style = AetherTypography.Caption.copy(color = AetherColors.LabelSecondary),
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis
+            )
+        }
+    }
+}
+
+@Composable
 internal fun StudioColorRowSection(
     label: String,
     swatches: List<ColorSwatch>,
     wallpaperSwatches: List<ColorSwatch> = emptyList(),
+    secondarySwatches: List<ColorSwatch> = emptyList(),
+    primaryLabel: String? = null,
+    secondaryLabel: String? = null,
     selectedHex: String?,
     showHexInput: Boolean,
     hexDraft: String,
@@ -988,94 +1076,155 @@ internal fun StudioColorRowSection(
     onHexDraftChange: (String) -> Unit,
     onApplyHex: (String?) -> Unit
 ) {
-    val allSwatches = remember(swatches, wallpaperSwatches) { swatches + wallpaperSwatches }
+    val allSwatches = remember(swatches, secondarySwatches, wallpaperSwatches) {
+        swatches + secondarySwatches + wallpaperSwatches
+    }
     StudioLabeledSection(
         label = label,
         trailing = selectedHex?.uppercase() ?: "Preset"
     ) {
-        val scrollState = rememberScrollState()
-        Box(modifier = Modifier.fillMaxWidth()) {
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .horizontalScroll(scrollState)
-                    .padding(end = 14.dp),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically
-            ) {
-            swatches.forEach { swatch ->
-                val isSelected = if (swatch.hex == null) {
-                    selectedHex.isNullOrBlank()
-                } else {
-                    selectedHex.equals(swatch.hex, ignoreCase = true)
-                }
-                ColorDotButton(
-                    swatch = swatch,
-                    selected = isSelected,
-                    onClick = { onSelectHex(swatch.hex) }
-                )
-            }
-
-            if (wallpaperSwatches.isNotEmpty()) {
-                Box(
-                    modifier = Modifier
-                        .width(1.dp)
-                        .height(18.dp)
-                        .background(AetherColors.Outline)
-                )
-                wallpaperSwatches.forEach { swatch ->
-                    val isSelected = selectedHex.equals(swatch.hex, ignoreCase = true)
-                    ColorDotButton(
-                        swatch = swatch,
-                        selected = isSelected,
-                        onClick = { onSelectHex(swatch.hex) }
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
+        ) {
+            if (!primaryLabel.isNullOrBlank() && secondarySwatches.isNotEmpty()) {
+                BasicText(
+                    text = primaryLabel,
+                    style = AetherTypography.MicroLabel.copy(
+                        color = AetherColors.LabelTertiary,
+                        fontWeight = FontWeight.Medium
                     )
-                }
+                )
             }
-
-            val isCustomHexSelected = !selectedHex.isNullOrBlank() &&
-                allSwatches.none { it.hex.equals(selectedHex, ignoreCase = true) }
-            val hexActive = showHexInput || isCustomHexSelected
-            Box(
-                modifier = Modifier
-                    .heightIn(min = 48.dp)
-                    .tactileClick(onClick = onToggleHexInput),
-                contentAlignment = Alignment.Center
-            ) {
-                Box(
+            val scrollState = rememberScrollState()
+            Box(modifier = Modifier.fillMaxWidth()) {
+                Row(
                     modifier = Modifier
-                        .height(32.dp)
-                        .clip(CircleShape)
-                        .background(
-                            if (hexActive) AetherColors.Accent
-                            else AetherColors.SurfaceSecondary
-                        )
-                        .border(0.5.dp, AetherColors.Hairline, CircleShape)
-                        .padding(horizontal = 12.dp),
-                    contentAlignment = Alignment.Center
+                        .fillMaxWidth()
+                        .horizontalScroll(scrollState)
+                        .padding(end = 14.dp),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
                 ) {
-                    BasicText(
-                        text = "#HEX",
-                        style = AetherTypography.TabLabel.copy(
-                            color = if (hexActive) AetherColors.OnAccent else AetherColors.LabelPrimary,
-                            fontWeight = if (hexActive) FontWeight.Bold else FontWeight.SemiBold
+                    swatches.forEach { swatch ->
+                        val isSelected = if (swatch.hex == null) {
+                            selectedHex.isNullOrBlank()
+                        } else {
+                            selectedHex.equals(swatch.hex, ignoreCase = true)
+                        }
+                        ColorDotButton(
+                            swatch = swatch,
+                            selected = isSelected,
+                            onClick = { onSelectHex(swatch.hex) }
                         )
+                    }
+
+                    if (wallpaperSwatches.isNotEmpty()) {
+                        Box(
+                            modifier = Modifier
+                                .width(1.dp)
+                                .height(18.dp)
+                                .background(AetherColors.Outline)
+                        )
+                        wallpaperSwatches.forEach { swatch ->
+                            val isSelected = selectedHex.equals(swatch.hex, ignoreCase = true)
+                            ColorDotButton(
+                                swatch = swatch,
+                                selected = isSelected,
+                                onClick = { onSelectHex(swatch.hex) }
+                            )
+                        }
+                    }
+
+                    val isCustomHexSelected = !selectedHex.isNullOrBlank() &&
+                        allSwatches.none { it.hex.equals(selectedHex, ignoreCase = true) }
+                    val hexActive = showHexInput || isCustomHexSelected
+                    Box(
+                        modifier = Modifier
+                            .heightIn(min = 40.dp)
+                            .tactileClick(onClick = onToggleHexInput),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(
+                            modifier = Modifier
+                                .height(30.dp)
+                                .clip(CircleShape)
+                                .background(
+                                    if (hexActive) AetherColors.Accent
+                                    else AetherColors.SurfaceSecondary
+                                )
+                                .border(0.5.dp, AetherColors.Hairline, CircleShape)
+                                .padding(horizontal = 12.dp),
+                            contentAlignment = Alignment.Center
+                        ) {
+                            BasicText(
+                                text = "#HEX",
+                                style = AetherTypography.TabLabel.copy(
+                                    color = if (hexActive) AetherColors.OnAccent else AetherColors.LabelPrimary,
+                                    fontWeight = if (hexActive) FontWeight.Bold else FontWeight.SemiBold
+                                )
+                            )
+                        }
+                    }
+                }
+                if (scrollState.canScrollForward) {
+                    Box(
+                        modifier = Modifier
+                            .align(Alignment.CenterEnd)
+                            .width(24.dp)
+                            .height(40.dp)
+                            .background(
+                                androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                    listOf(Color.Transparent, AetherColors.SurfaceElevated)
+                                )
+                            )
                     )
                 }
             }
-        }
-            if (scrollState.canScrollForward) {
-                Box(
-                    modifier = Modifier
-                        .align(Alignment.CenterEnd)
-                        .width(24.dp)
-                        .height(48.dp)
-                        .background(
-                            androidx.compose.ui.graphics.Brush.horizontalGradient(
-                                listOf(Color.Transparent, AetherColors.SurfaceElevated)
-                            )
+
+            if (secondarySwatches.isNotEmpty()) {
+                if (!secondaryLabel.isNullOrBlank()) {
+                    BasicText(
+                        text = secondaryLabel,
+                        style = AetherTypography.MicroLabel.copy(
+                            color = AetherColors.LabelTertiary,
+                            fontWeight = FontWeight.Medium
                         )
-                )
+                    )
+                }
+                val secScroll = rememberScrollState()
+                Box(modifier = Modifier.fillMaxWidth()) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .horizontalScroll(secScroll)
+                            .padding(end = 14.dp),
+                        horizontalArrangement = Arrangement.spacedBy(10.dp),
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        secondarySwatches.forEach { swatch ->
+                            val isSelected = selectedHex.equals(swatch.hex, ignoreCase = true)
+                            ColorDotButton(
+                                swatch = swatch,
+                                selected = isSelected,
+                                onClick = { onSelectHex(swatch.hex) }
+                            )
+                        }
+                    }
+                    if (secScroll.canScrollForward) {
+                        Box(
+                            modifier = Modifier
+                                .align(Alignment.CenterEnd)
+                                .width(24.dp)
+                                .height(34.dp)
+                                .background(
+                                    androidx.compose.ui.graphics.Brush.horizontalGradient(
+                                        listOf(Color.Transparent, AetherColors.SurfaceElevated)
+                                    )
+                                )
+                        )
+                    }
+                }
             }
         }
 

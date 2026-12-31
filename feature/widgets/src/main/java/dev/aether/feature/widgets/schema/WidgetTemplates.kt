@@ -106,7 +106,7 @@ object WidgetTemplates {
             fillColor = CARD_BG
         )
 
-        return when (template) {
+        val rawPreset = when (template) {
             WidgetStarterTemplate.BLANK -> WidgetPreset(
                 schemaVersion = 2,
                 id = slug,
@@ -172,6 +172,217 @@ object WidgetTemplates {
                 backdrop = backdrop,
                 preset = canvasPreset
             )
+        }
+        return rawPreset.copy(
+            palette = NEUTRAL_DARK_PALETTE,
+            layers = organizeTemplateLayers(rawPreset.layers, rawPreset.canvas)
+        )
+    }
+
+    private val NEUTRAL_DARK_PALETTE = WidgetPaletteSpec(
+        name = "Neutral Dark",
+        active = mapOf(
+            "lowest" to "#FF121214",
+            "low" to CARD_BG,
+            "base" to DIAL_BG,
+            "high" to SURFACE_CHIP,
+            "highest" to TRACK_COLOR,
+            "ink" to INK_PRIMARY,
+            "muted" to INK_SECONDARY,
+            "outline" to INK_MUTED,
+            "primary" to INK_PRIMARY,
+            "on_pri" to INK_ON_ACCENT
+        ),
+        contrast = mapOf(
+            "lowest" to "#FFFFFFFF",
+            "low" to "#FFF5F5F7",
+            "base" to "#FFEEEEF2",
+            "high" to "#FFE4E4E8",
+            "highest" to "#FFD4D4DA",
+            "ink" to "#FF161618",
+            "muted" to "#FF5E5E66",
+            "outline" to "#FF8A8A94",
+            "primary" to "#FF161618",
+            "on_pri" to "#FFF5F5F7"
+        )
+    )
+
+    private val TEMPLATE_CAT_Z_ORDER = mapOf(
+        "Tiles & Shapes" to 0,
+        "Media Art" to 1,
+        "Meters & Bars" to 2,
+        "Clock Digits" to 3,
+        "Accent & Dots" to 4,
+        "Controls & Toggles" to 5,
+        "Icons" to 6,
+        "Date & Labels" to 7
+    )
+
+    private fun isFullBleedRectBackdrop(layer: WidgetLayer, cw: Float, ch: Float): Boolean {
+        if (layer !is ShapeLayer || !layer.shape.equals("rect", true)) return false
+        if (!layer.maskMode.equals("none", true) || layer.strokeWidth > 0f) return false
+        return layer.x <= 4f && layer.y <= 4f && layer.width >= cw - 8f && layer.height >= ch - 8f
+    }
+
+    private fun splitAtomicUnits(layers: List<WidgetLayer>): List<List<WidgetLayer>> {
+        val units = mutableListOf<List<WidgetLayer>>()
+        var i = 0
+        while (i < layers.size) {
+            val cur = layers[i]
+            val maskMode = when (cur) {
+                is ShapeLayer -> cur.maskMode
+                is PathLayer -> cur.maskMode
+                else -> "none"
+            }
+            if (maskMode.equals("clip_next", true) && i + 1 < layers.size) {
+                units += listOf(cur, layers[i + 1])
+                i += 2
+            } else {
+                units += listOf(cur)
+                i += 1
+            }
+        }
+        return units
+    }
+
+    private fun classifyTemplateUnit(unit: List<WidgetLayer>): String {
+        if (unit.any { it is ImageLayer }) return "Media Art"
+        val hasToggleFormula = unit.any { layer ->
+            val texts = when (layer) {
+                is ShapeLayer -> listOf(layer.fillColor.orEmpty(), layer.strokeColor.orEmpty(), layer.visibleWhen.orEmpty())
+                is PathLayer -> listOf(layer.fillColor.orEmpty(), layer.strokeColor.orEmpty(), layer.visibleWhen.orEmpty())
+                is TextLayer -> listOf(layer.text, layer.color, layer.visibleWhen.orEmpty())
+                else -> emptyList()
+            }
+            texts.any { it.contains("nc(") || it.contains("si(ringer)") || it.contains("bi(charging)") }
+        }
+        if (hasToggleFormula) return "Controls & Toggles"
+        if (unit.any { it is ShapeLayer && (it.shape.equals("bar", true) || it.shape.equals("arc", true)) }) {
+            return "Meters & Bars"
+        }
+        if (unit.any { it is PathLayer }) return "Icons"
+        if (unit.any { it is TextLayer }) return "Date & Labels"
+        return "Tiles & Shapes"
+    }
+
+    private fun unitBounds(unit: List<WidgetLayer>): FloatArray {
+        var minX = Float.MAX_VALUE
+        var minY = Float.MAX_VALUE
+        var maxX = -Float.MAX_VALUE
+        var maxY = -Float.MAX_VALUE
+        for (l in unit) {
+            if (l.x < minX) minX = l.x
+            if (l.y < minY) minY = l.y
+            if (l.x + l.width > maxX) maxX = l.x + l.width
+            if (l.y + l.height > maxY) maxY = l.y + l.height
+        }
+        return floatArrayOf(minX, minY, maxX, maxY)
+    }
+
+    private fun boxesOverlap(a: FloatArray, b: FloatArray): Boolean =
+        a[0] < b[2] - 0.5f && a[2] > b[0] + 0.5f && a[1] < b[3] - 0.5f && a[3] > b[1] + 0.5f
+
+    private fun mutuallyExclusiveVisibility(a: List<WidgetLayer>, b: List<WidgetLayer>): Boolean {
+        if (a.size != 1 || b.size != 1) return false
+        val va = a[0].visibleWhen?.replace(" ", "").orEmpty()
+        val vb = b[0].visibleWhen?.replace(" ", "").orEmpty()
+        if (va.isEmpty() || vb.isEmpty()) return false
+        val regex = Regex("^\\\$if\\(([^,]+),([01]),([01])\\)\\\$")
+        val ma = regex.matchEntire(va) ?: return false
+        val mb = regex.matchEntire(vb) ?: return false
+        return ma.groupValues[1] == mb.groupValues[1] &&
+            ma.groupValues[2] != mb.groupValues[2] &&
+            ma.groupValues[3] != mb.groupValues[3]
+    }
+
+    private fun isOrderSafe(
+        ordered: List<Triple<Int, String, List<WidgetLayer>>>,
+        bounds: Map<Int, FloatArray>
+    ): Boolean {
+        for (i in ordered.indices) {
+            val (oi, _, ui) = ordered[i]
+            val bi = bounds.getValue(oi)
+            for (j in i + 1 until ordered.size) {
+                val (oj, _, uj) = ordered[j]
+                val bj = bounds.getValue(oj)
+                if (oi > oj && boxesOverlap(bi, bj) && !mutuallyExclusiveVisibility(ui, uj)) {
+                    return false
+                }
+            }
+        }
+        return true
+    }
+
+    private fun makeFreeGroup(name: String, cw: Float, ch: Float, children: List<WidgetLayer>) = GroupLayer(
+        name = name,
+        x = 0f,
+        y = 0f,
+        width = cw,
+        height = ch,
+        layoutMode = "free",
+        children = children
+    )
+
+    internal fun organizeTemplateLayers(layers: List<WidgetLayer>, canvas: CanvasSpec): List<WidgetLayer> {
+        if (layers.isEmpty() || layers.any { it is GroupLayer }) return layers
+        val cw = canvas.width
+        val ch = canvas.height
+        val backdrop = if (isFullBleedRectBackdrop(layers[0], cw, ch)) listOf(layers[0]) else emptyList()
+        val body = if (backdrop.isNotEmpty()) layers.drop(1) else layers
+        if (body.isEmpty()) return layers
+
+        val units = splitAtomicUnits(body)
+        val indexed = units.mapIndexed { idx, unit -> Triple(idx, classifyTemplateUnit(unit), unit) }
+        val bounds = indexed.associate { (idx, _, unit) -> idx to unitBounds(unit) }
+
+        val zCats = indexed.map { it.second }.distinct().sortedBy { TEMPLATE_CAT_Z_ORDER[it] ?: 50 }
+        val zOrdered = zCats.flatMap { cat -> indexed.filter { it.second == cat } }
+
+        val seenCats = indexed.map { it.second }.distinct()
+        val seenOrdered = seenCats.flatMap { cat -> indexed.filter { it.second == cat } }
+
+        val safeMerged = when {
+            isOrderSafe(zOrdered, bounds) -> zOrdered
+            isOrderSafe(seenOrdered, bounds) -> seenOrdered
+            else -> null
+        }
+
+        val subgroups = mutableListOf<WidgetLayer>()
+        if (safeMerged != null) {
+            val buckets = linkedMapOf<String, MutableList<WidgetLayer>>()
+            for ((_, cat, unit) in safeMerged) {
+                buckets.getOrPut(cat) { mutableListOf() }.addAll(unit)
+            }
+            for ((cat, items) in buckets) {
+                subgroups += makeFreeGroup(cat, cw, ch, items)
+            }
+        } else {
+            var curCat: String? = null
+            val curItems = mutableListOf<WidgetLayer>()
+            val runCounts = mutableMapOf<String, Int>()
+            fun flush() {
+                val c = curCat ?: return
+                if (curItems.isEmpty()) return
+                val nextCount = (runCounts[c] ?: 0) + 1
+                runCounts[c] = nextCount
+                val label = if (nextCount == 1) c else "$c $nextCount"
+                subgroups += makeFreeGroup(label, cw, ch, curItems.toList())
+                curItems.clear()
+            }
+            for ((_, cat, unit) in indexed) {
+                if (cat != curCat) {
+                    flush()
+                    curCat = cat
+                }
+                curItems.addAll(unit)
+            }
+            flush()
+        }
+
+        return if (subgroups.size == 1) {
+            backdrop + subgroups
+        } else {
+            backdrop + listOf(makeFreeGroup("Content", cw, ch, subgroups))
         }
     }
 

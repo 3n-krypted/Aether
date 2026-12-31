@@ -54,6 +54,7 @@ import androidx.compose.material.icons.rounded.ChevronRight
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.PhotoLibrary
+import androidx.compose.material.icons.rounded.SwapHoriz
 import androidx.compose.material.icons.rounded.TextFields
 import androidx.compose.material3.Surface
 import androidx.compose.material3.ripple
@@ -124,70 +125,11 @@ import kotlin.math.abs
 import kotlin.math.min
 import kotlin.math.roundToInt
 
-private data class BuilderSwatch(
-    val label: String,
-    val hex: String?,
-    val isTransparent: Boolean = false
-)
-
-private val GRADIENT_END_SWATCHES = listOf(
-    BuilderSwatch("Obsidian", "#0A0A0D"),
-    BuilderSwatch("Graphite", "#2A2A32"),
-    BuilderSwatch("Midnight", "#121A2C"),
-    BuilderSwatch("Warm", "#2C221E"),
-    BuilderSwatch("Steel", "#4A4B54"),
-    BuilderSwatch("Ivory", "#E1E0DC")
-)
-
-private val LAYER_COLOR_SWATCHES = listOf(
-    BuilderSwatch("Ivory", "#E1E0DC"),
-    BuilderSwatch("White", "#FFFFFF"),
-    BuilderSwatch("Muted", "#989792"),
-    BuilderSwatch("Graphite", "#26262C"),
-    BuilderSwatch("Obsidian", "#0B0B0D"),
-    BuilderSwatch("Orange", "#FF6A2B"),
-    BuilderSwatch("Ice", "#5AC8FA"),
-    BuilderSwatch("Green", "#7FD99B")
-)
-
-private val TEXT_FILL_SWATCHES = listOf(
-    BuilderSwatch("Hollow", "#00000000", isTransparent = true),
-    BuilderSwatch("Ivory", "#E1E0DC"),
-    BuilderSwatch("White", "#FFFFFF"),
-    BuilderSwatch("Muted", "#989792"),
-    BuilderSwatch("Graphite", "#26262C"),
-    BuilderSwatch("Obsidian", "#0B0B0D"),
-    BuilderSwatch("Orange", "#FF6A2B"),
-    BuilderSwatch("Ice", "#5AC8FA"),
-    BuilderSwatch("Green", "#7FD99B")
-)
-
-private val SHADOW_COLOR_SWATCHES = listOf(
-    BuilderSwatch("Soft Black", "#66000000"),
-    BuilderSwatch("Deep Black", "#B3000000"),
-    BuilderSwatch("Ivory Glow", "#88E1E0DC"),
-    BuilderSwatch("White Glow", "#88FFFFFF"),
-    BuilderSwatch("Orange Glow", "#88FF6A2B"),
-    BuilderSwatch("Ice Glow", "#885AC8FA"),
-    BuilderSwatch("Green Glow", "#887FD99B")
-)
-
-private val TRACK_COLOR_SWATCHES = listOf(
-    BuilderSwatch("None", null),
-    BuilderSwatch("Dark", "#FF2A2A30"),
-    BuilderSwatch("Subtle", "#33FFFFFF"),
-    BuilderSwatch("Smoke", "#22E1E0DC"),
-    BuilderSwatch("Charcoal", "#FF1B1B1F")
-)
-
-private val TINT_SWATCHES = listOf(
-    BuilderSwatch("None", null),
-    BuilderSwatch("Ivory", "#E1E0DC"),
-    BuilderSwatch("White", "#FFFFFF"),
-    BuilderSwatch("Muted", "#989792"),
-    BuilderSwatch("Orange", "#FF6A2B"),
-    BuilderSwatch("Ice", "#5AC8FA"),
-    BuilderSwatch("Green", "#7FD99B")
+private val EMPTY_STUDIO_PALETTE = ThemePaletteSwatches(
+    theme = emptyList(),
+    contrast = emptyList(),
+    neutrals = WidgetStudioGroupTools.NEUTRAL_SWATCHES,
+    fromMetadata = false
 )
 
 private val SHAPE_KINDS = listOf(
@@ -254,8 +196,12 @@ private val IMAGE_SCALES = listOf(
     "fit" to "Fit"
 )
 
-private val LocalBuilderQuickColors = compositionLocalOf<List<String>> { emptyList() }
+private val LocalStudioPalette = compositionLocalOf<ThemePaletteSwatches?> { null }
 private val LocalRecordRecentColor = compositionLocalOf<(String?) -> Unit> { {} }
+
+@Composable
+private fun currentStudioPalette(): ThemePaletteSwatches =
+    LocalStudioPalette.current ?: EMPTY_STUDIO_PALETTE
 
 @Composable
 internal fun BuilderEditTab(
@@ -284,14 +230,8 @@ internal fun BuilderEditTab(
     val selectedLayer = state.selectedLayer
     val layerKey = selectedPath?.joinToString(".") ?: "canvas"
     var showTokenSheet by remember { mutableStateOf(false) }
-    val wallpaperColors = remember(wallpaperPalette) {
-        (wallpaperPalette.accents + wallpaperPalette.surfaceTints + wallpaperPalette.textColors)
-            .mapNotNull { it.hex }
-            .distinct()
-            .take(8)
-    }
-    val mergedQuickColors = remember(state.recentColors, wallpaperColors) {
-        (state.recentColors + wallpaperColors).distinct().take(10)
+    val studioPalette = remember(state.preset) {
+        WidgetStudioGroupTools.resolveStudioPalette(state.preset)
     }
 
     LaunchedEffect(layerKey, selectedLayer is TextLayer) {
@@ -302,7 +242,7 @@ internal fun BuilderEditTab(
 
     val recordRecentColor = remember(state) { { hex: String? -> state.recordRecentColor(hex) } }
     CompositionLocalProvider(
-        LocalBuilderQuickColors provides mergedQuickColors,
+        LocalStudioPalette provides studioPalette,
         LocalRecordRecentColor provides recordRecentColor
     ) {
     Column(
@@ -568,7 +508,7 @@ private fun ShapeEditSection(
         BuilderColorSection(
             title = "Fill Color",
             currentHex = layer.fillColor,
-            swatches = LAYER_COLOR_SWATCHES,
+            swatches = currentStudioPalette().primary,
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "shape_fill_$layerKey",
@@ -649,7 +589,7 @@ private fun ShapeEditSection(
             BuilderSwatchStripSection(
                 title = "Gradient Start",
                 currentHex = startHex,
-                swatches = LAYER_COLOR_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -662,7 +602,7 @@ private fun ShapeEditSection(
             BuilderSwatchStripSection(
                 title = "Gradient End",
                 currentHex = endHex,
-                swatches = GRADIENT_END_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -749,7 +689,7 @@ private fun ShapeEditSection(
     BuilderColorSection(
         title = "Stroke Color",
         currentHex = layer.strokeColor,
-        swatches = LAYER_COLOR_SWATCHES,
+        swatches = currentStudioPalette().primary,
         nullable = true,
         ignoreAlphaForMatch = true,
         resetKey = "shape_stroke_$layerKey",
@@ -833,8 +773,9 @@ private fun ShapeEditSection(
         BuilderColorSection(
             title = "Track Color",
             currentHex = layer.trackColor,
-            swatches = TRACK_COLOR_SWATCHES,
+            swatches = listOf(BuilderSwatch("None", null)) + WidgetStudioGroupTools.buildTrackSwatches(currentStudioPalette()),
             nullable = false,
+            usePaletteSecondary = false,
             ignoreAlphaForMatch = false,
             resetKey = "shape_track_$layerKey",
             isParentScrolling = isParentScrolling,
@@ -1377,6 +1318,8 @@ private fun TextEditSection(
                     }
                 }
             )
+            val gradDefaultStart = currentStudioPalette().defaultAccentHex
+            val gradDefaultEnd = currentStudioPalette().defaultBorderHex
             BuilderChip(
                 label = "Gradient",
                 selected = textGradEnabled,
@@ -1384,12 +1327,12 @@ private fun TextEditSection(
                 onClick = {
                     state.updateSelectedLayer { current ->
                         if (current !is TextLayer) return@updateSelectedLayer current
-                        val base = current.color.takeUnless { isTransparentHex(it) } ?: "#FF5AC8FA"
+                        val base = current.color.takeUnless { isTransparentHex(it) } ?: gradDefaultStart
                         current.copy(
                             fillGradient = current.fillGradient ?: GradientSpec(
                                 type = "linear",
                                 angle = 135f,
-                                colors = listOf(base, "#FF0A84FF")
+                                colors = listOf(base, gradDefaultEnd)
                             )
                         )
                     }
@@ -1402,7 +1345,7 @@ private fun TextEditSection(
         BuilderColorSection(
             title = "Fill Color",
             currentHex = layer.color,
-            swatches = TEXT_FILL_SWATCHES,
+            swatches = listOf(BuilderSwatch("Hollow", "#00000000", isTransparent = true)) + currentStudioPalette().primary,
             nullable = false,
             ignoreAlphaForMatch = true,
             resetKey = "text_color_$layerKey",
@@ -1463,9 +1406,11 @@ private fun TextEditSection(
             onValueChangeFinished = { state.commitGestureTransaction() }
         )
     } else {
-        val grad = layer.fillGradient ?: GradientSpec(colors = listOf("#FF5AC8FA", "#FF0A84FF"))
-        val startHex = grad.colors.getOrNull(0) ?: "#FF5AC8FA"
-        val endHex = grad.colors.getOrNull(1) ?: "#FF0A84FF"
+        val gradDefaultStart = currentStudioPalette().defaultAccentHex
+        val gradDefaultEnd = currentStudioPalette().defaultBorderHex
+        val grad = layer.fillGradient ?: GradientSpec(colors = listOf(gradDefaultStart, gradDefaultEnd))
+        val startHex = grad.colors.getOrNull(0) ?: gradDefaultStart
+        val endHex = grad.colors.getOrNull(1) ?: gradDefaultEnd
         Column(
             modifier = Modifier
                 .fillMaxWidth()
@@ -1487,7 +1432,7 @@ private fun TextEditSection(
             BuilderSwatchStripSection(
                 title = "Gradient Start",
                 currentHex = startHex,
-                swatches = LAYER_COLOR_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -1500,7 +1445,7 @@ private fun TextEditSection(
             BuilderSwatchStripSection(
                 title = "Gradient End",
                 currentHex = endHex,
-                swatches = GRADIENT_END_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -1535,7 +1480,7 @@ private fun TextEditSection(
     BuilderColorSection(
         title = "Stroke Color",
         currentHex = layer.strokeColor,
-        swatches = LAYER_COLOR_SWATCHES,
+        swatches = currentStudioPalette().primary,
         nullable = true,
         ignoreAlphaForMatch = true,
         resetKey = "text_stroke_$layerKey",
@@ -1969,7 +1914,7 @@ private fun ImageEditSection(
     BuilderColorSection(
         title = "Tint",
         currentHex = layer.tint,
-        swatches = TINT_SWATCHES,
+        swatches = listOf(BuilderSwatch("None", null)) + currentStudioPalette().primary,
         nullable = false,
         ignoreAlphaForMatch = false,
         resetKey = "image_tint_$layerKey",
@@ -2213,7 +2158,7 @@ private fun PathEditSection(
         BuilderColorSection(
             title = "Fill Color",
             currentHex = layer.fillColor,
-            swatches = LAYER_COLOR_SWATCHES,
+            swatches = currentStudioPalette().primary,
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "path_fill_$layerKey",
@@ -2292,7 +2237,7 @@ private fun PathEditSection(
             BuilderSwatchStripSection(
                 title = "Gradient Start",
                 currentHex = startHex,
-                swatches = LAYER_COLOR_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -2305,7 +2250,7 @@ private fun PathEditSection(
             BuilderSwatchStripSection(
                 title = "Gradient End",
                 currentHex = endHex,
-                swatches = GRADIENT_END_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -2380,7 +2325,7 @@ private fun PathEditSection(
         BuilderColorSection(
             title = "Stroke Color",
             currentHex = layer.strokeColor,
-            swatches = LAYER_COLOR_SWATCHES,
+            swatches = currentStudioPalette().primary,
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "path_stroke_$layerKey",
@@ -2443,7 +2388,7 @@ private fun PathEditSection(
             BuilderSwatchStripSection(
                 title = "Stroke Start",
                 currentHex = sStart,
-                swatches = LAYER_COLOR_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -2456,7 +2401,7 @@ private fun PathEditSection(
             BuilderSwatchStripSection(
                 title = "Stroke End",
                 currentHex = sEnd,
-                swatches = GRADIENT_END_SWATCHES,
+                swatches = currentStudioPalette().primary,
                 onSelect = { hex ->
                     if (hex == null) return@BuilderSwatchStripSection
                     state.updateSelectedLayer { current ->
@@ -2768,8 +2713,9 @@ private fun BuilderShadowSection(
             BuilderColorSection(
                 title = "Shadow Color",
                 currentHex = current.color,
-                swatches = SHADOW_COLOR_SWATCHES,
+                swatches = WidgetStudioGroupTools.buildShadowSwatches(currentStudioPalette()),
                 nullable = false,
+                usePaletteSecondary = false,
                 ignoreAlphaForMatch = false,
                 resetKey = resetKey,
                 isParentScrolling = isParentScrolling,
@@ -2852,6 +2798,7 @@ private fun BuilderColorSection(
     currentHex: String?,
     swatches: List<BuilderSwatch>,
     nullable: Boolean,
+    usePaletteSecondary: Boolean = true,
     ignoreAlphaForMatch: Boolean,
     resetKey: String,
     isParentScrolling: Boolean = false,
@@ -2862,9 +2809,10 @@ private fun BuilderColorSection(
     onCommitHex: (() -> Unit)? = null
 ) {
     val haptics = rememberAetherHaptics()
+    val studioPalette = currentStudioPalette()
     var showHexInput by remember(resetKey) { mutableStateOf(false) }
     var showHsbPicker by remember(resetKey) { mutableStateOf(false) }
-    var hexDraft by remember(resetKey) { mutableStateOf(currentHex ?: "#E1E0DC") }
+    var hexDraft by remember(resetKey) { mutableStateOf(currentHex ?: studioPalette.defaultTextHex) }
     var hsbH by remember(resetKey) { mutableStateOf(210f) }
     var hsbS by remember(resetKey) { mutableStateOf(0.5f) }
     var hsbV by remember(resetKey) { mutableStateOf(0.9f) }
@@ -2915,29 +2863,27 @@ private fun BuilderColorSection(
         }
     }
 
-    val quickColors = LocalBuilderQuickColors.current
+    val secondarySwatches = remember(usePaletteSecondary, studioPalette, effectiveSwatches) {
+        if (!usePaletteSecondary) emptyList()
+        else {
+            val primaryHexes = effectiveSwatches.mapNotNull { it.hex?.uppercase(Locale.US) }.toSet()
+            studioPalette.secondary.filter { it.hex == null || it.hex.uppercase(Locale.US) !in primaryHexes }
+        }
+    }
+    val primaryLabel = if (studioPalette.fromMetadata) "Theme" else "Extracted"
+    val secondaryLabel = if (studioPalette.contrast.isNotEmpty()) "Contrast · Neutrals" else "Neutrals"
     val recordColor = LocalRecordRecentColor.current
 
     fun submitHex() {
         val normalized = normalizeBuilderHex(hexDraft)
         if (normalized == null) {
-            onBanner("Enter valid hex like #E1E0DC", AetherBannerTone.ERROR)
+            onBanner("Enter valid hex like ${studioPalette.defaultTextHex}", AetherBannerTone.ERROR)
         } else {
             haptics.confirm()
             recordColor(normalized)
             onApplyHex(normalized)
             showHexInput = false
         }
-    }
-
-    val mergedSwatches = remember(effectiveSwatches, quickColors) {
-        val existing = effectiveSwatches.mapNotNull { it.hex?.uppercase(Locale.US) }.toSet()
-        val extras = quickColors.mapNotNull { hex ->
-            val norm = normalizeBuilderHex(hex) ?: return@mapNotNull null
-            if (norm in existing) null
-            else BuilderSwatch(norm, norm)
-        }
-        if (extras.isEmpty()) effectiveSwatches else effectiveSwatches + extras
     }
 
     BuilderSection(
@@ -3010,27 +2956,73 @@ private fun BuilderColorSection(
             }
         }
     ) {
-        Row(
-            modifier = Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(10.dp),
-            verticalAlignment = Alignment.CenterVertically
+        Column(
+            modifier = Modifier.fillMaxWidth(),
+            verticalArrangement = Arrangement.spacedBy(6.dp)
         ) {
-            mergedSwatches.forEach { swatch ->
-                val isSelected = matchesSwatchHex(
-                    current = currentHex,
-                    swatchHex = swatch.hex,
-                    ignoreAlphaForOpaque = ignoreAlphaForMatch
+            if (secondarySwatches.isNotEmpty()) {
+                BasicText(
+                    text = primaryLabel,
+                    style = AetherTypography.MicroLabel.copy(
+                        color = AetherColors.LabelTertiary,
+                        fontWeight = FontWeight.Medium
+                    )
                 )
-                BuilderSwatchDot(
-                    swatch = swatch,
-                    selected = isSelected,
-                    onClick = {
-                        recordColor(swatch.hex)
-                        onSelectColor(swatch.hex)
+            }
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                effectiveSwatches.forEach { swatch ->
+                    val isSelected = matchesSwatchHex(
+                        current = currentHex,
+                        swatchHex = swatch.hex,
+                        ignoreAlphaForOpaque = ignoreAlphaForMatch
+                    )
+                    BuilderSwatchDot(
+                        swatch = swatch,
+                        selected = isSelected,
+                        onClick = {
+                            recordColor(swatch.hex)
+                            onSelectColor(swatch.hex)
+                        }
+                    )
+                }
+            }
+            if (secondarySwatches.isNotEmpty()) {
+                BasicText(
+                    text = secondaryLabel,
+                    style = AetherTypography.MicroLabel.copy(
+                        color = AetherColors.LabelTertiary,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+                Row(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .horizontalScroll(rememberScrollState()),
+                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    secondarySwatches.forEach { swatch ->
+                        val isSelected = matchesSwatchHex(
+                            current = currentHex,
+                            swatchHex = swatch.hex,
+                            ignoreAlphaForOpaque = ignoreAlphaForMatch
+                        )
+                        BuilderSwatchDot(
+                            swatch = swatch,
+                            selected = isSelected,
+                            onClick = {
+                                recordColor(swatch.hex)
+                                onSelectColor(swatch.hex)
+                            }
+                        )
                     }
-                )
+                }
             }
         }
 
@@ -3201,9 +3193,17 @@ private fun BuilderSwatchStripSection(
     ignoreAlphaForMatch: Boolean = false,
     onSelect: (String?) -> Unit
 ) {
+    val studioPalette = currentStudioPalette()
+    val secondarySwatches = remember(studioPalette, swatches) {
+        val primaryHexes = swatches.mapNotNull { it.hex?.uppercase(Locale.US) }.toSet()
+        studioPalette.secondary.filter { it.hex == null || it.hex.uppercase(Locale.US) !in primaryHexes }
+    }
+    val primaryLabel = if (studioPalette.fromMetadata) "Theme" else "Extracted"
+    val secondaryLabel = if (studioPalette.contrast.isNotEmpty()) "Contrast · Neutrals" else "Neutrals"
+
     Column(
         modifier = Modifier.fillMaxWidth(),
-        verticalArrangement = Arrangement.spacedBy(7.dp)
+        verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
         BasicText(
             text = title,
@@ -3212,6 +3212,15 @@ private fun BuilderSwatchStripSection(
                 fontWeight = FontWeight.Medium
             )
         )
+        if (secondarySwatches.isNotEmpty()) {
+            BasicText(
+                text = primaryLabel,
+                style = AetherTypography.MicroLabel.copy(
+                    color = AetherColors.LabelTertiary,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+        }
         Row(
             modifier = Modifier
                 .fillMaxWidth()
@@ -3230,6 +3239,35 @@ private fun BuilderSwatchStripSection(
                     selected = isSelected,
                     onClick = { onSelect(swatch.hex) }
                 )
+            }
+        }
+        if (secondarySwatches.isNotEmpty()) {
+            BasicText(
+                text = secondaryLabel,
+                style = AetherTypography.MicroLabel.copy(
+                    color = AetherColors.LabelTertiary,
+                    fontWeight = FontWeight.Medium
+                )
+            )
+            Row(
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .horizontalScroll(rememberScrollState()),
+                horizontalArrangement = Arrangement.spacedBy(10.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                secondarySwatches.forEach { swatch ->
+                    val isSelected = matchesSwatchHex(
+                        current = currentHex,
+                        swatchHex = swatch.hex,
+                        ignoreAlphaForOpaque = ignoreAlphaForMatch
+                    )
+                    BuilderSwatchDot(
+                        swatch = swatch,
+                        selected = isSelected,
+                        onClick = { onSelect(swatch.hex) }
+                    )
+                }
             }
         }
     }
@@ -3380,32 +3418,226 @@ private fun GroupEditSection(
         onValueChangeFinished = { state.commitGestureTransaction() }
     )
 
+    val studioPalette = currentStudioPalette()
+    val hasContrastSwap = remember(state.preset.palette) {
+        WidgetStudioGroupTools.buildContrastColorMap(state.preset.palette).isNotEmpty()
+    }
+    var recolorScope by remember(layerKey) {
+        mutableStateOf(WidgetStudioGroupTools.recommendedRecolorScope(layer))
+    }
+    var skipDynamicFormulas by remember(layerKey) { mutableStateOf(true) }
+    var fillDragBaseline by remember(layerKey) { mutableStateOf<GroupLayer?>(null) }
+    var strokeDragBaseline by remember(layerKey) { mutableStateOf<GroupLayer?>(null) }
+    val dynamicCount = remember(layer) { WidgetStudioGroupTools.countDynamicColorChildren(layer) }
+    val uniformFillHex = remember(layer) { WidgetStudioGroupTools.uniformGroupFillHex(layer) }
+
+    fun announceRecolor(result: GroupRecolorResult) {
+        when {
+            result.updatedCount == 0 && result.skippedDynamicCount > 0 ->
+                onBanner(
+                    "Skipped ${result.skippedDynamicCount} dynamic layer(s) · Turn off Skip dynamic to override",
+                    AetherBannerTone.INFO
+                )
+            result.updatedCount == 0 ->
+                onBanner("No matching layers in ${recolorScope.label}", AetherBannerTone.INFO)
+            else -> {
+                val msg = buildString {
+                    append("Recolored ${result.updatedCount} layer(s)")
+                    if (result.skippedDynamicCount > 0) {
+                        append(" · Skipped ${result.skippedDynamicCount} dynamic")
+                    }
+                    if (result.updatedCount >= 5) {
+                        append(" · Tap Undo to revert")
+                    }
+                }
+                onBanner(msg, AetherBannerTone.INFO)
+            }
+        }
+    }
+
+    if (hasContrastSwap) {
+        BuilderActionChip(
+            label = "Swap Contrast in Group",
+            icon = Icons.Rounded.SwapHoriz,
+            modifier = Modifier.fillMaxWidth(),
+            onClick = {
+                val (swapped, changes) = WidgetStudioGroupTools.swapContrastOnGroup(layer, state.preset.palette)
+                if (changes > 0) {
+                    state.updateSelectedLayer { current ->
+                        if (current is GroupLayer) swapped else current
+                    }
+                    haptics.confirm()
+                    onBanner("Swapped $changes color(s) · Tap Undo to revert", AetherBannerTone.INFO)
+                } else {
+                    onBanner("No matching theme roles in group", AetherBannerTone.INFO)
+                }
+            }
+        )
+    }
+
+    BuilderSection(title = "Group Recolor Scope") {
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            GroupRecolorScope.entries.forEach { scopeOpt ->
+                BuilderChip(
+                    label = scopeOpt.label,
+                    selected = recolorScope == scopeOpt,
+                    modifier = Modifier.weight(1f),
+                    onClick = { recolorScope = scopeOpt }
+                )
+            }
+        }
+        Spacer(modifier = Modifier.height(8.dp))
+        Row(
+            modifier = Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween
+        ) {
+            Column(
+                modifier = Modifier.weight(1f).padding(end = 12.dp),
+                verticalArrangement = Arrangement.spacedBy(2.dp)
+            ) {
+                BasicText(
+                    text = "Skip dynamic formulas",
+                    style = AetherTypography.Body.copy(
+                        color = AetherColors.LabelPrimary,
+                        fontWeight = FontWeight.Medium
+                    )
+                )
+                if (dynamicCount > 0) {
+                    BasicText(
+                        text = "$dynamicCount dynamic layer(s) protected",
+                        style = AetherTypography.Caption.copy(color = AetherColors.LabelTertiary)
+                    )
+                }
+            }
+            AetherSwitch(
+                checked = skipDynamicFormulas,
+                onCheckedChange = { skipDynamicFormulas = it }
+            )
+        }
+    }
+
     BuilderColorSection(
-        title = "Shared Tint Override",
-        currentHex = layer.tintColor,
-        swatches = LAYER_COLOR_SWATCHES,
-        nullable = true,
+        title = "Group Fill / Text",
+        currentHex = uniformFillHex,
+        swatches = studioPalette.primary,
+        nullable = false,
         ignoreAlphaForMatch = true,
-        resetKey = "group_tint_$layerKey",
+        resetKey = "group_fill_$layerKey",
         isParentScrolling = isParentScrolling,
         onBanner = onBanner,
         onSelectColor = { hex ->
+            if (hex == null) return@BuilderColorSection
+            var result: GroupRecolorResult? = null
             state.updateSelectedLayer { current ->
-                if (current is GroupLayer) current.copy(tintColor = hex) else current
+                if (current is GroupLayer) {
+                    WidgetStudioGroupTools.recolorGroupChildren(
+                        group = current,
+                        targetHex = hex,
+                        strokeMode = false,
+                        scope = recolorScope,
+                        skipDynamicFormulas = skipDynamicFormulas
+                    ).also { result = it }.updatedGroup
+                } else current
             }
+            result?.let(::announceRecolor)
         },
         onApplyHex = { normalized ->
+            var result: GroupRecolorResult? = null
             state.updateSelectedLayer { current ->
-                if (current is GroupLayer) current.copy(tintColor = normalized) else current
+                if (current is GroupLayer) {
+                    WidgetStudioGroupTools.recolorGroupChildren(
+                        group = current,
+                        targetHex = normalized,
+                        strokeMode = false,
+                        scope = recolorScope,
+                        skipDynamicFormulas = skipDynamicFormulas
+                    ).also { result = it }.updatedGroup
+                } else current
             }
+            result?.let(::announceRecolor)
         },
         onPreviewHex = { normalized ->
+            val base = fillDragBaseline ?: layer.also { fillDragBaseline = it }
             state.beginGestureTransaction()
+            val preview = WidgetStudioGroupTools.recolorGroupChildren(
+                group = base,
+                targetHex = normalized,
+                strokeMode = false,
+                scope = recolorScope,
+                skipDynamicFormulas = skipDynamicFormulas
+            )
             state.updateSelectedLayer(inGesture = true) { current ->
-                if (current is GroupLayer) current.copy(tintColor = normalized) else current
+                if (current is GroupLayer) preview.updatedGroup else current
             }
         },
-        onCommitHex = { state.commitGestureTransaction() }
+        onCommitHex = {
+            fillDragBaseline = null
+            state.commitGestureTransaction()
+        }
+    )
+
+    BuilderColorSection(
+        title = "Group Stroke",
+        currentHex = null,
+        swatches = studioPalette.primary,
+        nullable = false,
+        ignoreAlphaForMatch = true,
+        resetKey = "group_direct_stroke_$layerKey",
+        isParentScrolling = isParentScrolling,
+        onBanner = onBanner,
+        onSelectColor = { hex ->
+            if (hex == null) return@BuilderColorSection
+            var result: GroupRecolorResult? = null
+            state.updateSelectedLayer { current ->
+                if (current is GroupLayer) {
+                    WidgetStudioGroupTools.recolorGroupChildren(
+                        group = current,
+                        targetHex = hex,
+                        strokeMode = true,
+                        scope = recolorScope,
+                        skipDynamicFormulas = skipDynamicFormulas
+                    ).also { result = it }.updatedGroup
+                } else current
+            }
+            result?.let(::announceRecolor)
+        },
+        onApplyHex = { normalized ->
+            var result: GroupRecolorResult? = null
+            state.updateSelectedLayer { current ->
+                if (current is GroupLayer) {
+                    WidgetStudioGroupTools.recolorGroupChildren(
+                        group = current,
+                        targetHex = normalized,
+                        strokeMode = true,
+                        scope = recolorScope,
+                        skipDynamicFormulas = skipDynamicFormulas
+                    ).also { result = it }.updatedGroup
+                } else current
+            }
+            result?.let(::announceRecolor)
+        },
+        onPreviewHex = { normalized ->
+            val base = strokeDragBaseline ?: layer.also { strokeDragBaseline = it }
+            state.beginGestureTransaction()
+            val preview = WidgetStudioGroupTools.recolorGroupChildren(
+                group = base,
+                targetHex = normalized,
+                strokeMode = true,
+                scope = recolorScope,
+                skipDynamicFormulas = skipDynamicFormulas
+            )
+            state.updateSelectedLayer(inGesture = true) { current ->
+                if (current is GroupLayer) preview.updatedGroup else current
+            }
+        },
+        onCommitHex = {
+            strokeDragBaseline = null
+            state.commitGestureTransaction()
+        }
     )
 
     BuilderActionChip(
@@ -3435,7 +3667,7 @@ private fun GroupEditSection(
         BuilderColorSection(
             title = "Shared Stroke Color",
             currentHex = layer.sharedStrokeColor,
-            swatches = LAYER_COLOR_SWATCHES,
+            swatches = currentStudioPalette().primary,
             nullable = true,
             ignoreAlphaForMatch = true,
             resetKey = "group_stroke_$layerKey",

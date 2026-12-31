@@ -98,8 +98,10 @@ internal fun BuilderLayersTab(
     val canvas = state.preset.canvas
     val isMultiSelectMode = state.isMultiSelectMode
 
-    // Groups start collapsed by default; expand strict ancestors only when selecting inside a group.
-    var expandedGroupPaths by remember { mutableStateOf<Set<List<Int>>>(emptySet()) }
+    // Auto-expand top-level "Content" container groups by 1 level so semantic sub-groups are 1 tap away.
+    var expandedGroupPaths by remember(state.preset.id) {
+        mutableStateOf(WidgetStudioGroupTools.defaultExpandedGroupPaths(state.preset.layers))
+    }
     var pendingUngroupWarning by remember { mutableStateOf<UngroupTransformWarning?>(null) }
 
     LaunchedEffect(selectedPath) {
@@ -737,6 +739,9 @@ private fun LayerTreeNode(
     }
     val isTouchLinked = state.isPathLinkedToTouchZone(path)
     val isGroupWithChildren = layer is GroupLayer && layer.children.isNotEmpty()
+    val uniformGroupColorHex = remember(layer) {
+        if (layer is GroupLayer) WidgetStudioGroupTools.uniformGroupFillHex(layer) else null
+    }
     val isExpanded = isGroupWithChildren && !isMultiSelectMode && path in expandedGroupPaths
     val indentDp = (depth.coerceAtMost(3) * 14).dp
 
@@ -767,6 +772,7 @@ private fun LayerTreeNode(
             hasCondition = hasCondition,
             isConditionVisible = condCurrentlyVisible,
             isLocked = layer.locked,
+            uniformGroupColorHex = uniformGroupColorHex,
             multiSelectMode = isMultiSelectMode && isRoot,
             multiSelected = isMultiChecked,
             multiEnabled = isSelectableInMulti,
@@ -905,6 +911,7 @@ private fun LayerStackRow(
     hasCondition: Boolean = false,
     isConditionVisible: Boolean = true,
     isLocked: Boolean = false,
+    uniformGroupColorHex: String? = null,
     multiSelectMode: Boolean = false,
     multiSelected: Boolean = false,
     multiEnabled: Boolean = true,
@@ -997,6 +1004,20 @@ private fun LayerStackRow(
                     overflow = TextOverflow.Ellipsis,
                     modifier = Modifier.weight(1f, fill = false)
                 )
+                if (uniformGroupColorHex != null) {
+                    val dotColor = remember(uniformGroupColorHex) {
+                        parseComposeColorOrNull(uniformGroupColorHex)
+                    }
+                    if (dotColor != null) {
+                        Box(
+                            modifier = Modifier
+                                .size(9.dp)
+                                .clip(CircleShape)
+                                .background(dotColor)
+                                .border(0.5.dp, AetherColors.Outline, CircleShape)
+                        )
+                    }
+                }
                 if (isTouchLinked) {
                     Box(
                         modifier = Modifier
