@@ -73,6 +73,20 @@ sealed interface PinWidgetResult {
     data class Unsupported(val reason: String) : PinWidgetResult
 }
 
+data class ThemeWidgetSwapCandidate(
+    val appWidgetId: Int,
+    val slot: WidgetSlot,
+    val currentBundleId: String,
+    val targetBundleId: String
+)
+
+data class ThemeWidgetSwapResult(
+    val swappedCount: Int = 0,
+    val alreadyMatchedCount: Int = 0,
+    val unmatchedCount: Int = 0,
+    val totalPinnedCount: Int = 0
+)
+
 data class WidgetImportOutcome(
     val record: WidgetBundleRecord,
     val summaryMessage: String,
@@ -1776,6 +1790,97 @@ class WidgetRepository(
             dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
         }
 
+    suspend fun switchPinnedWidgetsForTheme(targetThemeId: String): ThemeWidgetSwapResult =
+        withContext(Dispatchers.IO) {
+            val cleanThemeId = targetThemeId.trim()
+            if (cleanThemeId.isEmpty()) return@withContext ThemeWidgetSwapResult()
+
+            val cfg = config.first()
+            val allBundles = bundles.first()
+            val activeInstances = mutableListOf<Triple<Int, WidgetSlot, String>>()
+            for (slot in WidgetSlot.entries) {
+                val ids = dispatcher.getActiveWidgetIds(slot)
+                val fallbackId = cfg.slotBindings[slot]
+                for (id in ids) {
+                    val boundId = cfg.instanceBindings[id] ?: fallbackId ?: continue
+                    activeInstances += Triple(id, slot, boundId)
+                }
+            }
+            if (activeInstances.isEmpty()) return@withContext ThemeWidgetSwapResult()
+
+            val targetBundles = allBundles.filter { it.sourceThemeId == cleanThemeId }
+            if (targetBundles.isEmpty()) {
+                return@withContext ThemeWidgetSwapResult(
+                    swappedCount = 0,
+                    alreadyMatchedCount = 0,
+                    unmatchedCount = activeInstances.size,
+                    totalPinnedCount = activeInstances.size
+                )
+            }
+
+            val byId = allBundles.associateBy { it.id }
+            val involvedBundleIds = buildSet {
+                activeInstances.forEach { add(it.third) }
+                targetBundles.forEach { add(it.id) }
+            }
+            val presetIdByBundleId = mutableMapOf<String, String>()
+            for (bundleId in involvedBundleIds) {
+                val rec = byId[bundleId] ?: continue
+                val presetFile = File(rec.bundleDirPath, "preset.json")
+                val rawId = runCatching {
+                    if (presetFile.isFile) extractJsonIdField(presetFile.readText(Charsets.UTF_8)) else null
+                }.getOrNull()
+                if (!rawId.isNullOrBlank()) {
+                    presetIdByBundleId[bundleId] = rawId
+                }
+            }
+
+            val (candidates, result) = planThemeWidgetSwaps(
+                activeInstances = activeInstances,
+                bundles = allBundles,
+                targetThemeId = cleanThemeId,
+                presetIdByBundleId = presetIdByBundleId
+            )
+            if (candidates.isEmpty()) return@withContext result
+
+            val updatedCfg = updateConfig { current ->
+                val nextInstances = current.instanceBindings.toMutableMap()
+                val nextOverrides = current.styleOverrides.toMutableMap()
+                for (swap in candidates) {
+                    nextInstances[swap.appWidgetId] = swap.targetBundleId
+                    val merged = mergeNonVisualOverrides(current.styleOverrides[swap.currentBundleId])
+                    if (merged != null) {
+                        nextOverrides[swap.targetBundleId] = merged
+                    } else {
+                        nextOverrides.remove(swap.targetBundleId)
+                    }
+                }
+                current.copy(
+                    instanceBindings = nextInstances,
+                    styleOverrides = nextOverrides
+                )
+            }
+
+            for (swap in candidates) {
+                val targetBundle = byId[swap.targetBundleId] ?: continue
+                val styleOverride = updatedCfg.styleOverrides[swap.targetBundleId] ?: WidgetStyleOverride()
+                dispatcher.updateSingleWidget(
+                    swap.appWidgetId,
+                    swap.slot,
+                    targetBundle,
+                    updatedCfg.toggleStates,
+                    styleOverride
+                )
+            }
+            WidgetUpdateScheduler.syncUpdateEngine(
+                appContext,
+                updatedCfg,
+                dispatcher.hasAnyActiveWidgets()
+            )
+            dev.aether.feature.widgets.provider.WidgetLiveService.notifyConfigOrBundlesChanged()
+            result
+        }
+
     suspend fun onWidgetsUpdated(slot: WidgetSlot, appWidgetIds: IntArray) =
         withContext(Dispatchers.IO) {
             val now = System.currentTimeMillis()
@@ -2366,6 +2471,118 @@ class WidgetRepository(
             }
             return updated to linkedCount
         }
+        internal fun extractCanonicalPresetKey(rawPresetId: String?): String? {
+            val clean = rawPresetId?.trim()?.lowercase(Locale.US)?.takeIf { it.isNotEmpty() } ?: return null
+            if (clean.startsWith("2x1-") || clean.startsWith("4x1-") || clean.startsWith("2x2-") ||
+                clean.startsWith("4x2-") || clean.startsWith("4x4-")
+            ) {
+                return clean
+            }
+            return CANONICAL_SLOT_ID_REGEX.matchEntire(clean)?.groupValues?.get(1)
+        }
+
+        internal fun extractJsonIdField(rawJson: String): String? =
+            JSON_ID_FIELD_REGEX.find(rawJson)?.groupValues?.get(1)
+
+        internal fun planThemeWidgetSwaps(
+            activeInstances: List<Triple<Int, WidgetSlot, String>>,
+            bundles: List<WidgetBundleRecord>,
+            targetThemeId: String,
+            presetIdByBundleId: Map<String, String>
+        ): Pair<List<ThemeWidgetSwapCandidate>, ThemeWidgetSwapResult> {
+            val totalPinned = activeInstances.size
+            val targetBundles = bundles.filter { it.sourceThemeId == targetThemeId }
+            if (activeInstances.isEmpty() || targetBundles.isEmpty()) {
+                return emptyList<ThemeWidgetSwapCandidate>() to ThemeWidgetSwapResult(
+                    swappedCount = 0,
+                    alreadyMatchedCount = 0,
+                    unmatchedCount = totalPinned,
+                    totalPinnedCount = totalPinned
+                )
+            }
+
+            val byId = bundles.associateBy { it.id }
+            val byCanonical = mutableMapOf<Pair<WidgetSlot, String>, WidgetBundleRecord>()
+            val canonicalCounts = mutableMapOf<Pair<WidgetSlot, String>, Int>()
+            val bySlotName = mutableMapOf<Pair<WidgetSlot, String>, WidgetBundleRecord>()
+            val slotNameCounts = mutableMapOf<Pair<WidgetSlot, String>, Int>()
+
+            for (record in targetBundles) {
+                val slot = WidgetSlot.recommendForCanvas(record.canvasWidth, record.canvasHeight)
+                extractCanonicalPresetKey(presetIdByBundleId[record.id])?.let { key ->
+                    val pair = slot to key
+                    val c = (canonicalCounts[pair] ?: 0) + 1
+                    canonicalCounts[pair] = c
+                    if (c == 1) byCanonical[pair] = record else byCanonical.remove(pair)
+                }
+                val normName = record.name.trim().lowercase(Locale.US)
+                if (normName.isNotEmpty()) {
+                    val pair = slot to normName
+                    val c = (slotNameCounts[pair] ?: 0) + 1
+                    slotNameCounts[pair] = c
+                    if (c == 1) bySlotName[pair] = record else bySlotName.remove(pair)
+                }
+            }
+
+            val candidates = mutableListOf<ThemeWidgetSwapCandidate>()
+            var alreadyMatched = 0
+            var unmatched = 0
+
+            for ((appWidgetId, slot, currentBundleId) in activeInstances) {
+                if (currentBundleId == dev.aether.feature.widgets.model.REMOVED_BUNDLE_ID) {
+                    unmatched++
+                    continue
+                }
+                val current = byId[currentBundleId]
+                if (current == null) {
+                    unmatched++
+                    continue
+                }
+                if (current.sourceThemeId == targetThemeId) {
+                    alreadyMatched++
+                    continue
+                }
+                val canonicalKey = extractCanonicalPresetKey(presetIdByBundleId[currentBundleId])
+                val byKeyMatch = canonicalKey?.let { byCanonical[slot to it] }
+                val byNameMatch = current.name.trim().lowercase(Locale.US)
+                    .takeIf { it.isNotEmpty() }
+                    ?.let { bySlotName[slot to it] }
+                val target = byKeyMatch ?: byNameMatch
+                if (target != null) {
+                    candidates += ThemeWidgetSwapCandidate(
+                        appWidgetId = appWidgetId,
+                        slot = slot,
+                        currentBundleId = currentBundleId,
+                        targetBundleId = target.id
+                    )
+                } else {
+                    unmatched++
+                }
+            }
+
+            return candidates to ThemeWidgetSwapResult(
+                swappedCount = candidates.size,
+                alreadyMatchedCount = alreadyMatched,
+                unmatchedCount = unmatched,
+                totalPinnedCount = totalPinned
+            )
+        }
+
+        internal fun mergeNonVisualOverrides(oldOverride: WidgetStyleOverride?): WidgetStyleOverride? {
+            if (oldOverride == null) return null
+            val preserved = WidgetStyleOverride(
+                use12HourClock = oldOverride.use12HourClock,
+                contentScale = oldOverride.contentScale,
+                anchor = oldOverride.anchor,
+                offsetX = oldOverride.offsetX,
+                offsetY = oldOverride.offsetY,
+                tapOverride = oldOverride.tapOverride,
+                customTapPackage = oldOverride.customTapPackage,
+                customTapLabel = oldOverride.customTapLabel
+            )
+            return if (preserved.isDefault()) null else preserved
+        }
+
         internal fun updateJsonTitleField(rawJson: String, newTitle: String): String {
             val escaped = newTitle.replace("\\", "\\\\").replace("\"", "\\\"")
             val match = JSON_NAME_FIELD_REGEX.find(rawJson) ?: return rawJson
@@ -2374,6 +2591,8 @@ class WidgetRepository(
         }
 
         private val JSON_NAME_FIELD_REGEX = Regex("""("name"\s*:\s*")((?:\\.|[^"\\])*)(")""")
+        private val JSON_ID_FIELD_REGEX = Regex(""""id"\s*:\s*"((?:\\.|[^"\\])*)"""")
+        private val CANONICAL_SLOT_ID_REGEX = Regex("""^[a-z0-9-]+?-((?:2x1|4x1|2x2|4x2|4x4)-[a-z0-9-]+)$""")
         private const val MAX_IMPORT_BYTES = 100 * 1024 * 1024
         private const val MAX_IMAGE_IMPORT_BYTES = 20 * 1024 * 1024
         private const val MAX_CANDIDATE_JSON_BYTES = 2L * 1024L * 1024L

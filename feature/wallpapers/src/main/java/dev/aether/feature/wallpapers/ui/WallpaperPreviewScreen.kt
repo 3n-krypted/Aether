@@ -8,6 +8,7 @@ import android.content.Intent
 import android.graphics.Matrix
 import android.graphics.SurfaceTexture
 import android.net.Uri
+import android.os.Build
 import android.view.Surface
 import android.view.TextureView
 import androidx.activity.compose.BackHandler
@@ -35,6 +36,7 @@ import androidx.compose.foundation.layout.statusBarsPadding
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.rounded.ArrowBack
+import androidx.compose.material.icons.rounded.BlurOn
 import androidx.compose.material.icons.rounded.Tonality
 import androidx.compose.material.icons.rounded.Tune
 import androidx.compose.material3.Icon
@@ -54,12 +56,15 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.vector.ImageVector
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.LocalView
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
@@ -292,13 +297,21 @@ fun WallpaperPreviewScreen(
                         fadeOut(animationSpec = tween(durationMillis = 180))
                     }
                 ) {
+                    val blurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && effectiveAdjustments.isBlurEnabled) {
+                        val blurDp = with(LocalDensity.current) {
+                            (effectiveAdjustments.blur * WallpaperAdjustments.MAX_BLUR_RADIUS_PX).toDp()
+                        }
+                        Modifier.blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                    } else {
+                        Modifier
+                    }
                     AsyncImage(
                         model = posterRequest,
                         imageLoader = imageLoader,
                         contentDescription = null,
                         colorFilter = mediaColorFilter,
                         contentScale = mediaContentScale,
-                        modifier = Modifier.fillMaxSize()
+                        modifier = Modifier.fillMaxSize().then(blurMod)
                     )
                 }
             }
@@ -315,13 +328,21 @@ fun WallpaperPreviewScreen(
                         .crossfade(false)
                         .build()
                 }
+                val photoBlurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && effectiveAdjustments.isBlurEnabled) {
+                    val blurDp = with(LocalDensity.current) {
+                        (effectiveAdjustments.blur * WallpaperAdjustments.MAX_BLUR_RADIUS_PX).toDp()
+                    }
+                    Modifier.blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+                } else {
+                    Modifier
+                }
                 AsyncImage(
                     model = photoRequest,
                     imageLoader = imageLoader,
                     contentDescription = null,
                     colorFilter = mediaColorFilter,
                     contentScale = mediaContentScale,
-                    modifier = Modifier.fillMaxSize()
+                    modifier = Modifier.fillMaxSize().then(photoBlurMod)
                 )
             }
         }
@@ -383,6 +404,23 @@ fun WallpaperPreviewScreen(
                 horizontalArrangement = Arrangement.spacedBy(2.dp),
                 verticalAlignment = Alignment.CenterVertically
             ) {
+                PreviewGlassCircleButton(
+                    icon = Icons.Rounded.BlurOn,
+                    contentDescription = if (draftAdjustments.isBlurEnabled) "Disable blur" else "Blur 30%",
+                    active = draftAdjustments.isBlurEnabled,
+                    showBadgeDot = draftAdjustments.isBlurEnabled,
+                    onClick = {
+                        haptics.tick()
+                        val nextBlur = if (draftAdjustments.isBlurEnabled) {
+                            0f
+                        } else {
+                            WallpaperAdjustments.DEFAULT_BLUR_AMOUNT
+                        }
+                        val next = draftAdjustments.copy(blur = nextBlur)
+                        draftAdjustments = next
+                        scope.launch { repository.setAdjustments(item.id, next) }
+                    }
+                )
                 PreviewGlassCircleButton(
                     icon = Icons.Rounded.Tonality,
                     contentDescription = "Color adjustments",

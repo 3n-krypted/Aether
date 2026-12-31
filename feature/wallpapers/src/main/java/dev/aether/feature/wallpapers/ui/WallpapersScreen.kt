@@ -50,14 +50,18 @@ import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
+import android.os.Build
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.BlurredEdgeTreatment
+import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.nestedscroll.nestedScroll
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.role
@@ -740,13 +744,21 @@ private fun WallpaperGridCard(
         val thumbColorFilter = remember(adjustments) {
             WallpaperColorMath.toComposeColorFilter(adjustments)
         }
+        val thumbBlurMod = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S && adjustments.isBlurEnabled) {
+            val blurDp = with(LocalDensity.current) {
+                (adjustments.blur * WallpaperAdjustments.MAX_BLUR_RADIUS_PX * 0.30f).toDp()
+            }
+            Modifier.blur(radius = blurDp, edgeTreatment = BlurredEdgeTreatment.Rectangle)
+        } else {
+            Modifier
+        }
         AsyncImage(
             model = request,
             imageLoader = imageLoader,
             contentDescription = null,
             colorFilter = thumbColorFilter,
             contentScale = ContentScale.Crop,
-            modifier = Modifier.fillMaxSize()
+            modifier = Modifier.fillMaxSize().then(thumbBlurMod)
         )
 
         // Subtle scrims keep badges legible over bright or busy wallpapers

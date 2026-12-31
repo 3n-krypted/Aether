@@ -112,6 +112,7 @@ class WidgetTemplatesValidationTest {
 
                     else -> Unit
                 }
+                assertFalse("$slot $template must not contain si(darkmode)", encoded.contains("si(darkmode)"))
                 count++
             }
         }
@@ -136,12 +137,12 @@ class WidgetTemplatesValidationTest {
     }
 
     @Test
-    fun quickControls_nestedDarkLightToggleFormulaResolvesAllStates() {
-        val formula = "\$if(nc(wifi)=1, if(si(darkmode)=1, #FFF2F2F4, #FF161618), if(si(darkmode)=1, #FF26262A, #FFE4E4E8))\$"
+    fun quickControls_staticDarkToggleFormulaIgnoresOsDarkMode() {
+        val formula = "\$if(nc(wifi)=1, #FFF2F2F4, #FF26262A)\$"
         assertEquals("#FFF2F2F4", FormulaEvaluator.evaluateString(formula, FormulaEvaluator.EvalContext(isDarkMode = true, wifiEnabled = true)))
         assertEquals("#FF26262A", FormulaEvaluator.evaluateString(formula, FormulaEvaluator.EvalContext(isDarkMode = true, wifiEnabled = false)))
-        assertEquals("#FF161618", FormulaEvaluator.evaluateString(formula, FormulaEvaluator.EvalContext(isDarkMode = false, wifiEnabled = true)))
-        assertEquals("#FFE4E4E8", FormulaEvaluator.evaluateString(formula, FormulaEvaluator.EvalContext(isDarkMode = false, wifiEnabled = false)))
+        assertEquals("#FFF2F2F4", FormulaEvaluator.evaluateString(formula, FormulaEvaluator.EvalContext(isDarkMode = false, wifiEnabled = true)))
+        assertEquals("#FF26262A", FormulaEvaluator.evaluateString(formula, FormulaEvaluator.EvalContext(isDarkMode = false, wifiEnabled = false)))
     }
 
     @Test

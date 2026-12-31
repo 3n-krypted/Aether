@@ -37,17 +37,17 @@ enum class WidgetStarterTemplate(
 
 object WidgetTemplates {
 
-    // Adaptive Material Mono Dark / Light color formulas (borderless M3 cards)
-    private const val CARD_BG = "\$if(si(darkmode)=1, #FF161618, #FFF5F5F7)\$"
-    private const val SURFACE_CHIP = "\$if(si(darkmode)=1, #FF26262A, #FFE4E4E8)\$"
-    private const val SURFACE_BTN = "\$if(si(darkmode)=1, #FF26262A, #FFE4E4E8)\$"
-    private const val TRACK_COLOR = "\$if(si(darkmode)=1, #FF34343A, #FFD4D4DA)\$"
-    private const val DIAL_BG = "\$if(si(darkmode)=1, #FF1F1F23, #FFEAEAEE)\$"
-    private const val INK_PRIMARY = "\$if(si(darkmode)=1, #FFF2F2F4, #FF161618)\$"
-    private const val INK_SECONDARY = "\$if(si(darkmode)=1, #FFA0A0A8, #FF5E5E66)\$"
-    private const val INK_MUTED = "\$if(si(darkmode)=1, #FF6E6E76, #FF8A8A94)\$"
-    private const val INK_ON_ACCENT = "\$if(si(darkmode)=1, #FF161618, #FFF5F5F7)\$"
-    private const val DIVIDER_COLOR = "\$if(si(darkmode)=1, #FF2C2C32, #FFDCDCDE)\$"
+    // Static neutral dark palette (borderless M3 cards)
+    private const val CARD_BG = "#FF161618"
+    private const val SURFACE_CHIP = "#FF26262A"
+    private const val SURFACE_BTN = "#FF26262A"
+    private const val TRACK_COLOR = "#FF34343A"
+    private const val DIAL_BG = "#FF1F1F23"
+    private const val INK_PRIMARY = "#FFF2F2F4"
+    private const val INK_SECONDARY = "#FFA0A0A8"
+    private const val INK_MUTED = "#FF6E6E76"
+    private const val INK_ON_ACCENT = "#FF161618"
+    private const val DIVIDER_COLOR = "#FF2C2C32"
     private const val SECOND_ACCENT = "#FFEF5350"
 
     private const val ICON_PREV = "M6 6h2v12H6zm3.5 6l8.5 6V6z"
@@ -3263,13 +3263,13 @@ object WidgetTemplates {
     )
 
     private fun toggleFillColor(ncKey: String): String =
-        "\$if(nc($ncKey)=1, if(si(darkmode)=1, #FFF2F2F4, #FF161618), if(si(darkmode)=1, #FF26262A, #FFE4E4E8))\$"
+        "\$if(nc($ncKey)=1, #FFF2F2F4, #FF26262A)\$"
 
     private fun toggleInkColor(ncKey: String): String =
-        "\$if(nc($ncKey)=1, if(si(darkmode)=1, #FF161618, #FFF5F5F7), if(si(darkmode)=1, #FFF2F2F4, #FF161618))\$"
+        "\$if(nc($ncKey)=1, #FF161618, #FFF2F2F4)\$"
 
     private fun toggleSubInkColor(ncKey: String): String =
-        "\$if(nc($ncKey)=1, if(si(darkmode)=1, #FF5E5E66, #FFD4D4DA), if(si(darkmode)=1, #FFA0A0A8, #FF5E5E66))\$"
+        "\$if(nc($ncKey)=1, #FF5E5E66, #FFA0A0A8)\$"
 
     private fun toggleStateText(ncKey: String): String =
         "\$if(nc($ncKey)=1, On, Off)\$"

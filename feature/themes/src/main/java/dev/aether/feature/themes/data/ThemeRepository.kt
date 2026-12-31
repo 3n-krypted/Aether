@@ -318,6 +318,10 @@ class ThemeRepository(
         updateConfig { it.copy(createApplyMeClone = enabled) }
     }
 
+    suspend fun setAutoSwitchWidgetsWithTheme(enabled: Boolean) {
+        updateConfig { it.copy(autoSwitchWidgetsWithTheme = enabled) }
+    }
+
     suspend fun setThemeGuardEnabled(enabled: Boolean): ThemeGuardToggleResult =
         ThemeGuardState.setEnabled(appContext, shizuku, enabled)
 

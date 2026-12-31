@@ -284,6 +284,21 @@ fun WallpaperAdjustmentsPanel(
                         latestCommit(next)
                     }
                 )
+
+                AdjustmentSliderRow(
+                    label = "Blur",
+                    value = adjustments.blur,
+                    minValue = 0f,
+                    maxValue = 1f,
+                    formattedValue = "${(adjustments.blur.coerceIn(0f, 1f) * 100f).toInt()}%",
+                    onValueChange = { v -> onAdjustmentsChange(latestAdjustments.copy(blur = v)) },
+                    onValueChangeFinished = { latestCommit(latestAdjustments) },
+                    onResetSingle = {
+                        val next = latestAdjustments.copy(blur = 0f)
+                        onAdjustmentsChange(next)
+                        latestCommit(next)
+                    }
+                )
             }
         }
     }

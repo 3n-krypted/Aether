@@ -58,6 +58,8 @@ class VideoGlSurfaceRenderer(
     private var uScaleLoc: Int = -1
     private var uColorMatrixLoc: Int = -1
     private var uColorOffsetLoc: Int = -1
+    private var uBlurRadiusLoc: Int = -1
+    private var uTexelSizeLoc: Int = -1
 
     private var inputSurfaceTexture: SurfaceTexture? = null
     private var inputSurface: Surface? = null
@@ -82,6 +84,9 @@ class VideoGlSurfaceRenderer(
 
     @Volatile
     private var colorUniforms: GlColorUniforms = WallpaperColorMath.toGlUniforms(initialAdjustments)
+
+    @Volatile
+    private var blurRadiusPx: Float = WallpaperBlurHelper.blurRadiusPx(initialAdjustments.blur)
 
     private var hasReceivedFrame: Boolean = false
     private var hasFiredFirstFrame: Boolean = false
@@ -141,6 +146,7 @@ class VideoGlSurfaceRenderer(
     fun updateAdjustments(adjustments: WallpaperAdjustments) {
         if (released.get()) return
         colorUniforms = WallpaperColorMath.toGlUniforms(adjustments)
+        blurRadiusPx = WallpaperBlurHelper.blurRadiusPx(adjustments.blur)
         glHandler?.post {
             if (glReady && hasReceivedFrame) {
                 drawFrame(updateTexImage = false)
@@ -251,6 +257,8 @@ class VideoGlSurfaceRenderer(
             uScaleLoc = GLES20.glGetUniformLocation(programId, "uScale")
             uColorMatrixLoc = GLES20.glGetUniformLocation(programId, "uColorMatrix")
             uColorOffsetLoc = GLES20.glGetUniformLocation(programId, "uColorOffset")
+            uBlurRadiusLoc = GLES20.glGetUniformLocation(programId, "uBlurRadius")
+            uTexelSizeLoc = GLES20.glGetUniformLocation(programId, "uTexelSize")
 
             val textures = IntArray(1)
             GLES20.glGenTextures(1, textures, 0)
@@ -334,6 +342,8 @@ class VideoGlSurfaceRenderer(
             val uniforms = colorUniforms
             GLES20.glUniformMatrix3fv(uColorMatrixLoc, 1, false, uniforms.matrix3x3ColMajor, 0)
             GLES20.glUniform3fv(uColorOffsetLoc, 1, uniforms.offsetRgb, 0)
+            GLES20.glUniform1f(uBlurRadiusLoc, blurRadiusPx)
+            GLES20.glUniform2f(uTexelSizeLoc, 1f / actualW.coerceAtLeast(1), 1f / actualH.coerceAtLeast(1))
 
             GLES20.glActiveTexture(GLES20.GL_TEXTURE0)
             GLES20.glBindTexture(GLES11Ext.GL_TEXTURE_EXTERNAL_OES, oesTextureId)
@@ -574,9 +584,30 @@ class VideoGlSurfaceRenderer(
             "uniform samplerExternalOES sTexture;\n" +
             "uniform mat3 uColorMatrix;\n" +
             "uniform vec3 uColorOffset;\n" +
+            "uniform float uBlurRadius;\n" +
+            "uniform vec2 uTexelSize;\n" +
             "void main() {\n" +
-            "    vec4 texel = texture2D(sTexture, vTexCoord);\n" +
-            "    vec3 rgb = clamp(uColorMatrix * texel.rgb + uColorOffset, 0.0, 1.0);\n" +
+            "    vec3 sampled;\n" +
+            "    if (uBlurRadius <= 0.001) {\n" +
+            "        sampled = texture2D(sTexture, vTexCoord).rgb;\n" +
+            "    } else {\n" +
+            "        vec2 r = uTexelSize * uBlurRadius;\n" +
+            "        vec3 acc = texture2D(sTexture, vTexCoord).rgb * 0.16;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( r.x,  0.0) * 0.5, 0.0, 1.0)).rgb * 0.09;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2(-r.x,  0.0) * 0.5, 0.0, 1.0)).rgb * 0.09;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( 0.0,  r.y) * 0.5, 0.0, 1.0)).rgb * 0.09;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( 0.0, -r.y) * 0.5, 0.0, 1.0)).rgb * 0.09;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( 0.707,  0.707) * r * 0.75, 0.0, 1.0)).rgb * 0.06;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2(-0.707,  0.707) * r * 0.75, 0.0, 1.0)).rgb * 0.06;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( 0.707, -0.707) * r * 0.75, 0.0, 1.0)).rgb * 0.06;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2(-0.707, -0.707) * r * 0.75, 0.0, 1.0)).rgb * 0.06;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( r.x,  0.0), 0.0, 1.0)).rgb * 0.06;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2(-r.x,  0.0), 0.0, 1.0)).rgb * 0.06;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( 0.0,  r.y), 0.0, 1.0)).rgb * 0.06;\n" +
+            "        acc += texture2D(sTexture, clamp(vTexCoord + vec2( 0.0, -r.y), 0.0, 1.0)).rgb * 0.06;\n" +
+            "        sampled = acc;\n" +
+            "    }\n" +
+            "    vec3 rgb = clamp(uColorMatrix * sampled + uColorOffset, 0.0, 1.0);\n" +
             "    gl_FragColor = vec4(rgb, 1.0);\n" +
             "}\n"
     }

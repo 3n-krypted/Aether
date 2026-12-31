@@ -33,6 +33,7 @@ import dev.aether.feature.wallpapers.model.WallpaperConfig
 import dev.aether.feature.wallpapers.model.WallpaperItem
 import dev.aether.feature.wallpapers.model.WallpaperType
 import dev.aether.feature.wallpapers.render.VideoGlSurfaceRenderer
+import dev.aether.feature.wallpapers.render.WallpaperBlurHelper
 import dev.aether.feature.wallpapers.render.WallpaperColorMath
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
@@ -74,6 +75,8 @@ class AetherWallpaperService : WallpaperService() {
         private var glInitFailedForSurface: Boolean = false
 
         private var currentBitmap: Bitmap? = null
+        private var currentBlurredBitmap: Bitmap? = null
+        private var cachedBlurKey: String = ""
         private var currentPhotoJob: Job? = null
         private var colorExtractJob: Job? = null
         private var formatFlipJob: Job? = null
@@ -592,6 +595,9 @@ class AetherWallpaperService : WallpaperService() {
                     return@launch
                 }
                 releaseBitmap()
+                currentBlurredBitmap?.takeUnless { it.isRecycled }?.recycle()
+                currentBlurredBitmap = null
+                cachedBlurKey = ""
                 currentBitmap = decoded
                 drawStaticPhoto()
             }
@@ -599,8 +605,21 @@ class AetherWallpaperService : WallpaperService() {
 
         private fun drawStaticPhoto() {
             if (!surfaceReady) return
-            val bitmap = currentBitmap ?: return
-            if (bitmap.isRecycled) return
+            val rawBitmap = currentBitmap ?: return
+            if (rawBitmap.isRecycled) return
+
+            val bitmap = if (currentAdjustments.isBlurEnabled) {
+                val bucket = (currentAdjustments.blur * 100f).toInt()
+                val key = "${loadedFilePath.orEmpty()}|$bucket"
+                if (cachedBlurKey != key || currentBlurredBitmap?.isRecycled != false) {
+                    currentBlurredBitmap?.takeUnless { it.isRecycled }?.recycle()
+                    currentBlurredBitmap = WallpaperBlurHelper.createBlurredBitmap(rawBitmap, currentAdjustments.blur)
+                    cachedBlurKey = key
+                }
+                currentBlurredBitmap ?: rawBitmap
+            } else {
+                rawBitmap
+            }
 
             val holder = surfaceHolder
             val canvas = runCatching { holder.lockCanvas() }.getOrNull() ?: return
@@ -690,6 +709,9 @@ class AetherWallpaperService : WallpaperService() {
         private fun releaseBitmap() {
             currentPhotoJob?.cancel()
             currentPhotoJob = null
+            currentBlurredBitmap?.takeUnless { it.isRecycled }?.recycle()
+            currentBlurredBitmap = null
+            cachedBlurKey = ""
             currentBitmap?.takeUnless { it.isRecycled }?.recycle()
             currentBitmap = null
         }

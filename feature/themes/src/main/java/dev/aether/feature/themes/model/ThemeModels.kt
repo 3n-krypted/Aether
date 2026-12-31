@@ -22,6 +22,7 @@ data class ThemeEngineConfig(
     val targetStagingPath: String = "/storage/emulated/0/Android/data/com.android.thememanager/files/MIUI/theme/.data",
     val postStageCommand: String = "am force-stop com.android.thememanager",
     val createApplyMeClone: Boolean = true,
+    val autoSwitchWidgetsWithTheme: Boolean = true,
     val dryRun: Boolean = false
 )
 

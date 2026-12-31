@@ -657,6 +657,16 @@ fun AetherRoot(
                                     sourceThemeId = theme.id
                                 )
                             },
+                            onThemeApplied = { theme ->
+                                val swap = container.widgets.switchPinnedWidgetsForTheme(theme.id)
+                                when {
+                                    swap.swappedCount <= 0 -> null
+                                    swap.unmatchedCount > 0 ->
+                                        "Swapped ${swap.swappedCount}/${swap.totalPinnedCount} widgets"
+                                    else ->
+                                        "Swapped ${swap.swappedCount} ${if (swap.swappedCount == 1) "widget" else "widgets"}"
+                                }
+                            },
                             onRestoreThemeWidgets = { theme ->
                                 importBundledThemeWidgetsBanner(
                                     container = container,

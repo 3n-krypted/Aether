@@ -467,6 +467,7 @@ fun ThemeConsoleSheet(
     onOpenBatterySettings: () -> Unit,
     onOpenThemeManager: () -> Unit,
     onCreateApplyMeCloneChange: (Boolean) -> Unit,
+    onAutoSwitchWidgetsChange: (Boolean) -> Unit = {},
     onCleanAetherThemes: () -> Unit,
     onCopyConsole: () -> Unit,
     onClearConsole: () -> Unit,
@@ -541,6 +542,13 @@ fun ThemeConsoleSheet(
                         label = "(Apply me) clone",
                         checked = config.createApplyMeClone,
                         onCheckedChange = onCreateApplyMeCloneChange
+                    )
+                    AetherDivider(startIndent = true)
+                    AetherToggleRow(
+                        label = "Auto-switch widgets with theme",
+                        subtitle = "Swap matching homescreen widgets on Apply",
+                        checked = config.autoSwitchWidgetsWithTheme,
+                        onCheckedChange = onAutoSwitchWidgetsChange
                     )
                     AetherDivider(startIndent = true)
                     AetherActionRow(

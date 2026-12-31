@@ -131,6 +131,7 @@ fun ThemesScreen(
     onOpenMtzStudio: (ThemePackage?) -> Unit = {},
     onBanner: (String, AetherBannerTone) -> Unit = { _, _ -> },
     onThemeImported: suspend (ThemePackage) -> Pair<String, AetherBannerTone>? = { null },
+    onThemeApplied: (suspend (ThemePackage) -> String?)? = null,
     onRestoreThemeWidgets: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
     onRestoreThemeLiveWallpapers: (suspend (ThemePackage) -> Pair<String, AetherBannerTone>?)? = null,
     linkedAssetsForThemes: (Set<String>) -> ThemeLinkedAssetsSummary = { ThemeLinkedAssetsSummary() },
@@ -307,8 +308,14 @@ fun ThemesScreen(
             scope.launch {
                 activeApplyingId = theme.id
                 val res = repository.stagingEngine.stageTheme(theme, config)
+                val swapSummary = if (res.isSuccess && config.autoSwitchWidgetsWithTheme && !config.dryRun) {
+                    runCatching { onThemeApplied?.invoke(theme) }.getOrNull()
+                } else {
+                    null
+                }
                 activeApplyingId = null
-                onBanner(res.message, if (res.isSuccess) AetherBannerTone.SUCCESS else AetherBannerTone.ERROR)
+                val msg = if (!swapSummary.isNullOrBlank()) "${res.message} · $swapSummary" else res.message
+                onBanner(msg, if (res.isSuccess) AetherBannerTone.SUCCESS else AetherBannerTone.ERROR)
             }
         }
     }
@@ -672,6 +679,7 @@ fun ThemesScreen(
                 openThemeManager()
             },
             onCreateApplyMeCloneChange = { scope.launch { repository.setCreateApplyMeClone(it) } },
+            onAutoSwitchWidgetsChange = { scope.launch { repository.setAutoSwitchWidgetsWithTheme(it) } },
             onCleanAetherThemes = {
                 showCleanConfirm = true
             },

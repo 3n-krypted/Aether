@@ -154,4 +154,16 @@ class WallpaperColorMathTest {
         assertNull(WallpaperColorMath.toAndroidColorFilter(corrupt))
         assertNull(WallpaperColorMath.toComposeColorFilter(corrupt))
     }
+
+    @Test
+    fun blurDefaultCoercionAndRadiusMappingMatchThirtyPercentPreset() {
+        assertEquals(0.30f, WallpaperAdjustments.DEFAULT_BLUR_AMOUNT, 1e-6f)
+        assertEquals(30f, WallpaperBlurHelper.blurRadiusPx(WallpaperAdjustments.DEFAULT_BLUR_AMOUNT), 1e-4f)
+        assertTrue(!WallpaperAdjustments(blur = WallpaperAdjustments.DEFAULT_BLUR_AMOUNT).isDefault)
+        assertTrue(WallpaperAdjustments(blur = WallpaperAdjustments.DEFAULT_BLUR_AMOUNT).isBlurEnabled)
+        assertEquals(0f, WallpaperAdjustments(blur = -0.5f).coerced().blur, 1e-6f)
+        assertEquals(1f, WallpaperAdjustments(blur = 2.0f).coerced().blur, 1e-6f)
+        assertEquals(0f, WallpaperAdjustments(blur = Float.NaN).coerced().blur, 1e-6f)
+        assertTrue(WallpaperAdjustments(blur = Float.NaN).coerced().isDefault)
+    }
 }
