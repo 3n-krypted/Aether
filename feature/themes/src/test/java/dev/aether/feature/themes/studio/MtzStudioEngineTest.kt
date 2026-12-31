@@ -118,4 +118,182 @@ class MtzStudioEngineTest {
         assertTrue(!MtzStudioEngine.isSafePathSegment("a\\b"))
         assertTrue(!MtzStudioEngine.isSafePathSegment("pkg\u0000name"))
     }
+
+    @Test
+    fun bundledWallpaperFileNamesAndMagicValidationMatchContract() {
+        assertEquals(
+            "wallpaper_live.mp4",
+            MtzStudioEngine.resolveReplacedWallpaperFileName("wallpaper_live.jpg", "mp4", setOf("wallpaper_live.jpg"))
+        )
+        assertEquals(
+            "sunset.jpg",
+            MtzStudioEngine.resolveReplacedWallpaperFileName("sunset.png", "jpeg", setOf("sunset.png"))
+        )
+        assertEquals(
+            "sunset_2.jpg",
+            MtzStudioEngine.resolveReplacedWallpaperFileName(
+                "sunset.png",
+                "jpg",
+                setOf("sunset.png", "sunset.jpg")
+            )
+        )
+        assertEquals(
+            "ocean_2.mp4",
+            MtzStudioEngine.resolveNewWallpaperFileName("dir/ocean.mp4", "mp4", setOf("ocean.mp4"))
+        )
+        assertEquals("video/mp4", MtzStudioEngine.mimeTypeForWallpaperFileName("a.mp4"))
+        assertEquals("video/webm", MtzStudioEngine.mimeTypeForWallpaperFileName("a.webm"))
+        assertEquals("image/jpeg", MtzStudioEngine.mimeTypeForWallpaperFileName("a.jpg"))
+        assertEquals("image/webp", MtzStudioEngine.mimeTypeForWallpaperFileName("a.webp"))
+
+        val mp4Hdr = byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 0, 0, 0, 0)
+        val webmHdr = byteArrayOf(0x1A, 0x45, 0xDF.toByte(), 0xA3.toByte())
+        val pngHdr = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A)
+        val jpgHdr = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte())
+        val webpHdr = byteArrayOf(
+            'R'.code.toByte(), 'I'.code.toByte(), 'F'.code.toByte(), 'F'.code.toByte(),
+            0, 0, 0, 0,
+            'W'.code.toByte(), 'E'.code.toByte(), 'B'.code.toByte(), 'P'.code.toByte()
+        )
+        assertTrue(MtzStudioEngine.isValidBundledWallpaperMagic(mp4Hdr, "mp4"))
+        assertTrue(MtzStudioEngine.isValidBundledWallpaperMagic(mp4Hdr, "mov"))
+        assertTrue(MtzStudioEngine.isValidBundledWallpaperMagic(webmHdr, "webm"))
+        assertTrue(MtzStudioEngine.isValidBundledWallpaperMagic(webmHdr, "mkv"))
+        assertTrue(MtzStudioEngine.isValidBundledWallpaperMagic(pngHdr, "png"))
+        assertTrue(MtzStudioEngine.isValidBundledWallpaperMagic(jpgHdr, "jpg"))
+        assertTrue(MtzStudioEngine.isValidBundledWallpaperMagic(webpHdr, "webp"))
+        assertTrue(!MtzStudioEngine.isValidBundledWallpaperMagic(jpgHdr, "mp4"))
+        assertTrue(!MtzStudioEngine.isValidBundledWallpaperMagic(pngHdr, "webp"))
+        assertTrue(!MtzStudioEngine.isValidBundledWallpaperMagic(byteArrayOf(1, 2, 3), "png"))
+    }
+
+    @Test
+    fun bundledWallpapersLoadFlattenSyncAndExportRoundTrip() {
+        val tempRoot = java.nio.file.Files.createTempDirectory("aether_wp_test").toFile()
+        try {
+            val mp4Bytes = byteArrayOf(0, 0, 0, 24, 'f'.code.toByte(), 't'.code.toByte(), 'y'.code.toByte(), 'p'.code.toByte(), 1, 2, 3, 4)
+            val pngBytes = byteArrayOf(0x89.toByte(), 0x50, 0x4E, 0x47, 0x0D, 0x0A, 0x1A, 0x0A, 5, 6, 7, 8)
+            val replacementBytes = byteArrayOf(0xFF.toByte(), 0xD8.toByte(), 0xFF.toByte(), 0xE0.toByte(), 9, 9, 9, 9)
+
+            val srcMtz = java.io.File(tempRoot, "source.mtz")
+            java.util.zip.ZipOutputStream(java.io.FileOutputStream(srcMtz)).use { zos ->
+                fun put(name: String, data: ByteArray) {
+                    zos.putNextEntry(java.util.zip.ZipEntry(name))
+                    zos.write(data)
+                    zos.closeEntry()
+                }
+                put("description.xml", "<MIUI-Theme><title>Demo</title></MIUI-Theme>".toByteArray())
+                put("aether_wallpapers/nested/hero.mp4", mp4Bytes)
+                put("aether_wallpapers/sub/still.png", pngBytes)
+                put("aether_wallpapers/._junk.png", pngBytes)
+                put("aether_wallpapers/.DS_Store", byteArrayOf(1, 2))
+                put("aether_wallpapers/ignore.txt", byteArrayOf(65))
+            }
+
+            val loaded = MtzStudioEngine.loadBundledWallpapersFromMtz(srcMtz)
+            assertEquals(2, loaded.size)
+            assertEquals(listOf("hero.mp4", "still.png"), loaded.map { it.fileName })
+            assertEquals(listOf(true, false), loaded.map { it.isVideo })
+
+            val replacementFile = java.io.File(tempRoot, "still.jpg").apply { writeBytes(replacementBytes) }
+            val addedFile = java.io.File(tempRoot, "bonus.png").apply { writeBytes(pngBytes) }
+
+            val edited = listOf(
+                loaded[0].copy(deleted = true),
+                loaded[1].copy(
+                    fileName = "still.jpg",
+                    isVideo = false,
+                    sizeBytes = replacementFile.length(),
+                    overrideFilePath = replacementFile.absolutePath
+                ),
+                MtzBundledWallpaperEntry(
+                    fileName = "bonus.png",
+                    isVideo = false,
+                    sizeBytes = addedFile.length(),
+                    overrideFilePath = addedFile.absolutePath,
+                    isNew = true
+                )
+            )
+            val syncedMods = MtzStudioEngine.syncBundledWallpapersModule(emptyList(), edited)
+            assertEquals(1, syncedMods.size)
+            assertEquals("aether_wallpapers", syncedMods[0].key)
+            assertEquals("AETHER", syncedMods[0].badgeLabel)
+            assertTrue(syncedMods[0].subtitleOverride!!.contains("2 wallpapers"))
+
+            val emptyMods = MtzStudioEngine.syncBundledWallpapersModule(syncedMods, edited.map { it.copy(deleted = true) })
+            assertTrue(emptyMods.isEmpty())
+
+            val ws = MtzStudioWorkspace(
+                sourceTheme = dev.aether.feature.themes.model.ThemePackage(
+                    id = "t1",
+                    fileName = "source.mtz",
+                    filePath = srcMtz.absolutePath,
+                    title = "Demo",
+                    author = "Aether",
+                    version = "1.0",
+                    uiVersion = "17",
+                    modules = listOf("Aether Wallpapers"),
+                    previewPaths = emptyList(),
+                    fileSizeBytes = srcMtz.length(),
+                    addedAtEpochMs = 0L
+                ),
+                workDir = java.io.File(tempRoot, "work").apply { mkdirs() },
+                sourceIconsZipFile = null,
+                drawableDir = "res/drawable-xxhdpi",
+                metadata = MtzMetadata(title = "Demo"),
+                transformConfig = MtzTransformConfig(enabled = false),
+                modules = syncedMods,
+                icons = emptyList(),
+                iconPatternFilePath = null,
+                iconPatternModified = false,
+                folderBgFilePath = null,
+                folderBgModified = false,
+                previewFilePath = null,
+                previewModified = false,
+                previewCleared = false,
+                homeWallpaperFilePath = null,
+                homeWallpaperModified = false,
+                homeWallpaperCleared = false,
+                lockWallpaperFilePath = null,
+                lockWallpaperModified = false,
+                lockWallpaperCleared = false,
+                animatedPackages = emptySet(),
+                bundledWallpapers = edited,
+                bundledWallpapersModified = true
+            )
+
+            // Verify ZIP download helper
+            val zipOut = java.io.ByteArrayOutputStream()
+            val zipCount = MtzStudioEngine.writeBundledWallpapersZip(ws, zipOut)
+            assertEquals(2, zipCount)
+            java.util.zip.ZipInputStream(java.io.ByteArrayInputStream(zipOut.toByteArray())).use { zis ->
+                val names = mutableListOf<String>()
+                while (true) {
+                    val e = zis.nextEntry ?: break
+                    names.add(e.name)
+                    zis.closeEntry()
+                }
+                assertEquals(listOf("still.jpg", "bonus.png"), names)
+            }
+
+            // Verify MTZ build writes exact active wallpapers (deleted removed, replaced & added present)
+            val builtMtz = java.io.File(tempRoot, "built.mtz")
+            val buildRes = kotlinx.coroutines.runBlocking {
+                MtzStudioEngine.buildMtzArchive(ws, builtMtz)
+            }
+            assertTrue("Expected build success: ${buildRes.exceptionOrNull()}", buildRes.isSuccess)
+            java.util.zip.ZipFile(builtMtz).use { zf ->
+                val wpEntries = zf.entries().asSequence()
+                    .map { it.name }
+                    .filter { it.startsWith("aether_wallpapers/") }
+                    .sorted()
+                    .toList()
+                assertEquals(listOf("aether_wallpapers/bonus.png", "aether_wallpapers/still.jpg"), wpEntries)
+                val stillBytes = zf.getInputStream(zf.getEntry("aether_wallpapers/still.jpg")).readBytes()
+                assertTrue(replacementBytes.contentEquals(stillBytes))
+            }
+        } finally {
+            tempRoot.deleteRecursively()
+        }
+    }
 }

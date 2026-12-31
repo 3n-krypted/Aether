@@ -360,6 +360,20 @@ fun ThemesScreen(
         }
     }
     val listState = rememberLazyListState()
+    var seenThemeIds by remember { mutableStateOf<Set<String>?>(null) }
+    LaunchedEffect(themes) {
+        val currentIds = themes.mapTo(mutableSetOf()) { it.id }
+        val prev = seenThemeIds
+        val newTopId = themes.firstOrNull()?.id
+        if (prev != null && newTopId != null && newTopId !in prev) {
+            if (prev.isEmpty()) {
+                androidx.compose.runtime.withFrameNanos { }
+            }
+            scrollBehavior.state.heightOffset = 0f
+            listState.animateScrollToItem(0)
+        }
+        seenThemeIds = currentIds
+    }
     val windowMargin = LocalAetherWindowMargin.current
 
     Box(modifier = Modifier.fillMaxSize()) {

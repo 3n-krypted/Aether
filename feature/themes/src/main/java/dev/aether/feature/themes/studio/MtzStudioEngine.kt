@@ -12,7 +12,9 @@ import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.Rect
 import android.media.ExifInterface
+import android.media.MediaMetadataRetriever
 import android.net.Uri
+import android.provider.OpenableColumns
 import android.util.LruCache
 import dev.aether.feature.themes.model.ThemePackage
 import kotlinx.coroutines.Dispatchers
@@ -27,6 +29,7 @@ import java.io.FileOutputStream
 import java.io.OutputStream
 import java.io.StringReader
 import java.util.Locale
+import java.util.UUID
 import java.util.zip.CRC32
 import java.util.zip.ZipEntry
 import java.util.zip.ZipFile
@@ -86,6 +89,18 @@ data class MtzIconEntry(
     val animation: IconAnimEdit? = null
 )
 
+data class MtzBundledWallpaperEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val archiveEntryPath: String? = null,
+    val fileName: String,
+    val isVideo: Boolean,
+    val sizeBytes: Long,
+    val overrideFilePath: String? = null,
+    val deleted: Boolean = false,
+    val isNew: Boolean = false,
+    val sourceMtzPath: String? = null
+)
+
 data class AttachableWidgetOption(
     val id: String,
     val name: String,
@@ -127,7 +142,9 @@ data class MtzStudioWorkspace(
     val animatedPackages: Set<String>,
     val attachedWidgetArchives: List<Pair<String, String>> = emptyList(),
     val existingAnimFolders: Map<String, String> = emptyMap(),
-    val animModified: Boolean = false
+    val animModified: Boolean = false,
+    val bundledWallpapers: List<MtzBundledWallpaperEntry> = emptyList(),
+    val bundledWallpapersModified: Boolean = false
 )
 
 object MtzIconThumbCache {
@@ -152,6 +169,13 @@ object MtzStudioEngine {
     private const val MAX_XML_BYTES = 256 * 1024
     private const val MAX_ICON_ENTRY_BYTES = 16L * 1024L * 1024L
     private const val DEFAULT_DRAWABLE_DIR = "res/drawable-xxhdpi"
+    const val MAX_WALLPAPER_VIDEO_BYTES = 50L * 1024L * 1024L
+    const val MAX_WALLPAPER_IMAGE_BYTES = 20L * 1024L * 1024L
+    const val MAX_WALLPAPER_TOTAL_BYTES = 150L * 1024L * 1024L
+    val WALLPAPER_VIDEO_EXTS = setOf("mp4", "webm", "mov", "mkv")
+    val WALLPAPER_IMAGE_EXTS = setOf("png", "jpg", "jpeg", "webp")
+    val WALLPAPER_ALLOWED_EXTS = WALLPAPER_VIDEO_EXTS + WALLPAPER_IMAGE_EXTS
+    private val WALLPAPER_JUNK_NAMES = setOf(".ds_store", "__macosx", "thumbs.db", "desktop.ini")
 
     private val iconsZipLock = Any()
     private var cachedIconsZipPath: String? = null
@@ -546,6 +570,8 @@ object MtzStudioEngine {
             }
             val initialFolderBgOriginal = if (initialFolderBgMode == FolderBgMode.ORIGINAL) folderBgPath else null
 
+            val bundledWallpapers = loadBundledWallpapersFromMtz(mtzFile)
+
             MtzStudioWorkspace(
                 sourceTheme = theme,
                 workDir = workDir,
@@ -574,7 +600,9 @@ object MtzStudioEngine {
                 lockWallpaperCleared = false,
                 animatedPackages = animatedPackages,
                 existingAnimFolders = existingAnimFolders,
-                animModified = false
+                animModified = false,
+                bundledWallpapers = bundledWallpapers,
+                bundledWallpapersModified = false
             )
         }
     }
@@ -1044,11 +1072,42 @@ object MtzStudioEngine {
 
                 val liveWallpapersMod = workspace.modules.firstOrNull { it.key.equals("aether_wallpapers", ignoreCase = true) }
                 if (liveWallpapersMod?.included == true) {
-                    val srcMtz = liveWallpapersMod.externalSourceMtzPath?.let { File(it) }
-                        ?: workspace.sourceTheme?.let { File(it.filePath) }
-                    if (srcMtz != null && srcMtz.isFile) {
-                        onProgress("Copying Aether Wallpapers…")
-                        copyBundledPrefixFromMtz(cachedZip(srcMtz), "aether_wallpapers/", zos, tempStreamFile, writtenNames)
+                    if (workspace.bundledWallpapersModified) {
+                        val activeWallpapers = workspace.bundledWallpapers.filterNot { it.deleted }
+                        if (activeWallpapers.isNotEmpty()) {
+                            onProgress("Bundling Aether Wallpapers…")
+                            val writtenLower = writtenNames.mapTo(mutableSetOf()) { it.lowercase(Locale.US) }
+                            for (wp in activeWallpapers) {
+                                val safeName = sanitizeBundledWallpaperFileName(wp.fileName)
+                                val entryName = deduplicateBundledWallpaperEntryName(safeName, writtenLower)
+                                val ovrFile = wp.overrideFilePath?.let { File(it) }
+                                if (ovrFile != null && ovrFile.isFile) {
+                                    zos.putStoredFile(entryName, ovrFile)
+                                    writtenNames.add(entryName)
+                                    writtenLower.add(entryName.lowercase(Locale.US))
+                                } else {
+                                    val srcPath = wp.sourceMtzPath
+                                        ?: liveWallpapersMod.externalSourceMtzPath
+                                        ?: workspace.sourceTheme?.filePath
+                                    val srcFile = srcPath?.let { File(it) }
+                                    val arcPath = wp.archiveEntryPath
+                                    if (srcFile != null && srcFile.isFile && !arcPath.isNullOrBlank()) {
+                                        val entry = cachedZip(srcFile).getEntry(arcPath) ?: continue
+                                        copyEntryToFile(cachedZip(srcFile), entry, tempStreamFile)
+                                        zos.putStoredFile(entryName, tempStreamFile)
+                                        writtenNames.add(entryName)
+                                        writtenLower.add(entryName.lowercase(Locale.US))
+                                    }
+                                }
+                            }
+                        }
+                    } else {
+                        val srcMtz = liveWallpapersMod.externalSourceMtzPath?.let { File(it) }
+                            ?: workspace.sourceTheme?.let { File(it.filePath) }
+                        if (srcMtz != null && srcMtz.isFile) {
+                            onProgress("Copying Aether Wallpapers…")
+                            copyBundledPrefixFromMtz(cachedZip(srcMtz), "aether_wallpapers/", zos, tempStreamFile, writtenNames)
+                        }
                     }
                 }
             }
@@ -2161,6 +2220,460 @@ object MtzStudioEngine {
             valid && clean.length == 6 -> "#FF$clean"
             valid && clean.length == 8 -> "#$clean"
             else -> "#FFF2F4F4"
+        }
+    }
+
+    internal fun sanitizeBundledWallpaperFileName(raw: String): String {
+        val leaf = raw.substringAfterLast('/').substringAfterLast('\\').trim()
+        val extRaw = leaf.substringAfterLast('.', "").lowercase(Locale.US)
+        val ext = if (extRaw == "jpeg") "jpg" else extRaw
+        val stemRaw = if (extRaw.isNotEmpty() && leaf.contains('.')) leaf.substringBeforeLast('.') else leaf
+        val stem = stemRaw
+            .replace("..", "_")
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .replace(Regex("\\s+"), "_")
+            .trim('_', '.')
+            .ifBlank { "wallpaper" }
+        val finalExt = if (ext in WALLPAPER_ALLOWED_EXTS) ext else "png"
+        return "$stem.$finalExt"
+    }
+
+    internal fun deduplicateBundledWallpaperEntryName(
+        safeFileName: String,
+        takenLower: Set<String>
+    ): String {
+        val base = safeFileName.substringBeforeLast('.')
+        val ext = safeFileName.substringAfterLast('.', "png")
+        var entryName = "aether_wallpapers/$safeFileName"
+        var suffix = 2
+        while (entryName.lowercase(Locale.US) in takenLower) {
+            entryName = "aether_wallpapers/${base}_$suffix.$ext"
+            suffix++
+        }
+        return entryName
+    }
+
+    internal fun resolveReplacedWallpaperFileName(
+        originalFileName: String,
+        newExt: String,
+        existingFileNames: Set<String>
+    ): String {
+        val origClean = sanitizeBundledWallpaperFileName(originalFileName)
+        val origStem = origClean.substringBeforeLast('.')
+        val normExt = newExt.lowercase(Locale.US).let { if (it == "jpeg") "jpg" else it }
+        require(normExt in WALLPAPER_ALLOWED_EXTS) { "Unsupported wallpaper format: .$normExt" }
+        val candidate = "$origStem.$normExt"
+        val existingLower = existingFileNames
+            .filterNot { it.equals(originalFileName, ignoreCase = true) }
+            .mapTo(mutableSetOf()) { it.lowercase(Locale.US) }
+        if (candidate.lowercase(Locale.US) !in existingLower) return candidate
+        var suffix = 2
+        var next = "${origStem}_$suffix.$normExt"
+        while (next.lowercase(Locale.US) in existingLower) {
+            suffix++
+            next = "${origStem}_$suffix.$normExt"
+        }
+        return next
+    }
+
+    internal fun resolveNewWallpaperFileName(
+        rawDisplayName: String,
+        ext: String,
+        existingFileNames: Set<String>
+    ): String {
+        val normExt = ext.lowercase(Locale.US).let { if (it == "jpeg") "jpg" else it }
+        require(normExt in WALLPAPER_ALLOWED_EXTS) { "Unsupported wallpaper format: .$normExt" }
+        val stemRaw = rawDisplayName
+            .substringAfterLast('/')
+            .substringAfterLast('\\')
+            .substringBeforeLast('.')
+            .trim()
+        val stem = stemRaw
+            .replace("..", "_")
+            .replace(Regex("[^A-Za-z0-9._ -]"), "_")
+            .replace(Regex("\\s+"), "_")
+            .trim('_', '.')
+            .ifBlank { if (normExt in WALLPAPER_VIDEO_EXTS) "live_wallpaper" else "wallpaper" }
+        val existingLower = existingFileNames.mapTo(mutableSetOf()) { it.lowercase(Locale.US) }
+        var candidate = "$stem.$normExt"
+        var suffix = 2
+        while (candidate.lowercase(Locale.US) in existingLower) {
+            candidate = "${stem}_$suffix.$normExt"
+            suffix++
+        }
+        return candidate
+    }
+
+    internal fun isValidBundledWallpaperMagic(header: ByteArray, ext: String): Boolean {
+        return when (ext.lowercase(Locale.US)) {
+            "mp4", "mov" -> header.size >= 8 &&
+                header[4] == 'f'.code.toByte() &&
+                header[5] == 't'.code.toByte() &&
+                header[6] == 'y'.code.toByte() &&
+                header[7] == 'p'.code.toByte()
+            "webm", "mkv" -> header.size >= 4 &&
+                header[0] == 0x1A.toByte() &&
+                header[1] == 0x45.toByte() &&
+                header[2] == 0xDF.toByte() &&
+                header[3] == 0xA3.toByte()
+            "png" -> header.size >= 8 &&
+                header[0] == 0x89.toByte() &&
+                header[1] == 0x50.toByte() &&
+                header[2] == 0x4E.toByte() &&
+                header[3] == 0x47.toByte() &&
+                header[4] == 0x0D.toByte() &&
+                header[5] == 0x0A.toByte() &&
+                header[6] == 0x1A.toByte() &&
+                header[7] == 0x0A.toByte()
+            "jpg", "jpeg" -> header.size >= 3 &&
+                header[0] == 0xFF.toByte() &&
+                header[1] == 0xD8.toByte() &&
+                header[2] == 0xFF.toByte()
+            "webp" -> header.size >= 12 &&
+                header[0] == 'R'.code.toByte() &&
+                header[1] == 'I'.code.toByte() &&
+                header[2] == 'F'.code.toByte() &&
+                header[3] == 'F'.code.toByte() &&
+                header[8] == 'W'.code.toByte() &&
+                header[9] == 'E'.code.toByte() &&
+                header[10] == 'B'.code.toByte() &&
+                header[11] == 'P'.code.toByte()
+            else -> false
+        }
+    }
+
+    fun mimeTypeForWallpaperFileName(fileName: String): String {
+        return when (fileName.substringAfterLast('.', "").lowercase(Locale.US)) {
+            "mp4" -> "video/mp4"
+            "webm" -> "video/webm"
+            "mov" -> "video/quicktime"
+            "mkv" -> "video/x-matroska"
+            "png" -> "image/png"
+            "jpg", "jpeg" -> "image/jpeg"
+            "webp" -> "image/webp"
+            else -> "application/octet-stream"
+        }
+    }
+
+    internal fun resolveWallpaperExt(displayName: String?, mimeType: String?): String? {
+        val fromName = displayName?.substringAfterLast('.', "")?.lowercase(Locale.US).orEmpty()
+        if (fromName in WALLPAPER_ALLOWED_EXTS) {
+            return if (fromName == "jpeg") "jpg" else fromName
+        }
+        val mime = mimeType?.lowercase(Locale.US).orEmpty()
+        return when {
+            mime.contains("mp4") -> "mp4"
+            mime.contains("webm") -> "webm"
+            mime.contains("quicktime") || mime.contains("mov") -> "mov"
+            mime.contains("matroska") || mime.contains("mkv") -> "mkv"
+            mime.contains("png") -> "png"
+            mime.contains("jpeg") || mime.contains("jpg") -> "jpg"
+            mime.contains("webp") -> "webp"
+            mime.startsWith("video/") -> "mp4"
+            mime.startsWith("image/") -> "jpg"
+            else -> null
+        }
+    }
+
+    internal fun loadBundledWallpapersFromMtz(mtzFile: File): List<MtzBundledWallpaperEntry> {
+        if (!mtzFile.isFile) return emptyList()
+        return runCatching {
+            val out = mutableListOf<MtzBundledWallpaperEntry>()
+            val takenLower = mutableSetOf<String>()
+            ZipFile(mtzFile).use { zip ->
+                val entries = zip.entries().asSequence()
+                    .filter { !it.isDirectory }
+                    .sortedBy { it.name.lowercase(Locale.US) }
+                    .toList()
+                for (entry in entries) {
+                    val norm = normalizeSafePath(entry.name) ?: continue
+                    val lower = norm.lowercase(Locale.US)
+                    if (!lower.startsWith("aether_wallpapers/")) continue
+                    val rel = norm.substring("aether_wallpapers/".length).trimStart('/')
+                    if (rel.isEmpty()) continue
+                    val parts = rel.split('/').filter { it.isNotEmpty() }
+                    if (parts.any { p -> p.lowercase(Locale.US).let { it.startsWith("._") || it in WALLPAPER_JUNK_NAMES } }) {
+                        continue
+                    }
+                    val rawExt = rel.substringAfterLast('.', "").lowercase(Locale.US)
+                    if (rawExt !in WALLPAPER_ALLOWED_EXTS) continue
+                    val flatName = sanitizeBundledWallpaperFileName(parts.last())
+                    val dedupedArc = deduplicateBundledWallpaperEntryName(flatName, takenLower)
+                    takenLower.add(dedupedArc.lowercase(Locale.US))
+                    val finalName = dedupedArc.removePrefix("aether_wallpapers/")
+                    out += MtzBundledWallpaperEntry(
+                        archiveEntryPath = entry.name,
+                        fileName = finalName,
+                        isVideo = rawExt in WALLPAPER_VIDEO_EXTS,
+                        sizeBytes = entry.size.coerceAtLeast(0L),
+                        sourceMtzPath = mtzFile.absolutePath
+                    )
+                }
+            }
+            out
+        }.getOrDefault(emptyList())
+    }
+
+    internal fun syncBundledWallpapersModule(
+        modules: List<MtzModuleItem>,
+        entries: List<MtzBundledWallpaperEntry>,
+        externalSourceTitle: String? = null
+    ): List<MtzModuleItem> {
+        val active = entries.filterNot { it.deleted }
+        val withoutMod = modules.filterNot { it.key.equals("aether_wallpapers", ignoreCase = true) }
+        if (active.isEmpty()) return withoutMod
+        val existing = modules.firstOrNull { it.key.equals("aether_wallpapers", ignoreCase = true) }
+        val totalBytes = active.sumOf { it.sizeBytes.coerceAtLeast(0L) }
+        val label = if (active.size == 1) "1 wallpaper" else "${active.size} wallpapers"
+        val srcTitle = externalSourceTitle ?: existing?.externalSourceTitle
+        val subtitle = buildString {
+            append(label)
+            append(" · ")
+            append(formatBytes(totalBytes))
+            if (!srcTitle.isNullOrBlank()) append(" · from $srcTitle")
+            append(" · Aether only")
+        }
+        val updatedMod = MtzModuleItem(
+            key = "aether_wallpapers",
+            displayName = "Aether Wallpapers",
+            isNestedZip = false,
+            isFolderPrefix = true,
+            sizeBytes = totalBytes,
+            included = existing?.included ?: true,
+            externalSourceMtzPath = existing?.externalSourceMtzPath,
+            externalSourceTitle = srcTitle,
+            badgeLabel = "AETHER",
+            subtitleOverride = subtitle
+        )
+        return withoutMod + updatedMod
+    }
+
+    suspend fun importBundledWallpaperFromUri(
+        context: Context,
+        uri: Uri,
+        workDir: File,
+        existingEntries: List<MtzBundledWallpaperEntry>,
+        replacingEntry: MtzBundledWallpaperEntry? = null
+    ): Result<MtzBundledWallpaperEntry> = withContext(Dispatchers.IO) {
+        var tempFile: File? = null
+        try {
+            val resolver = context.contentResolver
+            val displayName = runCatching {
+                resolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { c ->
+                    if (c.moveToFirst()) c.getString(0) else null
+                }
+            }.getOrNull()?.takeIf { it.isNotBlank() }
+                ?: uri.lastPathSegment?.substringAfterLast('/')?.takeIf { it.isNotBlank() }
+            val mimeType = runCatching { resolver.getType(uri) }.getOrNull()
+            val ext = resolveWallpaperExt(displayName, mimeType)
+                ?: return@withContext Result.failure(
+                    IllegalArgumentException("Unsupported format. Use mp4/webm/mov/mkv or png/jpg/webp.")
+                )
+            val isVideo = ext in WALLPAPER_VIDEO_EXTS
+            val maxSingle = if (isVideo) MAX_WALLPAPER_VIDEO_BYTES else MAX_WALLPAPER_IMAGE_BYTES
+            val activeExisting = existingEntries.filterNot { it.deleted }
+            val currentTotal = activeExisting
+                .filterNot { replacingEntry != null && it.id == replacingEntry.id }
+                .sumOf { it.sizeBytes.coerceAtLeast(0L) }
+            val remainingBudget = (MAX_WALLPAPER_TOTAL_BYTES - currentTotal).coerceAtLeast(0L)
+            val effectiveCap = min(maxSingle, remainingBudget)
+            if (effectiveCap <= 0L) {
+                return@withContext Result.failure(IllegalArgumentException("Total Aether Wallpapers limit (150 MB) reached."))
+            }
+
+            val wpDir = File(workDir, "aether_wallpapers").apply { mkdirs() }
+            tempFile = File(wpDir, ".tmp_${UUID.randomUUID()}.$ext")
+            var totalBytes = 0L
+            val header = ByteArrayOutputStream(16)
+            resolver.openInputStream(uri)?.use { input ->
+                FileOutputStream(tempFile).use { output ->
+                    val buf = ByteArray(32 * 1024)
+                    while (true) {
+                        val read = input.read(buf)
+                        if (read == -1) break
+                        if (header.size() < 12) {
+                            header.write(buf, 0, min(read, 12 - header.size()))
+                        }
+                        totalBytes += read
+                        if (totalBytes > maxSingle) {
+                            val limMb = if (isVideo) 50 else 20
+                            val kind = if (isVideo) "Video" else "Image"
+                            throw IllegalArgumentException("$kind exceeds $limMb MB limit.")
+                        }
+                        if (currentTotal + totalBytes > MAX_WALLPAPER_TOTAL_BYTES) {
+                            throw IllegalArgumentException("Adding this file exceeds the 150 MB Aether Wallpapers budget.")
+                        }
+                        output.write(buf, 0, read)
+                    }
+                    output.flush()
+                }
+            } ?: return@withContext Result.failure(IllegalArgumentException("Cannot open selected wallpaper file."))
+
+            if (totalBytes == 0L || !isValidBundledWallpaperMagic(header.toByteArray(), ext)) {
+                tempFile.delete()
+                return@withContext Result.failure(IllegalArgumentException("Invalid or corrupted $ext media file."))
+            }
+
+            val existingNames = activeExisting.mapTo(mutableSetOf()) { it.fileName }
+            val targetName = if (replacingEntry != null) {
+                resolveReplacedWallpaperFileName(replacingEntry.fileName, ext, existingNames)
+            } else {
+                resolveNewWallpaperFileName(displayName ?: "wallpaper.$ext", ext, existingNames)
+            }
+
+            val destFile = File(wpDir, "${UUID.randomUUID()}_$targetName")
+            if (!tempFile.renameTo(destFile)) {
+                tempFile.copyTo(destFile, overwrite = true)
+                tempFile.delete()
+            }
+            tempFile = null
+
+            val entry = if (replacingEntry != null) {
+                replacingEntry.copy(
+                    fileName = targetName,
+                    isVideo = isVideo,
+                    sizeBytes = destFile.length(),
+                    overrideFilePath = destFile.absolutePath,
+                    deleted = false
+                )
+            } else {
+                MtzBundledWallpaperEntry(
+                    archiveEntryPath = null,
+                    fileName = targetName,
+                    isVideo = isVideo,
+                    sizeBytes = destFile.length(),
+                    overrideFilePath = destFile.absolutePath,
+                    deleted = false,
+                    isNew = true
+                )
+            }
+            Result.success(entry)
+        } catch (t: Throwable) {
+            tempFile?.let { runCatching { it.delete() } }
+            Result.failure(t)
+        }
+    }
+
+    fun streamBundledWallpaperTo(
+        workspace: MtzStudioWorkspace,
+        entry: MtzBundledWallpaperEntry,
+        output: OutputStream
+    ) {
+        val ovrPath = entry.overrideFilePath
+        if (!ovrPath.isNullOrBlank()) {
+            val file = File(ovrPath)
+            require(file.isFile && file.length() > 0L) { "Wallpaper file missing" }
+            FileInputStream(file).use { input -> input.copyTo(output, bufferSize = 64 * 1024) }
+            return
+        }
+        val mtzPath = entry.sourceMtzPath
+            ?: workspace.modules.firstOrNull { it.key.equals("aether_wallpapers", ignoreCase = true) }?.externalSourceMtzPath
+            ?: workspace.sourceTheme?.filePath
+            ?: error("Source .mtz missing")
+        val arcPath = entry.archiveEntryPath ?: error("Wallpaper archive entry missing")
+        ZipFile(File(mtzPath)).use { zip ->
+            val ze = zip.getEntry(arcPath) ?: error("Entry '$arcPath' not found in .mtz")
+            zip.getInputStream(ze).use { input -> input.copyTo(output, bufferSize = 64 * 1024) }
+        }
+    }
+
+    fun writeBundledWallpapersZip(
+        workspace: MtzStudioWorkspace,
+        output: OutputStream
+    ): Int {
+        val active = workspace.bundledWallpapers.filterNot { it.deleted }
+        require(active.isNotEmpty()) { "No bundled wallpapers to download" }
+        val takenLower = mutableSetOf<String>()
+        val tempDir = File(workspace.workDir, ".wp_zip_stage").apply { mkdirs() }
+        val tempItem = File(tempDir, "item.tmp")
+        try {
+            ZipOutputStream(BufferedOutputStream(output, 64 * 1024)).use { zos ->
+                for (wp in active) {
+                    val safeName = sanitizeBundledWallpaperFileName(wp.fileName)
+                    val base = safeName.substringBeforeLast('.')
+                    val ext = safeName.substringAfterLast('.', "bin")
+                    var finalName = safeName
+                    var suffix = 2
+                    while (finalName.lowercase(Locale.US) in takenLower) {
+                        finalName = "${base}_$suffix.$ext"
+                        suffix++
+                    }
+                    takenLower.add(finalName.lowercase(Locale.US))
+                    FileOutputStream(tempItem).use { fos ->
+                        streamBundledWallpaperTo(workspace, wp, fos)
+                        fos.flush()
+                    }
+                    zos.putStoredFile(finalName, tempItem)
+                }
+            }
+            return active.size
+        } finally {
+            runCatching { tempItem.delete() }
+            runCatching { tempDir.deleteRecursively() }
+        }
+    }
+
+    suspend fun loadBundledWallpaperThumb(
+        workspace: MtzStudioWorkspace,
+        entry: MtzBundledWallpaperEntry,
+        maxDimPx: Int = 192
+    ): Bitmap? = withContext(Dispatchers.IO) {
+        val ovrFile = entry.overrideFilePath?.let { File(it) }?.takeIf { it.isFile && it.length() > 0L }
+        val cacheKey = if (ovrFile != null) {
+            "wp_ovr:${ovrFile.absolutePath}:${ovrFile.lastModified()}:$maxDimPx"
+        } else {
+            "wp:${entry.sourceMtzPath ?: workspace.sourceTheme?.filePath}:${entry.archiveEntryPath}:${entry.sizeBytes}:$maxDimPx"
+        }
+        MtzIconThumbCache.get(cacheKey)?.let { return@withContext it }
+
+        var tempFile: File? = null
+        try {
+            val targetFile = if (ovrFile != null) {
+                ovrFile
+            } else {
+                val ext = entry.fileName.substringAfterLast('.', if (entry.isVideo) "mp4" else "jpg")
+                val cacheDir = File(workspace.workDir, ".wp_thumbs").apply { mkdirs() }
+                File(cacheDir, "${entry.id}.$ext").also { tmp ->
+                    tempFile = tmp
+                    FileOutputStream(tmp).use { fos ->
+                        streamBundledWallpaperTo(workspace, entry, fos)
+                        fos.flush()
+                    }
+                }
+            }
+            val bmp = if (entry.isVideo) {
+                val retriever = MediaMetadataRetriever()
+                try {
+                    retriever.setDataSource(targetFile.absolutePath)
+                    val frame = retriever.getFrameAtTime(0L, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)
+                        ?: retriever.frameAtTime
+                    if (frame != null) {
+                        val maxSide = max(frame.width, frame.height).coerceAtLeast(1)
+                        if (maxSide > maxDimPx) {
+                            val scale = maxDimPx.toFloat() / maxSide.toFloat()
+                            val sw = (frame.width * scale).roundToInt().coerceAtLeast(1)
+                            val sh = (frame.height * scale).roundToInt().coerceAtLeast(1)
+                            Bitmap.createScaledBitmap(frame, sw, sh, true).also {
+                                if (it !== frame) frame.recycle()
+                            }
+                        } else {
+                            frame
+                        }
+                    } else null
+                } finally {
+                    runCatching { retriever.release() }
+                }
+            } else {
+                decodeFileDownsampled(targetFile, maxDimPx)
+            }
+            if (bmp != null) {
+                MtzIconThumbCache.put(cacheKey, bmp)
+            }
+            bmp
+        } catch (_: Throwable) {
+            null
+        } finally {
+            tempFile?.let { runCatching { it.delete() } }
         }
     }
 

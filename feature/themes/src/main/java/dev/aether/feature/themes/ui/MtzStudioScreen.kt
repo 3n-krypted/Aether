@@ -69,6 +69,7 @@ import androidx.compose.material.icons.rounded.BookmarkAdd
 import androidx.compose.material.icons.rounded.Check
 import androidx.compose.material.icons.rounded.Close
 import androidx.compose.material.icons.rounded.Code
+import androidx.compose.material.icons.rounded.DeleteOutline
 import androidx.compose.material.icons.rounded.Download
 import androidx.compose.material.icons.rounded.ExpandLess
 import androidx.compose.material.icons.rounded.ExpandMore
@@ -78,6 +79,9 @@ import androidx.compose.material.icons.rounded.Layers
 import androidx.compose.material.icons.rounded.MoreHoriz
 import androidx.compose.material.icons.rounded.PlayArrow
 import androidx.compose.material.icons.rounded.Search
+import androidx.compose.material.icons.rounded.SwapHoriz
+import androidx.compose.material.icons.rounded.Videocam
+import androidx.compose.material.icons.rounded.Wallpaper
 import androidx.compose.material.icons.rounded.WarningAmber
 import androidx.compose.material3.CircularProgressIndicator
 import androidx.compose.material3.Surface
@@ -134,6 +138,7 @@ import dev.aether.core.designsystem.components.AetherConnectedButtonGroup
 import dev.aether.core.designsystem.components.SelectionCheckBadge
 import dev.aether.core.designsystem.components.AetherSwitch
 import dev.aether.core.designsystem.components.AetherToggleRow
+import dev.aether.core.designsystem.components.ConfirmDestructiveDialog
 import dev.aether.core.designsystem.theme.AetherColors
 import dev.aether.core.designsystem.theme.AetherMotion
 import dev.aether.core.designsystem.theme.AetherTypography
@@ -151,6 +156,7 @@ import dev.aether.feature.themes.studio.IconAnimPreset
 import dev.aether.feature.themes.studio.IconAnimPresetStore
 import dev.aether.feature.themes.studio.IconAnimState
 import dev.aether.feature.themes.studio.MamlIconGenerator
+import dev.aether.feature.themes.studio.MtzBundledWallpaperEntry
 import dev.aether.feature.themes.studio.MtzIconEntry
 import dev.aether.feature.themes.studio.MtzIconThumbCache
 import dev.aether.feature.themes.studio.MtzModuleItem
@@ -341,6 +347,10 @@ fun MtzStudioScreen(
     var showWidgetAttachPicker by remember { mutableStateOf(false) }
     var selectedAttachWidgetIds by remember { mutableStateOf<Set<String>>(emptySet()) }
     var isAttachingWidgets by remember { mutableStateOf(false) }
+    var showAetherWallpapersSheet by remember { mutableStateOf(false) }
+    var showClearWallpapersConfirm by remember { mutableStateOf(false) }
+    var replaceWallpaperTargetId by remember { mutableStateOf<String?>(null) }
+    var isBusyWallpapers by remember { mutableStateOf(false) }
     var mixTargetTheme by remember { mutableStateOf<ThemePackage?>(null) }
     var mixTargetModules by remember { mutableStateOf<List<MtzModuleItem>>(emptyList()) }
     var isLoadingMixModules by remember { mutableStateOf(false) }
@@ -704,6 +714,88 @@ fun MtzStudioScreen(
         }
     }
 
+    val addBundledWallpapersPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenMultipleDocuments()
+    ) { uris ->
+        if (uris.isEmpty()) return@rememberLauncherForActivityResult
+        val ws = workspace ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusyWallpapers = true
+            var workingEntries = ws.bundledWallpapers
+            var added = 0
+            var lastErr: String? = null
+            for (uri in uris) {
+                val res = MtzStudioEngine.importBundledWallpaperFromUri(
+                    context = context,
+                    uri = uri,
+                    workDir = ws.workDir,
+                    existingEntries = workingEntries
+                )
+                res.onSuccess { entry ->
+                    workingEntries = workingEntries + entry
+                    added++
+                }.onFailure { err ->
+                    lastErr = err.message ?: "Failed to add wallpaper"
+                }
+            }
+            if (added > 0) {
+                val finalEntries = workingEntries
+                updateWorkspace { cur ->
+                    cur.copy(
+                        bundledWallpapers = finalEntries,
+                        bundledWallpapersModified = true,
+                        modules = MtzStudioEngine.syncBundledWallpapersModule(cur.modules, finalEntries)
+                    )
+                }
+                hasChanges = true
+                haptics.confirm()
+                val label = if (added == 1) "1 wallpaper" else "$added wallpapers"
+                val msg = if (lastErr != null) "Added $label · skipped: $lastErr" else "Added $label to aether_wallpapers/"
+                onBanner(msg, if (lastErr != null) AetherBannerTone.INFO else AetherBannerTone.SUCCESS)
+            } else if (lastErr != null) {
+                onBanner(lastErr!!, AetherBannerTone.ERROR)
+            }
+            isBusyWallpapers = false
+        }
+    }
+
+    val replaceBundledWallpaperPicker = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.OpenDocument()
+    ) { uri ->
+        val targetId = replaceWallpaperTargetId
+        replaceWallpaperTargetId = null
+        if (uri == null || targetId == null) return@rememberLauncherForActivityResult
+        val ws = workspace ?: return@rememberLauncherForActivityResult
+        val existing = ws.bundledWallpapers.firstOrNull { it.id == targetId && !it.deleted }
+            ?: return@rememberLauncherForActivityResult
+        scope.launch {
+            isBusyWallpapers = true
+            val res = MtzStudioEngine.importBundledWallpaperFromUri(
+                context = context,
+                uri = uri,
+                workDir = ws.workDir,
+                existingEntries = ws.bundledWallpapers,
+                replacingEntry = existing
+            )
+            res.onSuccess { updated ->
+                updateWorkspace { cur ->
+                    val nextEntries = cur.bundledWallpapers.map { if (it.id == targetId) updated else it }
+                    cur.copy(
+                        bundledWallpapers = nextEntries,
+                        bundledWallpapersModified = true,
+                        modules = MtzStudioEngine.syncBundledWallpapersModule(cur.modules, nextEntries)
+                    )
+                }
+                hasChanges = true
+                haptics.confirm()
+                onBanner("Replaced with ${updated.fileName}", AetherBannerTone.SUCCESS)
+            }.onFailure { err ->
+                onBanner(err.message ?: "Failed to replace wallpaper", AetherBannerTone.ERROR)
+            }
+            isBusyWallpapers = false
+        }
+    }
+
     fun executeBuildAndSave(saveAsNew: Boolean, applyAfterSave: Boolean, exportOnly: Boolean) {
         val ws = workspace ?: return
         if (isBuilding) return
@@ -998,7 +1090,8 @@ fun MtzStudioScreen(
                                     onOpenWidgetAttachPicker = {
                                         selectedAttachWidgetIds = emptySet()
                                         showWidgetAttachPicker = true
-                                    }
+                                    },
+                                    onOpenWallpapersSheet = { showAetherWallpapersSheet = true }
                                 )
 
                                 MtzStudioTab.INFO -> MtzInfoTab(
@@ -1780,8 +1873,25 @@ fun MtzStudioScreen(
                                                     mixLoadJob?.cancel()
                                                     mixLoadJob = null
                                                     isLoadingMixModules = false
+                                                    val isAetherWp = extMod.key.equals("aether_wallpapers", ignoreCase = true)
+                                                    val mixedWpEntries = if (isAetherWp && !extMod.externalSourceMtzPath.isNullOrBlank()) {
+                                                        MtzStudioEngine.loadBundledWallpapersFromMtz(File(extMod.externalSourceMtzPath))
+                                                    } else null
                                                     updateWorkspace { cur ->
-                                                        cur.copy(modules = cur.modules.filterNot { it.key == extMod.key } + extMod)
+                                                        val baseMods = cur.modules.filterNot { it.key == extMod.key } + extMod
+                                                        if (mixedWpEntries != null) {
+                                                            cur.copy(
+                                                                modules = MtzStudioEngine.syncBundledWallpapersModule(
+                                                                    baseMods,
+                                                                    mixedWpEntries,
+                                                                    externalSourceTitle = extMod.externalSourceTitle
+                                                                ),
+                                                                bundledWallpapers = mixedWpEntries,
+                                                                bundledWallpapersModified = false
+                                                            )
+                                                        } else {
+                                                            cur.copy(modules = baseMods)
+                                                        }
                                                     }
                                                     hasChanges = true
                                                     mixTargetTheme = null
@@ -2029,6 +2139,123 @@ fun MtzStudioScreen(
                 }
             }
         }
+
+        AetherWallpapersSheet(
+            visible = showAetherWallpapersSheet && ws != null,
+            workspace = ws,
+            isBusy = isBusyWallpapers,
+            onDismiss = {
+                if (!isBusyWallpapers) showAetherWallpapersSheet = false
+            },
+            onAdd = {
+                if (!isBusyWallpapers) {
+                    addBundledWallpapersPicker.launch(arrayOf("image/*", "video/*"))
+                }
+            },
+            onDownloadAll = {
+                val activeWs = workspace ?: return@AetherWallpapersSheet
+                if (isBusyWallpapers) return@AetherWallpapersSheet
+                scope.launch {
+                    isBusyWallpapers = true
+                    val safeSlug = activeWs.metadata.title
+                        .trim()
+                        .replace(Regex("[^A-Za-z0-9._-]+"), "_")
+                        .trim('_')
+                        .ifBlank { "Aether_Theme" }
+                    val zipName = "${safeSlug}_aether_wallpapers.zip"
+                    val res = repository.downloadAssetToDownloads(
+                        themeTitle = activeWs.metadata.title,
+                        fileName = zipName,
+                        mimeType = "application/zip"
+                    ) { out ->
+                        MtzStudioEngine.writeBundledWallpapersZip(activeWs, out)
+                    }
+                    isBusyWallpapers = false
+                    res.onSuccess { path ->
+                        haptics.confirm()
+                        onBanner("Saved $path", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Download failed", AetherBannerTone.ERROR)
+                    }
+                }
+            },
+            onClearAll = {
+                if (!isBusyWallpapers) showClearWallpapersConfirm = true
+            },
+            onDownloadItem = { entry ->
+                val activeWs = workspace ?: return@AetherWallpapersSheet
+                if (isBusyWallpapers) return@AetherWallpapersSheet
+                scope.launch {
+                    isBusyWallpapers = true
+                    val res = repository.downloadAssetToDownloads(
+                        themeTitle = activeWs.metadata.title,
+                        fileName = entry.fileName,
+                        mimeType = MtzStudioEngine.mimeTypeForWallpaperFileName(entry.fileName)
+                    ) { out ->
+                        MtzStudioEngine.streamBundledWallpaperTo(activeWs, entry, out)
+                    }
+                    isBusyWallpapers = false
+                    res.onSuccess { path ->
+                        haptics.confirm()
+                        onBanner("Saved $path", AetherBannerTone.SUCCESS)
+                    }.onFailure { err ->
+                        onBanner(err.message ?: "Download failed", AetherBannerTone.ERROR)
+                    }
+                }
+            },
+            onReplaceItem = { entry ->
+                if (!isBusyWallpapers) {
+                    replaceWallpaperTargetId = entry.id
+                    replaceBundledWallpaperPicker.launch(arrayOf("image/*", "video/*"))
+                }
+            },
+            onDeleteItem = { entry ->
+                if (!isBusyWallpapers) {
+                    updateWorkspace { cur ->
+                        val nextEntries = if (entry.isNew) {
+                            cur.bundledWallpapers.filterNot { it.id == entry.id }
+                        } else {
+                            cur.bundledWallpapers.map {
+                                if (it.id == entry.id) it.copy(deleted = true) else it
+                            }
+                        }
+                        cur.copy(
+                            bundledWallpapers = nextEntries,
+                            bundledWallpapersModified = true,
+                            modules = MtzStudioEngine.syncBundledWallpapersModule(cur.modules, nextEntries)
+                        )
+                    }
+                    hasChanges = true
+                    haptics.confirm()
+                    onBanner("Removed ${entry.fileName} (save .mtz to apply)", AetherBannerTone.INFO)
+                }
+            }
+        )
+
+        ConfirmDestructiveDialog(
+            visible = showClearWallpapersConfirm,
+            title = "Clear Aether Wallpapers?",
+            message = "Removes all bundled photos and live videos from aether_wallpapers/. Native Home/Lock wallpapers stay untouched.",
+            confirmLabel = "Clear all",
+            icon = Icons.Rounded.DeleteOutline,
+            onCancel = { showClearWallpapersConfirm = false },
+            onConfirm = {
+                showClearWallpapersConfirm = false
+                updateWorkspace { cur ->
+                    val nextEntries = cur.bundledWallpapers
+                        .filterNot { it.isNew }
+                        .map { it.copy(deleted = true) }
+                    cur.copy(
+                        bundledWallpapers = nextEntries,
+                        bundledWallpapersModified = true,
+                        modules = MtzStudioEngine.syncBundledWallpapersModule(cur.modules, nextEntries)
+                    )
+                }
+                hasChanges = true
+                haptics.confirm()
+                onBanner("Cleared aether_wallpapers/ (save .mtz to apply)", AetherBannerTone.INFO)
+            }
+        )
 
         DiscardChangesDialog(
             visible = showDiscard,
@@ -3516,8 +3743,12 @@ private fun MtzModulesTab(
     canAttachWidgets: Boolean,
     onToggleModule: (String, Boolean) -> Unit,
     onOpenMixPicker: () -> Unit,
-    onOpenWidgetAttachPicker: () -> Unit
+    onOpenWidgetAttachPicker: () -> Unit,
+    onOpenWallpapersSheet: () -> Unit
 ) {
+    val activeWallpaperCount = remember(workspace.bundledWallpapers) {
+        workspace.bundledWallpapers.count { !it.deleted }
+    }
     Column(
         modifier = Modifier
             .fillMaxSize()
@@ -3535,10 +3766,19 @@ private fun MtzModulesTab(
             } else {
                 workspace.modules.forEachIndexed { idx, mod ->
                     if (idx > 0) AetherDivider(startIndent = true)
-                    Row(
-                        modifier = Modifier
+                    val isWallpapersMod = mod.key.equals("aether_wallpapers", ignoreCase = true)
+                    val rowModifier = if (isWallpapersMod) {
+                        Modifier
                             .fillMaxWidth()
-                            .padding(horizontal = 18.dp, vertical = 12.dp),
+                            .tactileClick(pressedScale = 0.99f, onClick = onOpenWallpapersSheet)
+                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                    } else {
+                        Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 12.dp)
+                    }
+                    Row(
+                        modifier = rowModifier,
                         verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.SpaceBetween
                     ) {
@@ -3580,11 +3820,15 @@ private fun MtzModulesTab(
                                 }
                             }
                             BasicText(
-                                text = sub,
+                                text = if (isWallpapersMod) "$sub · Tap to manage" else sub,
                                 maxLines = 1,
                                 overflow = TextOverflow.Ellipsis,
                                 style = AetherTypography.TabLabel.copy(
-                                    color = if (!mod.externalSourceTitle.isNullOrBlank()) AetherColors.Accent else AetherColors.LabelTertiary,
+                                    color = if (isWallpapersMod || !mod.externalSourceTitle.isNullOrBlank()) {
+                                        AetherColors.Accent
+                                    } else {
+                                        AetherColors.LabelTertiary
+                                    },
                                     fontWeight = FontWeight.Normal
                                 )
                             )
@@ -3616,6 +3860,14 @@ private fun MtzModulesTab(
                 enabled = canAttachWidgets,
                 onClick = onOpenWidgetAttachPicker
             )
+            AetherDivider(startIndent = true)
+            AetherActionRow(
+                label = if (activeWallpaperCount > 0) "Manage Aether Wallpapers" else "Add Aether Wallpapers",
+                labelColor = AetherColors.Accent,
+                trailingText = if (activeWallpaperCount > 0) "$activeWallpaperCount · manage" else "aether_wallpapers",
+                showChevron = true,
+                onClick = onOpenWallpapersSheet
+            )
         }
 
         BasicText(
@@ -3627,6 +3879,305 @@ private fun MtzModulesTab(
             modifier = Modifier.padding(horizontal = 6.dp)
         )
         Spacer(modifier = Modifier.height(10.dp))
+    }
+}
+
+@Composable
+private fun AetherWallpapersSheet(
+    visible: Boolean,
+    workspace: MtzStudioWorkspace?,
+    isBusy: Boolean,
+    onDismiss: () -> Unit,
+    onAdd: () -> Unit,
+    onDownloadAll: () -> Unit,
+    onClearAll: () -> Unit,
+    onDownloadItem: (MtzBundledWallpaperEntry) -> Unit,
+    onReplaceItem: (MtzBundledWallpaperEntry) -> Unit,
+    onDeleteItem: (MtzBundledWallpaperEntry) -> Unit
+) {
+    val activeEntries = remember(workspace?.bundledWallpapers) {
+        workspace?.bundledWallpapers?.filterNot { it.deleted }.orEmpty()
+    }
+    val totalBytes = remember(activeEntries) { activeEntries.sumOf { it.sizeBytes.coerceAtLeast(0L) } }
+    val videoCount = remember(activeEntries) { activeEntries.count { it.isVideo } }
+    val photoCount = activeEntries.size - videoCount
+
+    AetherModalSheet(
+        visible = visible && workspace != null,
+        title = "Aether Wallpapers",
+        onDismiss = onDismiss
+    ) {
+        if (workspace != null) {
+            val summary = buildString {
+                val countLabel = if (activeEntries.size == 1) "1 file" else "${activeEntries.size} files"
+                append(countLabel)
+                if (videoCount > 0 || photoCount > 0) {
+                    val parts = buildList {
+                        if (photoCount > 0) add("$photoCount photo")
+                        if (videoCount > 0) add("$videoCount video")
+                    }
+                    append(" (${parts.joinToString(", ")})")
+                }
+                append(" · ")
+                append(MtzStudioEngine.formatBytes(totalBytes))
+                append(" / 150 MB")
+            }
+            BasicText(
+                text = summary,
+                style = AetherTypography.Caption.copy(
+                    color = AetherColors.LabelSecondary,
+                    fontFeatureSettings = "tnum"
+                ),
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+            Spacer(modifier = Modifier.height(12.dp))
+
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                verticalAlignment = Alignment.CenterVertically
+            ) {
+                AetherButton(
+                    label = if (isBusy) "Working…" else "Add",
+                    style = AetherButtonStyle.FILLED,
+                    compact = true,
+                    enabled = !isBusy,
+                    modifier = Modifier.weight(1f),
+                    onClick = onAdd
+                )
+                AetherButton(
+                    label = "Download all",
+                    style = AetherButtonStyle.OUTLINED,
+                    compact = true,
+                    enabled = !isBusy && activeEntries.isNotEmpty(),
+                    modifier = Modifier.weight(1f),
+                    onClick = onDownloadAll
+                )
+            }
+
+            Spacer(modifier = Modifier.height(12.dp))
+
+            if (activeEntries.isEmpty()) {
+                AetherSection {
+                    Column(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .padding(horizontal = 18.dp, vertical = 22.dp),
+                        horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(6.dp)
+                    ) {
+                        AetherIcon(
+                            imageVector = Icons.Rounded.Wallpaper,
+                            tint = AetherColors.LabelTertiary,
+                            modifier = Modifier.size(26.dp)
+                        )
+                        BasicText(
+                            text = "No bundled wallpapers yet",
+                            style = AetherTypography.BodyMedium
+                        )
+                        BasicText(
+                            text = "Add photos (≤20 MB) or live videos (≤50 MB) to bundle inside aether_wallpapers/.",
+                            style = AetherTypography.TabLabel.copy(
+                                color = AetherColors.LabelTertiary,
+                                fontWeight = FontWeight.Normal,
+                                textAlign = TextAlign.Center
+                            )
+                        )
+                    }
+                }
+            } else {
+                AetherSection(title = "Bundled Files (aether_wallpapers/)") {
+                    LazyColumn(modifier = Modifier.heightIn(max = 320.dp)) {
+                        itemsIndexed(
+                            items = activeEntries,
+                            key = { _, item -> item.id },
+                            contentType = { _, _ -> "bundled_wallpaper_row" }
+                        ) { idx, entry ->
+                            if (idx > 0) AetherDivider(startIndent = true)
+                            BundledWallpaperRow(
+                                workspace = workspace,
+                                entry = entry,
+                                enabled = !isBusy,
+                                onDownload = { onDownloadItem(entry) },
+                                onReplace = { onReplaceItem(entry) },
+                                onDelete = { onDeleteItem(entry) }
+                            )
+                        }
+                    }
+                }
+                Spacer(modifier = Modifier.height(12.dp))
+                AetherSection {
+                    AetherActionRow(
+                        label = "Clear all wallpapers",
+                        labelColor = if (!isBusy) AetherColors.Red else AetherColors.LabelTertiary,
+                        enabled = !isBusy,
+                        onClick = onClearAll
+                    )
+                }
+            }
+
+            Spacer(modifier = Modifier.height(8.dp))
+            BasicText(
+                text = "Downloads save to Downloads/Aether/<Theme>/. Replacing keeps the original filename stem (updating extension only when switching photo ↔ video).",
+                style = AetherTypography.TabLabel.copy(
+                    color = AetherColors.LabelTertiary,
+                    fontWeight = FontWeight.Normal
+                ),
+                modifier = Modifier.padding(horizontal = 4.dp)
+            )
+        }
+    }
+}
+
+@Composable
+private fun BundledWallpaperRow(
+    workspace: MtzStudioWorkspace,
+    entry: MtzBundledWallpaperEntry,
+    enabled: Boolean,
+    onDownload: () -> Unit,
+    onReplace: () -> Unit,
+    onDelete: () -> Unit
+) {
+    var thumb by remember(entry.id, entry.overrideFilePath, entry.sizeBytes) {
+        mutableStateOf<Bitmap?>(null)
+    }
+    LaunchedEffect(entry.id, entry.overrideFilePath, entry.sizeBytes) {
+        thumb = MtzStudioEngine.loadBundledWallpaperThumb(workspace, entry, maxDimPx = 160)
+    }
+    Row(
+        modifier = Modifier
+            .fillMaxWidth()
+            .padding(start = 14.dp, end = 6.dp, top = 10.dp, bottom = 10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(10.dp)
+    ) {
+        Box(
+            modifier = Modifier
+                .size(48.dp)
+                .clip(RoundedCornerShape(12.dp))
+                .background(AetherColors.SurfaceTertiary)
+                .border(0.5.dp, AetherColors.Hairline, RoundedCornerShape(12.dp)),
+            contentAlignment = Alignment.Center
+        ) {
+            val bmp = thumb
+            if (bmp != null) {
+                Image(
+                    bitmap = bmp.asImageBitmap(),
+                    contentDescription = entry.fileName,
+                    contentScale = ContentScale.Crop,
+                    modifier = Modifier.fillMaxSize()
+                )
+            } else {
+                AetherIcon(
+                    imageVector = if (entry.isVideo) Icons.Rounded.Videocam else Icons.Rounded.Image,
+                    tint = AetherColors.LabelTertiary,
+                    modifier = Modifier.size(20.dp)
+                )
+            }
+            if (entry.isVideo) {
+                Box(
+                    modifier = Modifier
+                        .align(Alignment.BottomEnd)
+                        .padding(3.dp)
+                        .size(16.dp)
+                        .clip(CircleShape)
+                        .background(Color.Black.copy(alpha = 0.65f)),
+                    contentAlignment = Alignment.Center
+                ) {
+                    AetherIcon(
+                        imageVector = Icons.Rounded.PlayArrow,
+                        tint = Color.White,
+                        modifier = Modifier.size(11.dp)
+                    )
+                }
+            }
+        }
+
+        Column(
+            modifier = Modifier.weight(1f),
+            verticalArrangement = Arrangement.spacedBy(2.dp)
+        ) {
+            BasicText(
+                text = entry.fileName,
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.BodyMedium
+            )
+            val status = when {
+                entry.isNew -> " · New"
+                !entry.overrideFilePath.isNullOrBlank() -> " · Replaced"
+                else -> ""
+            }
+            val kind = if (entry.isVideo) "Video" else "Photo"
+            BasicText(
+                text = "$kind · ${MtzStudioEngine.formatBytes(entry.sizeBytes)}$status",
+                maxLines = 1,
+                overflow = TextOverflow.Ellipsis,
+                style = AetherTypography.TabLabel.copy(
+                    color = if (entry.isNew || !entry.overrideFilePath.isNullOrBlank()) {
+                        AetherColors.Accent
+                    } else {
+                        AetherColors.LabelTertiary
+                    },
+                    fontWeight = FontWeight.Normal,
+                    fontFeatureSettings = "tnum"
+                )
+            )
+        }
+
+        Row(verticalAlignment = Alignment.CenterVertically) {
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Download ${entry.fileName}"
+                    }
+                    .then(if (enabled) Modifier.tactileClick(pressedScale = 0.9f, onClick = onDownload) else Modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                AetherIcon(
+                    imageVector = Icons.Rounded.Download,
+                    tint = if (enabled) AetherColors.LabelSecondary else AetherColors.LabelTertiary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Replace ${entry.fileName}"
+                    }
+                    .then(if (enabled) Modifier.tactileClick(pressedScale = 0.9f, onClick = onReplace) else Modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                AetherIcon(
+                    imageVector = Icons.Rounded.SwapHoriz,
+                    tint = if (enabled) AetherColors.Accent else AetherColors.LabelTertiary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+            Box(
+                modifier = Modifier
+                    .size(40.dp)
+                    .clip(CircleShape)
+                    .semantics(mergeDescendants = true) {
+                        role = Role.Button
+                        contentDescription = "Delete ${entry.fileName}"
+                    }
+                    .then(if (enabled) Modifier.tactileClick(pressedScale = 0.9f, onClick = onDelete) else Modifier),
+                contentAlignment = Alignment.Center
+            ) {
+                AetherIcon(
+                    imageVector = Icons.Rounded.DeleteOutline,
+                    tint = if (enabled) AetherColors.Red else AetherColors.LabelTertiary,
+                    modifier = Modifier.size(19.dp)
+                )
+            }
+        }
     }
 }
 

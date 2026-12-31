@@ -460,16 +460,31 @@ class ThemeRepository(
         themeTitle: String,
         fileName: String,
         writeBytes: (OutputStream) -> Unit
+    ): Result<String> {
+        val safeBase = sanitizeDownloadSegment(fileName, "icon.png")
+        val safeFileName = if (safeBase.endsWith(".png", ignoreCase = true)) safeBase else "$safeBase.png"
+        return downloadAssetToDownloads(
+            themeTitle = themeTitle,
+            fileName = safeFileName,
+            mimeType = "image/png",
+            writeBytes = writeBytes
+        )
+    }
+
+    suspend fun downloadAssetToDownloads(
+        themeTitle: String,
+        fileName: String,
+        mimeType: String,
+        writeBytes: (OutputStream) -> Unit
     ): Result<String> = withContext(Dispatchers.IO) {
         runCatching {
             val safeTheme = sanitizeDownloadSegment(themeTitle, "Aether_Theme").trim('_', '.').ifBlank { "Aether_Theme" }
-            val safeBase = sanitizeDownloadSegment(fileName, "icon.png")
-            val safeFileName = if (safeBase.endsWith(".png", ignoreCase = true)) safeBase else "$safeBase.png"
+            val safeFileName = sanitizeDownloadSegment(fileName, "asset.bin").trim('_').ifBlank { "asset.bin" }
             val relPath = "${Environment.DIRECTORY_DOWNLOADS}/Aether/$safeTheme/"
             val savedName = writeToDownloads(
                 relPath = relPath,
                 fileName = safeFileName,
-                mimeType = "image/png",
+                mimeType = mimeType,
                 writeBytes = writeBytes
             )
             "Downloads/Aether/$safeTheme/$savedName"
